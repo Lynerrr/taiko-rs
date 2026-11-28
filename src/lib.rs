@@ -820,6 +820,8 @@ struct State {
     want_size: Option<(u32, u32)>,
     /// A touch screen was used: show the touch columns during play.
     touch_used: bool,
+    /// The key being handled is a touch column's hit, not a keyboard's.
+    touch_drum_key: bool,
     /// The finger acting as the mouse (menus).
     touch_mouse: Option<u64>,
     /// When each touch column was last hit (for its flash).
@@ -6509,11 +6511,18 @@ impl State {
     }
 
     /// A key came up.
+    #[cfg(test)]
     pub(crate) fn key_released(&mut self, code: KeyCode) {
         self.key_released_at(code, Instant::now());
     }
 
-    fn key_released_at(&mut self, code: KeyCode, now: Instant) {
+    pub(crate) fn key_released_at(&mut self, code: KeyCode, now: Instant) {
+        if self.scene.is_play()
+            && let Some(game) = self.play.as_deref_mut()
+            && let Some(k) = self.cfg.keys.iter().position(|&k| k == code)
+        {
+            game.release(k, now, self.play_offset);
+        }
         if self.pending_restart.as_ref().is_some_and(|r| {
             r.held
                 .is_some_and(|c| c.key == code || c.uses_modifier(code))
@@ -7316,7 +7325,9 @@ impl State {
                 .clamp(0.0, 3.0) as usize;
             self.touch_flash[col] = Some(at);
             let code = self.cfg.keys[self.cfg.touch_layout.keys()[col]];
+            self.touch_drum_key = true;
             self.key(code, false, None, at, window);
+            self.touch_drum_key = false;
             return;
         }
         match phase {
@@ -13398,6 +13409,11 @@ impl State {
             && let Some(k) = self.cfg.keys.iter().position(|&k| k == code)
         {
             if !repeat && game.replay().is_none() {
+                game.note_device(if self.touch_drum_key {
+                    scores::DEVICE_TOUCH
+                } else {
+                    scores::DEVICE_KEYBOARD
+                });
                 game.press(k, at, sound(&self.audio), self.play_offset);
             }
             return;

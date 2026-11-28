@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::beatmap::{self, Beatmap, Kind, Special};
 use crate::calibrate;
@@ -11,6 +11,7 @@ use crate::clock::GameClock;
 use crate::defense::{Defense, DefenseAct, DefenseItem, TOWER_BARS, TeamState};
 use crate::mods::{Mod, Mods, Speed};
 use crate::multiverse::{self, Universe};
+use crate::scores::{CLOCK_SAMPLE_MS, Timeline};
 use crate::shapeshift;
 
 /// The song a play keeps time to: how long it is and how fast it was made to play. The client's
@@ -468,6 +469,42 @@ impl Default for Settings {
     }
 }
 
+/// Timeline ms are kept to the µs: more digits would only make the replay bigger. Presses keep
+/// every digit, as playback needs them.
+fn to_micros(ms: f64) -> f64 {
+    (ms * 1e3).round() / 1e3
+}
+
+struct TimelineLog {
+    origin: Instant,
+    /// None: sample on the next frame played.
+    sampled: Option<Instant>,
+    /// When the pause going on began (monotonic ms).
+    paused: Option<f64>,
+    timeline: Timeline,
+}
+
+impl TimelineLog {
+    fn new() -> TimelineLog {
+        TimelineLog {
+            origin: Instant::now(),
+            sampled: None,
+            paused: None,
+            timeline: Timeline::default(),
+        }
+    }
+
+    fn ms(&self, at: Instant) -> f64 {
+        to_micros(at.saturating_duration_since(self.origin).as_secs_f64() * 1e3)
+    }
+
+    fn sample(&mut self, at: Instant, map_time: f64) {
+        let ms = self.ms(at);
+        self.timeline.clock.push((ms, to_micros(map_time)));
+        self.sampled = Some(at);
+    }
+}
+
 pub struct Game {
     /// Random's configured colouring, kept with the replay so it plays back the same;
     /// 0 is the one per map from before seeds.
@@ -553,6 +590,8 @@ pub struct Game {
     /// A replay stopped where it is, with no pause menu (`toggle_held`).
     held: bool,
     inputs: Vec<(f64, u8)>,
+    /// Some while recording (`set_record`).
+    timeline: Option<TimelineLog>,
     /// Playing a replay back: its presses and the next one due; and whose it is.
     replay: Option<(Vec<(f64, u8)>, usize)>,
     replay_of: Option<String>,
@@ -1250,6 +1289,7 @@ impl Game {
             log_inputs: false,
             held: false,
             inputs: Vec::new(),
+            timeline: None,
             replay: None,
             replay_of: None,
             live_pp: None,
@@ -1734,6 +1774,13 @@ impl Game {
         if let Some((_, at)) = self.failed {
             return now.duration_since(at).as_secs_f64() > self.fail_linger;
         }
+        if let Some(log) = &mut self.timeline
+            && log.sampled.is_none_or(|at| {
+                now.saturating_duration_since(at) >= Duration::from_millis(CLOCK_SAMPLE_MS)
+            })
+        {
+            log.sample(now, self.time);
+        }
         self.feed_replay(audio);
         // Up to the frame before only: a press stamped before this frame may still be waiting for
         // the state lock while it's built, and it has to find its note still there. Presses let
@@ -2064,16 +2111,28 @@ impl Game {
             if let Some(a) = audio {
                 a.set_paused(true);
             }
+            if let Some(log) = &mut self.timeline {
+                log.sample(self.paused_at, self.time);
+                log.paused = Some(log.ms(self.paused_at));
+            }
         }
     }
 
     pub fn resume(&mut self, audio: Option<&dyn Audio>) {
         self.drop_scheduled();
         self.resuming = None;
-        if self.paused.take().is_some()
-            && let Some(a) = audio
-        {
+        if self.paused.take().is_none() {
+            return;
+        }
+        if let Some(a) = audio {
             a.set_paused(false);
+        }
+        if let Some(log) = &mut self.timeline {
+            if let Some(from) = log.paused.take() {
+                let to = log.ms(Instant::now());
+                log.timeline.pauses.push((from, to));
+            }
+            log.sampled = None;
         }
     }
 
@@ -2274,6 +2333,10 @@ impl Game {
     pub fn skip(&mut self, audio: Option<&dyn Audio>, offset: f64) -> bool {
         let skipped = self.can_skip();
         if skipped {
+            if let Some(log) = &mut self.timeline {
+                log.sample(Instant::now(), self.time);
+                log.sampled = None;
+            }
             let target = self.speed.track(self.skip_target()) + offset;
             self.drop_scheduled();
             if let Some(a) = audio {
@@ -2509,6 +2572,17 @@ impl Game {
         let t = self.speed.map(self.clock.at(at) - offset);
         self.offset = offset;
         self.press_time(key, t, audio);
+    }
+
+    /// A drum key let go (keys as `press`). Only kept for the replay: nothing is judged on it.
+    pub fn release(&mut self, key: usize, at: Instant, offset: f64) {
+        if self.paused.is_some() || self.failed.is_some() || self.replay.is_some() {
+            return;
+        }
+        let t = self.speed.map(self.clock.at(at) - offset);
+        if let Some(log) = &mut self.timeline {
+            log.timeline.releases.push((to_micros(t), key as u8));
+        }
     }
 
     /// A live press at map time `t`.

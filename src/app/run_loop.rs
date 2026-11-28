@@ -704,7 +704,7 @@ impl App {
                 if event.state == ElementState::Released
                     && let PhysicalKey::Code(code) = event.physical_key
                 {
-                    lock(&self.state).key_released(code);
+                    lock(&self.state).key_released_at(code, at);
                     return;
                 }
                 // Synthetic presses are keys already held when the window gets focus (the Tab of
@@ -1512,6 +1512,7 @@ impl State {
             started: Instant::now(),
             want_size: None,
             touch_used: false,
+            touch_drum_key: false,
             touch_mouse: None,
             touch_flash: [None; 4],
             surface_swap: None,
