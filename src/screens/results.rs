@@ -532,6 +532,7 @@ fn fetch_replay(
         ur: 0.0,
         inputs: got.inputs,
         seed: got.map.seed.unwrap_or(0),
+        timeline: None,
     };
     let file = scores::save_online(score.id, &replay)?;
     Ok((file, replay))

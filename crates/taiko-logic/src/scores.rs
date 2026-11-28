@@ -53,7 +53,34 @@ pub struct Replay {
     /// Random's colouring (`Game::seed`; 0 for plays from before it).
     #[serde(default)]
     pub seed: u64,
+    /// None in replays from before it. Playback never reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Timeline>,
 }
+
+/// The play in real time, next to the presses' map times. Monotonic times are ms since
+/// recording began, read from `Instant`, never the system clock.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Timeline {
+    /// (map time ms, key 0-3) of each drum key let go.
+    #[serde(default)]
+    pub releases: Vec<(f64, u8)>,
+    /// (monotonic ms, map time ms): every `CLOCK_SAMPLE_MS` of play, when a pause begins and
+    /// on both sides of an intro skip.
+    #[serde(default)]
+    pub clock: Vec<(f64, f64)>,
+    /// (monotonic ms paused, monotonic ms play went on) of each pause, the resume countdown
+    /// included.
+    #[serde(default)]
+    pub pauses: Vec<(f64, f64)>,
+    /// What the drum was played with (`DEVICE_KEYBOARD`, `DEVICE_TOUCH`), first use first.
+    #[serde(default)]
+    pub devices: Vec<String>,
+}
+
+pub const CLOCK_SAMPLE_MS: u64 = 250;
+pub const DEVICE_KEYBOARD: &str = "keyboard";
+pub const DEVICE_TOUCH: &str = "touch";
 
 /// One line of the score index.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,6 +437,7 @@ mod replay_tests {
             ur: 0.0,
             inputs,
             seed: g.seed(),
+            timeline: None,
         };
         (map, replay, s)
     }
