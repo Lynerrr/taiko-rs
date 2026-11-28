@@ -330,6 +330,21 @@ fn sample_replay() -> Replay {
 }
 
 #[test]
+fn replays_with_a_timeline_keep_their_file_format() {
+    let mut replay = sample_replay();
+    replay.timeline = Some(taiko_logic::scores::Timeline {
+        releases: vec![(1080.5, 1), (1210.0, 0)],
+        clock: vec![(0.0, -1500.0), (250.125, -1125.0), (500.25, -750.0)],
+        pauses: vec![(612.5, 2400.0)],
+        devices: vec![scores::DEVICE_KEYBOARD.into(), scores::DEVICE_TOUCH.into()],
+    });
+    let json = serde_json::to_string_pretty(&replay).unwrap();
+    assert_snapshot("formats-replay-timeline-json", &json);
+    let back = Replay::from_json(json.as_bytes()).unwrap();
+    assert_eq!(back.timeline, replay.timeline);
+}
+
+#[test]
 fn replays_keep_their_file_format() {
     let json = serde_json::to_string_pretty(&sample_replay()).unwrap();
     assert_snapshot("formats-replay-json", &json);

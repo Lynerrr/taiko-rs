@@ -525,6 +525,23 @@ pub struct ScoreSubmit {
     pub tja: Option<taiko_logic::tja::BoardChart>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_journey: bool,
+    /// `scores::Replay::timeline`. Left out when it would make the play too long to send
+    /// (`ScoreSubmit::fit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<taiko_logic::scores::Timeline>,
+}
+
+impl ScoreSubmit {
+    /// Drops the timeline when the play would come near the server's line limit with it: the
+    /// play must get through even when the timeline can't.
+    pub fn fit(mut self) -> ScoreSubmit {
+        if self.timeline.is_some()
+            && serde_json::to_vec(&self).map_or(true, |line| line.len() as u64 > MAX_LINE * 3 / 4)
+        {
+            self.timeline = None;
+        }
+        self
+    }
 }
 
 /// 1: on the notes `NOTE_MODS` leave, not the whole map. 2: Half keeps to the beat. 3: what
