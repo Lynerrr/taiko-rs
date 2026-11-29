@@ -10,6 +10,9 @@ pub type HitBox = crate::render::HitBox<Hit>;
 /// Something clickable drawn this frame, for mouse navigation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
+    RandomClear(bool),
+    ClearProgress,
+    ClearPanel,
     /// A button that does what this key does.
     Key(winit::keyboard::KeyCode),
     /// The interface editor: its panel (which only stops clicks), a part's row and its show /

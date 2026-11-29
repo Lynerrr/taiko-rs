@@ -1248,6 +1248,7 @@ impl State {
         lang::set(cfg.language);
         let library = Vec::new();
         let mut select = Select::new(&library);
+        select.clears = crate::clears::Progress::load();
         let (set_status_tx, set_status_rx) = mpsc::channel();
         let (pp_verdict_tx, pp_verdict_rx) = mpsc::channel();
         let status_cache = setstatus::Cache::load();

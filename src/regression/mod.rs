@@ -8,6 +8,7 @@ pub mod harness;
 pub mod maps;
 pub mod snapshot;
 
+mod clears;
 mod clicks;
 mod collections;
 mod controls;

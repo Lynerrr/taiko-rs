@@ -97,6 +97,7 @@ mod od_override;
 mod offline;
 use taiko_proto::online;
 mod card_pictures;
+mod clears;
 mod osudb;
 #[cfg(test)]
 mod perf_audit;
@@ -7158,6 +7159,9 @@ impl State {
             dd.wheel(notches);
             return;
         }
+        if self.scene.is_select() && self.select.clears_open {
+            return;
+        }
         // The wheel over the sort and filter panel doesn't scroll the list under it (beside it,
         // it does: to see what the filters left).
         if self.scene.is_select() && self.select.lens_ui.is_some() {
@@ -7675,6 +7679,9 @@ impl State {
     /// osu!'s right-click scrolling. The selection stays. Released without moving, it opens the
     /// row's menu; on the scrollbar, it goes there.
     fn right_button(&mut self, pressed: bool) {
+        if self.scene.is_select() && self.select.clears_open {
+            return;
+        }
         // A click that wakes the idle screen does nothing else, its release neither.
         if pressed {
             if self.idle.input(Instant::now()) {
@@ -11392,6 +11399,7 @@ impl State {
             || self.random_setup.is_some()
             || self.universe_setup.is_some()
             || self.select.menu.is_some()
+            || self.select.clears_open
             || self.in_settings()
             || self.scene.screen().is_some_and(|s| s.covers_social_tab());
         let middle = if self.on_menu() {
@@ -15988,6 +15996,17 @@ impl State {
                 }
             }
             Hit::Key(code) => self.button_key(code, window),
+            Hit::RandomClear(failed) => self.random_clear(failed),
+            Hit::ClearProgress => {
+                self.select.clears_open = !self.select.clears_open;
+                if self.select.clears_open {
+                    self.select.searching = false;
+                }
+                self.select.menu = None;
+                self.select.lens_ui = None;
+                self.select.picker = None;
+            }
+            Hit::ClearPanel => {}
             Hit::Tab(i) => self.goto_tab(i),
             Hit::MenuItem(i) => self.menu_click(i),
             Hit::MedalTab(tab) => {
