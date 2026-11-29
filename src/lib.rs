@@ -98,6 +98,8 @@ mod offline;
 use taiko_proto::online;
 mod card_pictures;
 mod clears;
+#[cfg(all(test, feature = "gpu-tests"))]
+mod frames_gpu;
 mod osudb;
 #[cfg(test)]
 mod perf_audit;
