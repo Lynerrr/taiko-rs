@@ -24,8 +24,8 @@ TIMING = re.compile(r'AUDIT (\S+): p50_us=([0-9.]+) p95_us=([0-9.]+)')
 COUNT = re.compile(r'AUDIT (\S+): ([0-9]+)\s*$')
 
 # Timings of other threads, locks and the file system: too noisy on shared runners to gate on.
-# The 50,000-entry song-select cases spill past shared-runner L3/allocator stability and routinely
-# swing +10–50 % over five rounds on unrelated PRs; their 10,000-entry siblings gate the same code.
+# Sorting, refiltering and searching 50,000 titles read +11 % to +52 % (over five rounds) on code
+# that doesn't touch them; the 10,000 cases gate the same code.
 NOISY = ('skin/async/worker-completion', 'mutex/', 'hash/first/', 'game/prepare/',
          'select/title-sort/50000', 'select/refilter/50000', 'select/search/50000')
 

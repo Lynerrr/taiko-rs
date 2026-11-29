@@ -784,7 +784,9 @@ mod tests {
             std::fs::read(p).ok()
         });
         assert_eq!(slow.get(&path, 1.0, Mods::NONE, 1.0), None);
-        started_rx.recv().unwrap();
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the worker starts the first load");
         assert_eq!(slow.get(&path, 1.1, Mods::NONE, 1.0), None);
         assert_eq!(slow.get(&path, 1.2, Mods::NONE, 1.0), None);
         release_tx.send(()).unwrap();
