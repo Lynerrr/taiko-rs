@@ -59,6 +59,7 @@ fn replay(path: &std::path::Path, inputs: Vec<(f64, u8)>) -> scores::Replay {
         ur: 0.0,
         inputs,
         seed: 0,
+        timeline: None,
     }
 }
 

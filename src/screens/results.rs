@@ -299,6 +299,8 @@ pub(crate) enum Sent {
     },
 }
 
+const PLAY_MARK_WAIT: Duration = Duration::from_secs(5);
+
 /// Sends a play to the online leaderboards on a background thread, with a key of its own so
 /// it can go again should the server not answer.
 pub(crate) fn submit_score(
@@ -308,9 +310,14 @@ pub(crate) fn submit_score(
     mut play: online::ScoreSubmit,
     path: PathBuf,
     params: pp::Play,
+    play_mark: Option<Receiver<Option<String>>>,
 ) -> Receiver<Sent> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        // A short play can end before the server's answer to its start is in.
+        if let Some(answer) = play_mark {
+            play.play_mark = answer.recv_timeout(PLAY_MARK_WAIT).ok().flatten();
+        }
         if crate::tja_maps::is_course(&path) {
             // A TJA chart's board checks the play on its chart, sent along: no file, no stars.
             play.tja = crate::tja_maps::board(&path);
@@ -532,6 +539,7 @@ fn fetch_replay(
         ur: 0.0,
         inputs: got.inputs,
         seed: got.map.seed.unwrap_or(0),
+        timeline: None,
     };
     let file = scores::save_online(score.id, &replay)?;
     Ok((file, replay))

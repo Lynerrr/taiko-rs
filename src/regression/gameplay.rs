@@ -43,6 +43,7 @@ pub fn replay(inputs: Vec<(f64, u8)>, mods: &[&str], version: u32) -> Replay {
         ur: 0.0,
         inputs,
         seed: 7,
+        timeline: None,
     }
 }
 
@@ -248,6 +249,81 @@ fn a_replay_plays_back_the_same_every_time() {
     // And through the saved file (JSON) too.
     let back: Replay = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
     assert_eq!(summary(&play_replay(&map, &back, 8.0)), first);
+    // The timeline is never played back.
+    let mut timed = r.clone();
+    timed.timeline = Some(taiko_logic::scores::Timeline {
+        releases: vec![(1100.0, 1)],
+        clock: vec![(0.0, -2000.0), (250.0, -1750.0)],
+        pauses: vec![(300.0, 900.0)],
+        devices: vec![scores::DEVICE_KEYBOARD.into()],
+    });
+    assert_eq!(summary(&play_replay(&map, &timed, 8.0)), first);
+}
+
+#[test]
+fn a_recorded_play_keeps_real_time_next_to_map_time() {
+    use std::time::{Duration, Instant};
+
+    let map = maps::stream().beatmap();
+    let mut g = Game::with_mods(map, silent_track(1.5), None, Mods::parse("DT"));
+    g.set_record(true);
+    let start = Instant::now();
+    let frame = |i: u64| start + Duration::from_millis(i * 10);
+    let mut pressed_at = 0.0;
+    for i in 0..=500 {
+        let now = frame(i);
+        g.update(now, None, 0.0);
+        if i == 200 {
+            g.note_device(scores::DEVICE_KEYBOARD);
+            g.press(1, now, None, 0.0);
+            pressed_at = g.time();
+            g.release(1, now + Duration::from_millis(40), 0.0);
+            g.note_device(scores::DEVICE_KEYBOARD);
+        }
+    }
+    g.pause(None);
+    g.release(2, frame(501), 0.0);
+    g.resume(None);
+    let timeline = g.take_timeline().expect("a recorded play keeps a timeline");
+
+    assert_eq!(timeline.devices, vec![scores::DEVICE_KEYBOARD]);
+    assert_eq!(
+        timeline.releases.len(),
+        1,
+        "keys let go while paused aren't kept"
+    );
+    let (released, key) = timeline.releases[0];
+    assert_eq!(key, 1);
+    assert!(
+        (released - pressed_at - 60.0).abs() < 1.0,
+        "40 ms of real time at 1.5x"
+    );
+
+    assert_eq!(timeline.pauses.len(), 1);
+    assert!(timeline.pauses[0].0 <= timeline.pauses[0].1);
+
+    let clock = &timeline.clock;
+    assert!(clock.len() >= 18, "{} samples in 5 s", clock.len());
+    for pair in clock.windows(2).take(clock.len() - 2) {
+        let real = pair[1].0 - pair[0].0;
+        // Each sample is rounded to the microsecond, so two can be 1 us short of 250 ms.
+        assert!((249.998..260.0).contains(&real), "sampled {real} ms apart");
+    }
+    let (first, last) = (clock[0], clock[clock.len() - 2]);
+    let rate = (last.1 - first.1) / (last.0 - first.0);
+    assert!(
+        (rate - 1.5).abs() < 0.01,
+        "map time runs at {rate}x real time"
+    );
+
+    let mut unrecorded = Game::with_mods(
+        maps::stream().beatmap(),
+        silent_track(1.0),
+        None,
+        Mods::default(),
+    );
+    unrecorded.update(start, None, 0.0);
+    assert!(unrecorded.take_timeline().is_none());
 }
 
 #[test]

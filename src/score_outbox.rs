@@ -199,6 +199,8 @@ mod tests {
                 operation_key: Some(key.into()),
                 tja: None,
                 from_journey: false,
+                timeline: None,
+                play_mark: None,
             },
         }
     }

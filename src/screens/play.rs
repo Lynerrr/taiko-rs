@@ -738,6 +738,7 @@ impl Screen for PlayScreen {
                     ur: st.unstable_rate(),
                     inputs: game.take_inputs(),
                     seed: game.seed(),
+                    timeline: game.take_timeline(),
                 };
                 let pp = pp::play_pp(&e.path, &replay.pp_play());
                 results.pp = pp.filter(|_| results.no_pp.is_none());
@@ -788,6 +789,8 @@ impl Screen for PlayScreen {
                         operation_key: None,
                         tja: None,
                         from_journey: state.journey.in_play,
+                        timeline: replay.timeline.clone(),
+                        play_mark: None,
                         stars: None,
                         pp_version: online::PP_VERSION,
                         scroll_speed: Some(replay.scroll_speed),
@@ -813,9 +816,10 @@ impl Screen for PlayScreen {
                         state.cfg.online_server.clone(),
                         state.cfg.online_token.clone(),
                         state.cfg.online_user.clone(),
-                        play,
+                        play.fit(),
                         e.path.clone(),
                         replay.pp_play(),
+                        state.play_mark.take(),
                     ));
                     // Counted with the play itself.
                     state.playing = None;

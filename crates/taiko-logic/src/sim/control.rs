@@ -4,12 +4,13 @@
 
 use std::sync::Arc;
 
-use super::{Game, Judge, Mash, Scoring, Song, Sound};
+use super::{Game, Judge, Mash, Scoring, Song, Sound, TimelineLog};
 use crate::autoplay;
 use crate::beatmap;
 use crate::difficulty::Graph;
 use crate::mods::Mods;
 use crate::pp;
+use crate::scores::Timeline;
 
 impl Game {
     /// A made-up play for the interface editor to show the parts with: a calibration map with
@@ -99,6 +100,7 @@ impl Game {
     /// Whether the presses are kept for a replay.
     pub fn set_record(&mut self, record: bool) {
         self.record = record;
+        self.timeline = record.then(TimelineLog::new);
     }
 
     /// Whether each press is written to the input log as it comes.
@@ -129,5 +131,19 @@ impl Game {
     /// The presses kept so far, handed over (for a replay file); none are kept after.
     pub fn take_inputs(&mut self) -> Vec<(f64, u8)> {
         std::mem::take(&mut self.inputs)
+    }
+
+    /// The real-time record so far, handed over; None when the play isn't recorded.
+    pub fn take_timeline(&mut self) -> Option<Timeline> {
+        self.timeline.take().map(|log| log.timeline)
+    }
+
+    /// Notes what the drum is being played with (`scores::DEVICE_*`).
+    pub fn note_device(&mut self, device: &str) {
+        if let Some(log) = &mut self.timeline
+            && !log.timeline.devices.iter().any(|known| known == device)
+        {
+            log.timeline.devices.push(device.to_string());
+        }
     }
 }

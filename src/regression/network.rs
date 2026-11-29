@@ -265,6 +265,26 @@ fn requests() -> Vec<Request> {
                 operation_key: None,
                 tja: None,
                 from_journey: false,
+                timeline: None,
+                play_mark: None,
+            }),
+        },
+        // A play with its timeline.
+        Request::SubmitScore {
+            token: "t".into(),
+            play: Box::new(submit_with_timeline(2)),
+        },
+        Request::PlayMark {
+            token: "t".into(),
+            map: 1,
+            rate: 1.5,
+        },
+        // A play with the mark its start got.
+        Request::SubmitScore {
+            token: "t".into(),
+            play: Box::new(online::ScoreSubmit {
+                play_mark: Some("0194c1d2-0000-7000-8000-000000000001".into()),
+                ..submit_with_timeline(0)
             }),
         },
         // A TJA play, with its course's chart as the board knows it.
@@ -300,6 +320,8 @@ fn requests() -> Vec<Request> {
                     specials: None,
                 }),
                 from_journey: false,
+                timeline: None,
+                play_mark: None,
             }),
         },
         Request::MapScores {
@@ -513,6 +535,9 @@ fn replies() -> Vec<Reply> {
             pp: "yes".into(),
         }]),
         Reply::Counted,
+        Reply::PlayMark {
+            mark: "0194c1d2-0000-7000-8000-000000000001".into(),
+        },
         Reply::LoggedOut,
         Reply::Error("nope".into()),
         Reply::Medals(Box::default()),
@@ -781,6 +806,52 @@ fn every_message_keeps_its_wire_format() {
     wire(&mut out, "mapping: up", &mapping_ups());
     wire(&mut out, "mapping: down", &mapping_downs());
     assert_snapshot("network-wire-format", &out);
+}
+
+fn submit_with_timeline(samples: usize) -> online::ScoreSubmit {
+    online::ScoreSubmit {
+        map: map_info(),
+        score: 500_000,
+        accuracy: 0.95,
+        max_combo: 2,
+        great: 1,
+        ok: 1,
+        miss: 0,
+        pp: None,
+        date: 1_700_000_000,
+        replay_version: crate::scores::new_version(),
+        inputs: vec![(1023.0, 1), (1173.5, 2)],
+        stars: None,
+        play_ms: Some(3_000),
+        scroll_speed: Some(1.0),
+        md5: None,
+        pp_version: online::PP_VERSION,
+        timing: None,
+        rolls: Some(0),
+        operation_key: Some("k2".into()),
+        tja: None,
+        from_journey: false,
+        timeline: Some(taiko_logic::scores::Timeline {
+            releases: vec![(1080.0, 1), (1230.5, 2)],
+            clock: (0..samples)
+                .map(|i| (i as f64 * 250.0, i as f64 * 250.0 - 1000.0))
+                .collect(),
+            pauses: Vec::new(),
+            devices: vec![crate::scores::DEVICE_KEYBOARD.into()],
+        }),
+        play_mark: None,
+    }
+}
+
+#[test]
+fn a_play_too_long_to_send_with_its_timeline_goes_without_it() {
+    let short = submit_with_timeline(40).fit();
+    assert!(short.timeline.is_some());
+    let long = submit_with_timeline(200_000).fit();
+    assert!(long.timeline.is_none());
+    assert_eq!(long.inputs, short.inputs);
+    let line = serde_json::to_string(&long).unwrap();
+    assert!(!line.contains("timeline"), "{line}");
 }
 
 #[test]

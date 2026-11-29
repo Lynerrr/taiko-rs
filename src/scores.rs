@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use taiko_logic::scores::{self as logic, rename_rows};
-pub use taiko_logic::scores::{Replay, ScoreRow, new_version, top};
+pub use taiko_logic::scores::{DEVICE_KEYBOARD, DEVICE_TOUCH, Replay, ScoreRow, new_version, top};
 
 /// The replays' folder in the data folder, and the score index in it.
 pub const REPLAYS: &str = "replays";
