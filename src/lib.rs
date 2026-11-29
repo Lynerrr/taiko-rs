@@ -5384,11 +5384,11 @@ impl State {
         let dir = entry
             .and_then(|e| self.library.get(e))
             .and_then(|e| e.path.parent())
-            .filter(|dir| self.cfg.map_skins && !self.select.map_skin_off(dir))
-            .map(Path::to_path_buf);
-        if dir == self.skin_map_seen {
+            .filter(|dir| self.cfg.map_skins && !self.select.map_skin_off(dir));
+        if dir == self.skin_map_seen.as_deref() {
             return;
         }
+        let dir = dir.map(Path::to_path_buf);
         self.skin_map_seen = dir.clone();
         self.skin_map = dir;
         self.request_skin(false);
@@ -13858,7 +13858,12 @@ impl State {
         let preview_target = self.preview_target();
         let lobby_download = self.lobby_download_status();
         let lobby_host = self.mp.as_ref().is_some_and(|s| s.is_host() && !s.in_match);
-        let size_label = format!("Playfield {}", self.playfield_label());
+        // Only the fullscreen preview reads it.
+        let size_label = if self.scene.screen_is::<Preview>() {
+            format!("Playfield {}", self.playfield_label())
+        } else {
+            String::new()
+        };
         // A test play that couldn't load (or ended up in song select) goes back to its editor.
         if self.editor_back.is_some() && self.scene.is_select() {
             let why = std::mem::take(&mut self.status);

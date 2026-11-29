@@ -522,12 +522,14 @@ impl Play {
     }
 
     pub(super) fn mods_text(&self) -> String {
-        self.game
-            .mods()
-            .iter()
-            .map(|m| m.acronym())
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut text = String::new();
+        for m in self.game.mods().iter() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(m.acronym());
+        }
+        text
     }
 
     /// Everything the player can place.

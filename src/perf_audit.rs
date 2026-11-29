@@ -968,3 +968,40 @@ fn song_memory() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Allocations per frame of a dense play, the screen where a weak machine has the least time
+/// to spare: pinned so a per-frame `format!` or `clone` doesn't creep back in.
+#[test]
+fn a_play_frame_allocates_little() {
+    use regression::harness::{self, *};
+    let songs = Songs::new("perf-allocs", &[stream_chart(400, 30)]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    s.cfg.mods = Mods::parse("NF");
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    let into = instant_of(&s, now, 2_000.0);
+    while now < into {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    assert_eq!(scene_name(&s), "Play");
+    let mut canvas = Canvas::default();
+    for _ in 0..5 {
+        now += Duration::from_millis(4);
+        canvas.clear(853.3);
+        s.build_frame(&mut canvas, now, 853.3);
+    }
+    let frames = 20;
+    let (allocs, _) = count_allocs(|| {
+        for _ in 0..frames {
+            now += Duration::from_millis(4);
+            canvas.clear(853.3);
+            black_box(s.build_frame(&mut canvas, now, 853.3));
+        }
+    });
+    let per_frame = allocs / frames;
+    println!("allocations per play frame: {per_frame}");
+    assert!(per_frame <= 40, "{per_frame} allocations per play frame");
+}

@@ -2725,3 +2725,23 @@ fn notes_draw_latest_first_and_a_fake_slider_after_the_note_under_it() {
         "kept for the next frame"
     );
 }
+
+#[test]
+fn the_mods_line_is_the_acronyms_in_order_one_space_apart() {
+    let track = Arc::new(Track {
+        samples: Vec::new(),
+        rate: 1.0,
+        stream: None,
+    });
+    for spec in ["", "HD", "HD,NF", "HR,DT,HD"] {
+        let mods = Mods::parse(spec);
+        let play = Play::new(Game::with_mods(
+            beatmap::calibration_map(500.0, 0, 8),
+            track.clone(),
+            None,
+            mods,
+        ));
+        let want: Vec<&str> = mods.iter().map(|m| m.acronym()).collect();
+        assert_eq!(play.mods_text(), want.join(" "), "{spec:?}");
+    }
+}
