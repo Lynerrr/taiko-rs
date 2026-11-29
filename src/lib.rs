@@ -1014,12 +1014,25 @@ struct ScoreLink {
 /// How long a score link waits for its map's download.
 const SCORE_LINK_WAIT: Duration = Duration::from_secs(300);
 
-/// A set a `taiko-rs://` map link asked for: being fetched from the website or the mirrors,
-/// then waiting for the player to be in song select to show it.
 struct SetLink {
-    fetch: Job<Result<Option<download::SetInfo>, String>>,
-    /// The set, once the fetch came back (None: nothing knows it).
-    set: Option<download::SetInfo>,
+    custom: bool,
+    id: u32,
+    stage: SetLinkStage,
+}
+
+enum SetLinkStage {
+    Local,
+    Remote(Job<Result<Option<download::SetInfo>, String>>),
+}
+
+#[cfg(test)]
+impl SetLink {
+    fn is_busy(&self) -> bool {
+        match &self.stage {
+            SetLinkStage::Local => false,
+            SetLinkStage::Remote(job) => job.is_busy(),
+        }
+    }
 }
 
 const AUDIO_BUFFERS: [u32; 6] = [64, 128, 256, 512, 1024, 2048];
@@ -1686,30 +1699,19 @@ impl State {
                 self.toast(tr!("opening a score{later}...", "スコアを開いています{later}...", "открываем рекорд{later}..."; [] [later]));
             }
             link::Link::OsuSet(id) => {
-                if self.installed_sets().contains(&id) {
-                    self.play_set(false, id, &id.to_string());
-                    return;
-                }
-                self.open_set_link(move || download::set_by_id(id));
+                self.open_set_link(false, id);
             }
             link::Link::CustomSet(id) => {
-                if self.select.custom_folder.values().any(|&v| v == id) {
-                    self.play_set(true, id, &id.to_string());
-                    return;
-                }
-                self.open_set_link(move || custom::set_by_id(id));
+                self.open_set_link(true, id);
             }
         }
     }
 
-    /// Starts fetching the set a map link asked for, saying so.
-    fn open_set_link(
-        &mut self,
-        fetch: impl FnOnce() -> Result<Option<download::SetInfo>, String> + Send + 'static,
-    ) {
+    fn open_set_link(&mut self, custom: bool, id: u32) {
         self.set_link = Some(SetLink {
-            fetch: Job::spawn(fetch),
-            set: None,
+            custom,
+            id,
+            stage: SetLinkStage::Local,
         });
         let later = if self.in_song() || self.mp.is_some() {
             tr!(
@@ -1824,36 +1826,22 @@ impl State {
         }
     }
 
-    /// Opens a linked set once it's fetched and the player is in song select: the download tab
-    /// shows just that set (song select plays it right away if it's here by then).
+    fn linked_set_here(&self, custom: bool, id: u32) -> bool {
+        self.library.iter().any(|entry| {
+            !self.select.gone.contains(&entry.path)
+                && if custom {
+                    entry
+                        .path
+                        .parent()
+                        .and_then(|dir| self.select.custom_folder.get(dir))
+                        == Some(&id)
+                } else {
+                    entry.set_id() == Some(id)
+                }
+        })
+    }
+
     fn poll_set_link(&mut self) {
-        let Some(l) = &mut self.set_link else {
-            return;
-        };
-        if l.fetch.is_busy() {
-            match l.fetch.poll_ended() {
-                Some(Some(Ok(Some(set)))) => l.set = Some(set),
-                Some(Some(Ok(None))) => {
-                    self.set_link = None;
-                    self.toast(tr!(
-                        "that map isn't there",
-                        "そのマップはありません",
-                        "этой карты нет"; [] []
-                    ));
-                    return;
-                }
-                Some(Some(Err(e))) => {
-                    self.set_link = None;
-                    self.toast(tr!("can't open that map: {e}", "そのマップを開けません: {e}", "не удаётся открыть карту: {e}"; [] [e]));
-                    return;
-                }
-                Some(None) => {
-                    self.set_link = None;
-                    return;
-                }
-                None => return,
-            }
-        }
         let free = (self.scene.is_select()
             || self
                 .scene
@@ -1863,23 +1851,49 @@ impl State {
         if self.scan.is_some() || !free {
             return;
         }
-        let Some(set) = self.set_link.as_ref().and_then(|l| l.set.clone()) else {
+        let Some(mut pending) = self.set_link.take() else {
             return;
         };
-        self.set_link = None;
-        let (custom, id) = (set.custom.is_some(), set.id);
-        let here = if custom {
-            self.select.custom_folder.values().any(|&v| v == id)
-        } else {
-            self.installed_sets().contains(&id)
-        };
-        if here {
-            self.play_set(custom, id, &format!("{} - {}", set.artist, set.title));
-        } else {
-            let title = format!("{} - {}", set.artist, set.title);
-            self.browse.show_opened(set);
-            self.open_download();
-            self.toast(tr!("opening {title}...", "{title}を開いています...", "открываем {title}..."; [] [title]));
+        let (custom, id) = (pending.custom, pending.id);
+        if self.linked_set_here(custom, id) {
+            self.play_set(custom, id, &id.to_string());
+            return;
+        }
+        match &mut pending.stage {
+            SetLinkStage::Local => {
+                // The existing library lookup also resolves website IDs from local manifests.
+                if custom
+                    && !self.library.is_empty()
+                    && (self.custom_asked.is_none() || self.custom_call.is_busy())
+                {
+                    self.set_link = Some(pending);
+                    return;
+                }
+                pending.stage = SetLinkStage::Remote(Job::spawn(move || {
+                    if custom {
+                        custom::set_by_id(id)
+                    } else {
+                        download::set_by_id(id)
+                    }
+                }));
+                self.set_link = Some(pending);
+            }
+            SetLinkStage::Remote(fetch) => match fetch.poll_ended() {
+                None => self.set_link = Some(pending),
+                Some(None) => {}
+                Some(Some(Ok(Some(set)))) => {
+                    let title = format!("{} - {}", set.artist, set.title);
+                    self.browse.show_opened(set);
+                    self.open_download();
+                    self.toast(tr!("opening {title}...", "{title}を開いています...", "открываем {title}..."; [] [title]));
+                }
+                Some(Some(Ok(None))) => {
+                    self.toast(tr!("that map isn't there", "そのマップはありません", "этой карты нет"; [] []));
+                }
+                Some(Some(Err(e))) => {
+                    self.toast(tr!("can't open that map: {e}", "そのマップを開けません: {e}", "не удаётся открыть карту: {e}"; [] [e]));
+                }
+            },
         }
     }
 
@@ -9635,6 +9649,7 @@ impl State {
     /// Indexes the library by set and by folder, and lists its folders (all and taiko.rs's own),
     /// so per-message and periodic lookups don't walk 40k entries.
     fn rebuild_library_indices(&mut self) {
+        self.installed_sets = None;
         self.library_by_set.clear();
         self.library_by_folder.clear();
         let mut folders = Vec::new();
@@ -9669,6 +9684,7 @@ impl State {
     }
 
     fn extend_library_indices(&mut self, start: usize) {
+        self.installed_sets = None;
         if self.library_indexed_len != start || start > self.library.len() {
             self.rebuild_library_indices();
             return;
@@ -9705,6 +9721,7 @@ impl State {
     /// Marks the library indices out of date after an entry was replaced or moved in place
     /// (its set or folder may differ): the next `ensure_library_indices` rebuilds them.
     fn invalidate_library_indices(&mut self) {
+        self.installed_sets = None;
         self.library_indexed_len = usize::MAX;
         self.journey.invalidate_library_index();
     }
@@ -14671,11 +14688,12 @@ impl State {
             Vec::new()
         };
         let maps = main_maps(self.library.iter().filter(|e| {
-            if custom {
-                e.path.parent().is_some_and(|d| custom_folders.contains(&d))
-            } else {
-                e.set_id() == Some(id)
-            }
+            !self.select.gone.contains(&e.path)
+                && if custom {
+                    e.path.parent().is_some_and(|d| custom_folders.contains(&d))
+                } else {
+                    e.set_id() == Some(id)
+                }
         }));
         if maps.is_empty() {
             self.toast(format!("{name} isn't in your songs"));
@@ -15062,6 +15080,10 @@ impl State {
                 "a screenshot",
                 self.shot_upload.is_some()
                     || self.shot_view.as_ref().is_some_and(|v| v.rx.is_busy()),
+            ),
+            (
+                "a map link",
+                self.set_link.as_ref().is_some_and(SetLink::is_busy),
             ),
             (
                 "a score link",

@@ -27,6 +27,7 @@ mod glyphs;
 mod journey;
 mod lens;
 mod map_delete;
+mod map_links;
 mod menu_aliasing;
 mod menu_shift;
 mod music_player;
