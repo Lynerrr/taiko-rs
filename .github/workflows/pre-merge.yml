@@ -70,10 +70,14 @@ jobs:
       - name: Lint
         run: cargo clippy --profile ci-test --locked --all-targets -- -D warnings
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
       # The client regression suite (docs/regression-tests.md) on its own, so a failure is
-      # named as one; the full run below skips it.
+      # named as one; the full run below skips it. Each test runs in its own process.
       - name: Client regression suite
-        run: "cargo test --profile ci-test --locked --lib regression::"
+        run: "cargo nextest run --cargo-profile ci-test --locked --lib --no-fail-fast regression::"
 
       - name: Upload changed golden output
         if: failure()
@@ -84,7 +88,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Run prebuilt tests
-        run: "cargo test --profile ci-test --locked --all-targets -- --skip regression::"
+        run: "cargo nextest run --cargo-profile ci-test --locked --all-targets --no-fail-fast -- --skip regression::"
 
   android:
     name: Android build

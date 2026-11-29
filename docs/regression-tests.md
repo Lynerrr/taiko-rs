@@ -2,27 +2,27 @@
 
 The client has a regression suite in `src/regression/`. It pins down how the game behaves
 today, so that a refactor or a new feature can't quietly change gameplay, scoring, file formats,
-the network protocol or the screens. It runs with the other tests (`cargo test`) and in CI on
+the network protocol or the screens. It runs with the other tests (`cargo nextest run`) and in CI on
 every pull request. The online server is not covered here: it lives in its own repository.
 
 ## Running it
 
 ```sh
 # The whole client suite, regression tests included (what CI runs):
-cargo test --locked --all-targets
+cargo nextest run --locked --all-targets
 
 # Only the regression suite (a few seconds):
-cargo test --locked --lib regression::
+cargo nextest run --locked --lib regression::
 
 # One area:
-cargo test --locked --lib regression::gameplay
+cargo nextest run --locked --lib regression::gameplay
 ```
 
 The `screens`, `phone` and `clicks` modules run only on Linux. Passing this suite on
 macOS or Windows does not check their golden files. Run UI snapshot checks on Linux
 (a Linux container works). For intended changes, bless on Linux, review the `.snap`
 diffs, then rerun without `TAIKO_BLESS`. The CI command is
-`cargo test --profile ci-test --locked --lib regression::`.
+`cargo nextest run --cargo-profile ci-test --locked --lib regression::`.
 
 ## What it covers
 
