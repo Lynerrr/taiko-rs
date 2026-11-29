@@ -209,10 +209,12 @@ fn requests() -> Vec<Request> {
             password: "pw".into(),
             email: Some("a@b.c".into()),
             code: None,
+            device: None,
         },
         Request::Login {
             name: "me".into(),
             password: "pw".into(),
+            device: Some("0123456789abcdef0123456789abcdef".into()),
         },
         Request::ResetPassword {
             who: "me".into(),
@@ -224,7 +226,10 @@ fn requests() -> Vec<Request> {
             email: "a@b.c".into(),
             code: None,
         },
-        Request::WhoAmI { token: "t".into() },
+        Request::WhoAmI {
+            token: "t".into(),
+            device: None,
+        },
         Request::Logout { token: "t".into() },
         Request::ListRooms,
         Request::CreateRoom {
@@ -240,7 +245,10 @@ fn requests() -> Vec<Request> {
             token: "t".into(),
             room: 3,
         },
-        Request::Connect { token: "t".into() },
+        Request::Connect {
+            token: "t".into(),
+            device: Some("0123456789abcdef0123456789abcdef".into()),
+        },
         Request::SubmitScore {
             token: "t".into(),
             play: Box::new(online::ScoreSubmit {

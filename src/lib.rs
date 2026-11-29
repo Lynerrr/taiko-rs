@@ -8615,6 +8615,7 @@ impl State {
                                     password,
                                     email: Some(email),
                                     code,
+                                    device: online::install_id(),
                                 },
                             );
                         }
@@ -8646,6 +8647,7 @@ impl State {
                                 online::Request::Login {
                                     name: user,
                                     password,
+                                    device: online::install_id(),
                                 },
                             );
                         }
@@ -9370,7 +9372,13 @@ impl State {
                 menu.account = Some(self.cfg.online_user.clone());
                 menu.user = self.cfg.online_user.clone();
                 let token = self.cfg.online_token.clone();
-                menu.account_call(&self.cfg.online_server, online::Request::WhoAmI { token });
+                menu.account_call(
+                    &self.cfg.online_server,
+                    online::Request::WhoAmI {
+                        token,
+                        device: online::install_id(),
+                    },
+                );
             }
         }
         if let Some(rx) = &menu.account_request {
@@ -9553,15 +9561,20 @@ impl State {
         }
         let token = self.cfg.online_token.clone();
         let name = self.cfg.online_user.clone();
-        self.server_move =
-            Job::spawn(
-                move || match online::call(&server, online::Request::WhoAmI { token }) {
-                    Ok(online::Reply::Account { name: answered, .. }) if answered == name => {
-                        Some((from, server))
-                    }
-                    _ => None,
+        self.server_move = Job::spawn(move || {
+            match online::call(
+                &server,
+                online::Request::WhoAmI {
+                    token,
+                    device: online::install_id(),
                 },
-            );
+            ) {
+                Ok(online::Reply::Account { name: answered, .. }) if answered == name => {
+                    Some((from, server))
+                }
+                _ => None,
+            }
+        });
     }
 
     /// Goes to the address the server moved to, once it answered: saved as the game's server,

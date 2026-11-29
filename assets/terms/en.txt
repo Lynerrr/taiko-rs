@@ -1,5 +1,5 @@
 # taiko.rs: terms and your data
-Version 2, 19 November 2026
+Version 3, 29 November 2026
 
 taiko.rs is a free game made by a small team. You only need an account to play online. By signing up you agree to these terms. taiko.rs isn't affiliated with ppy (osu!), Bandai Namco (Taiko no Tatsujin) or OpenTaiko.
 
@@ -10,9 +10,10 @@ taiko.rs is a free game made by a small team. You only need an account to play o
 - Discord: your account ID, if you linked it.
 - Crash reports: what the game was doing when it crashed, your system and graphics card. Your computer's user name and folder paths are cut out. Kept for 30 days. Turn them off in Settings > Online.
 - IP address: used briefly to stop sign-up and login spam, then deleted.
+- Where you play from: your network and a random ID the game makes when it is installed, kept only as one-way hashes for 90 days after you were last seen. Admins can see which accounts share them, to catch ban evasion and multiple accounts; nobody else can.
 
 ## Why
-To make logging in, leaderboards and pp, multiplayer and chat work; to email you codes; to catch cheaters; to fix crashes.
+To make logging in, leaderboards and pp, multiplayer and chat work; to email you codes; to catch cheaters, ban evasion and multiple accounts; to fix crashes.
 
 ## Who sees it
 Your name, avatar, profile, scores, replays and medals are public in the game and on the site. Nobody but us sees your email and password.

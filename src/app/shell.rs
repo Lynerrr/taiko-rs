@@ -119,7 +119,7 @@ pub(crate) fn android_main(app: winit::platform::android::activity::AndroidApp) 
 /// Scans the library, opens audio and runs the game until it quits. `args`: songs folders, map
 /// folders, .osz or a single .osu to play; empty = the usual song folders. `link`: a score to open.
 pub(crate) fn run(
-    cfg: Config,
+    mut cfg: Config,
     args: Vec<PathBuf>,
     auto: bool,
     link: Option<link::Link>,
@@ -163,6 +163,8 @@ pub(crate) fn run(
             None
         }
     };
+    cfg.ensure_install_id();
+    crate::online::set_install_id(cfg.install_id.clone());
     cfg.save();
 
     // A single .osu on the command line goes straight into gameplay.

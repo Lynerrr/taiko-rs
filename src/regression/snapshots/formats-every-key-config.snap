@@ -157,6 +157,8 @@ online_user = someone
 online_token = abc123
 # the version of the terms you agreed to (0: none yet)
 terms_version = 3
+# a random ID of this install, sent with logins (made again if removed)
+install_id = 0123456789abcdef0123456789abcdef
 # with vsync, draw notes where they'll be once the frame is on screen; ms added to that
 vsync_compensation = false
 vsync_tune_ms = -12
