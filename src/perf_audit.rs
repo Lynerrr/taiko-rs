@@ -924,7 +924,7 @@ fn a_play_frame_allocates_little() {
     });
     let per_frame = allocs / frames;
     println!("allocations per play frame: {per_frame}");
-    assert!(per_frame <= 40, "{per_frame} allocations per play frame");
+    assert!(per_frame <= 26, "{per_frame} allocations per play frame");
 }
 
 fn frame_cost_report(name: &str, rows: &[(&'static str, f64)]) {

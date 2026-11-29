@@ -417,6 +417,15 @@ type HostTransfer = (
 /// What the pp simulator's answer is for: the map, accuracy and misses, speed, mods, scroll speed.
 type SimKey = (std::path::PathBuf, u64, u32, u64, mods::Mods, u64);
 
+/// Empty picture maps the canvas holds while `build_frame` updates the real ones in place: a
+/// shared handle, where `Arc::default()` allocated four of them every frame.
+#[derive(Default)]
+struct EmptySlots {
+    ids: Arc<std::collections::HashMap<String, u32>>,
+    pictures: Arc<std::collections::HashMap<String, (u32, f32)>>,
+    colours: Arc<std::collections::HashMap<String, [f32; 3]>>,
+}
+
 /// Everything the input and render threads share. The render thread holds the lock only while
 /// building a frame (well under a millisecond) and never across a GPU wait, so key presses are
 /// handled — and timestamped — immediately no matter how the swapchain paces frames.
@@ -871,6 +880,7 @@ struct State {
     stream: Option<(usize, usize, Instant)>,
     presence: Option<discord::Activity>,
     presence_at: Option<Instant>,
+    empty_slots: EmptySlots,
     /// Background library scan: result channel and files-read counter.
     scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
     /// The list is up from the cache, and the scan is checking it against the disk.
@@ -5745,12 +5755,15 @@ impl State {
         canvas.text_centered(w / 2.0, h / 2.0 + 14.0, 9.0, rgba(0x9a9ab0, a), &to);
     }
 
+    /// Whether the Discord status is checked on this frame (`update_presence`).
+    fn presence_due(&self) -> bool {
+        self.presence_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+    }
+
     /// Keeps the Discord status in line with what's on screen (checked about once a second).
     fn update_presence(&mut self) {
-        if self
-            .presence_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
+        if !self.presence_due() {
             return;
         }
         self.presence_at = Some(Instant::now());
@@ -13564,10 +13577,10 @@ impl State {
 
         // The pictures the last frame drew, then the ones the renderer has for this one.
         // Drop the canvas handles first so `Arc::make_mut` updates slot and colour maps in place.
-        canvas.avatar_slots = std::sync::Arc::default();
-        canvas.picture_slots = std::sync::Arc::default();
-        canvas.card_slots = std::sync::Arc::default();
-        canvas.card_colours = std::sync::Arc::default();
+        canvas.avatar_slots = Arc::clone(&self.empty_slots.ids);
+        canvas.picture_slots = Arc::clone(&self.empty_slots.pictures);
+        canvas.card_slots = Arc::clone(&self.empty_slots.ids);
+        canvas.card_colours = Arc::clone(&self.empty_slots.colours);
         self.avatars.update(&canvas.avatars_wanted);
         let picture_dir = self.picture_dir();
         // The banner first, then the cards' strips, within one frame's budget for the GPU.

@@ -1544,6 +1544,7 @@ impl State {
             stream: None,
             presence: None,
             presence_at: None,
+            empty_slots: EmptySlots::default(),
             scan,
             scan_checking: false,
             refreshing: None,
