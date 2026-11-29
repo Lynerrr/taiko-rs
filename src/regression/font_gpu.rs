@@ -176,7 +176,7 @@ impl Gpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
             pass.set_vertex_buffer(0, instances.slice(..));
-            pass.draw(0..4, 0..shapes.len() as u32);
+            pass.draw(0..SHAPE_VERTICES, 0..shapes.len() as u32);
         }
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),

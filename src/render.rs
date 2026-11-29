@@ -305,6 +305,21 @@ const QUAD_EDGE_PAD: f32 = 0.5;
 /// clamped edge into the margin, so it keeps the pixel and a half it always had.
 const QUAD_PICTURE_PAD: f32 = 1.5;
 
+/// How many vertices a shape's strip has: its quad's four, then four more that only circles use
+/// (an octagon, `is_circle` in the shader).
+const SHAPE_VERTICES: u32 = 8;
+/// How far an octagon's corners are from its centre, over the radius of the circle it holds:
+/// a little past 1 / cos(22.5 degrees), so its sides clear the circle with room for rounding.
+const OCTAGON_REACH: f32 = 1.085;
+
+/// Whether the vertex shader gives `params`' shape an octagon rather than a quad: a plain shape
+/// (a skin image's or text's quad is its picture) whose corners are rounded all the way.
+pub fn is_circle(half: [f32; 2], params: [f32; 4]) -> bool {
+    (-0.5..=9.5).contains(&params[3])
+        && (half[0] - half[1]).abs() < 0.001
+        && params[0] >= half[0].min(half[1]) - 0.001
+}
+
 /// A shape's quad's margin in pixels at `ppu` pixels per unit (the vertex shader's `pad`).
 pub fn quad_pad_px(params: [f32; 4], ppu: f32) -> f32 {
     let plain = (-0.5..=9.5).contains(&params[3]);
@@ -324,7 +339,13 @@ pub fn shape_pixels(sh: &Shape, target_h: u32) -> f32 {
     }
     let ppu = target_h as f32 / VIRTUAL_HEIGHT;
     let pad = quad_pad_px(sh.params, ppu);
-    (sh.half[0] * ppu + pad) * 2.0 * (sh.half[1] * ppu + pad) * 2.0
+    let side = |half: f32| (half * ppu + pad) * 2.0;
+    if is_circle(sh.half, sh.params) {
+        // An octagon of corner radius `reach`: eight triangles of a corner's height over two.
+        let reach = (sh.half[0] * ppu + pad) * OCTAGON_REACH;
+        return 8.0 * 0.5 * reach * reach * std::f32::consts::FRAC_1_SQRT_2;
+    }
+    side(sh.half[0]) * side(sh.half[1])
 }
 
 /// `shapes` as the GPU gets them, into `out`: skin images cut down (`trim_sprites`), and
@@ -1443,6 +1464,7 @@ fn shape_binding_stages(binding: u32) -> wgpu::ShaderStages {
 fn shape_shader(custom_height: u32) -> String {
     SHADER
         .replace("GROUND_ALPHA_FN", GROUND_ALPHA_WGSL)
+        .replace("OCTAGON_REACH", &format!("{OCTAGON_REACH:?}"))
         .replace("QUAD_EDGE_PAD", &format!("{QUAD_EDGE_PAD:?}"))
         .replace("QUAD_PICTURE_PAD", &format!("{QUAD_PICTURE_PAD:?}"))
         .replace("SPRITE_COUNT", &SPRITES.to_string())
@@ -1566,13 +1588,24 @@ struct VOut {
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
-    let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u)) * 2.0 - 1.0;
+    // A quad is the first four of the eight vertices (the rest repeat the last, drawing nothing).
+    let quad_vi = min(vi, 3u);
+    let corner = vec2<f32>(f32(quad_vi & 1u), f32((quad_vi >> 1u) & 1u)) * 2.0 - 1.0;
     // Everything below is in physical pixels so anti-aliasing is exactly one pixel wide.
     let half_px = inst.half * g.px_per_unit;
     let has_glow = inst.params.w >= -0.5 && inst.params.w <= 9.5;
     let pad = select(QUAD_PICTURE_PAD, QUAD_EDGE_PAD, inst.params.w >= -0.5)
         + select(0.0, max(inst.params.z, 0.0) * g.px_per_unit, has_glow);
-    let local = corner * (half_px + vec2<f32>(pad));
+    var local = corner * (half_px + vec2<f32>(pad));
+    // A circle's quad is an octagon round it, a fifth less to fill than the square.
+    let is_circle = has_glow && abs(inst.half.x - inst.half.y) < 0.001
+        && inst.params.x >= min(inst.half.x, inst.half.y) - 0.001;
+    if (is_circle) {
+        // A strip round the octagon, from both ends in turn.
+        let k = select(7u - vi / 2u, vi / 2u, (vi & 1u) == 0u);
+        let angle = (f32(k) + 0.5) * 0.7853982;
+        local = vec2<f32>(cos(angle), sin(angle)) * ((half_px.x + pad) * OCTAGON_REACH);
+    }
     let center_px = inst.center * g.px_per_unit + g.origin;
     // Rotated shapes turn their quad; the fragment works in the shape's own (unrotated) frame.
     let cs = vec2<f32>(cos(inst.angle), sin(inst.angle));
@@ -3717,7 +3750,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..4, range);
+            pass.draw(0..SHAPE_VERTICES, range);
         }
         for ((half, _), group) in fx.halves.iter().zip(&fx.down) {
             let mut pass = begin(encoder, half);
@@ -3947,7 +3980,7 @@ impl Renderer {
                 if let Some([x, y, w, h]) = cut {
                     pass.set_scissor_rect(x, y, w, h);
                 }
-                pass.draw(0..4, span);
+                pass.draw(0..SHAPE_VERTICES, span);
                 if cut.is_some() {
                     pass.set_scissor_rect(0, 0, size.0, size.1);
                 }
@@ -3975,7 +4008,7 @@ impl Renderer {
                     ] {
                         if bw > 0 && bh > 0 {
                             pass.set_scissor_rect(bx, by, bw, bh);
-                            pass.draw(0..4, oi..oi + 1);
+                            pass.draw(0..SHAPE_VERTICES, oi..oi + 1);
                         }
                     }
                     // Draw the opaque interior without framebuffer read-modify-write blending.
@@ -3985,7 +4018,7 @@ impl Renderer {
                         &self.opaque_pipeline
                     });
                     pass.set_scissor_rect(ix0, iy0, ix1 - ix0, iy1 - iy0);
-                    pass.draw(0..4, oi..oi + 1);
+                    pass.draw(0..SHAPE_VERTICES, oi..oi + 1);
                     shapes(pass);
                     pass.set_scissor_rect(0, 0, size.0, size.1);
                     draw_plain(pass, oi + 1..span.end, cut);
@@ -6784,6 +6817,136 @@ mod quad_pad_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_a_plain_shape_rounded_all_the_way_is_a_circle() {
+        assert!(is_circle([46.0, 46.0], [46.0, 4.6, 0.0, 0.0]));
+        assert!(is_circle([48.0, 48.0], [60.0, 0.0, 0.0, 0.0]));
+        assert!(is_circle([33.0, 33.0], [33.0, 0.0, 5.0, 0.0]));
+        assert!(!is_circle([46.0, 30.0], [46.0, 0.0, 0.0, 0.0]), "a pill");
+        assert!(
+            !is_circle([46.0, 46.0], [8.0, 0.0, 0.0, 0.0]),
+            "a rounded square"
+        );
+        assert!(
+            !is_circle([46.0, 46.0], [46.0, 0.0, 0.0, 12.0]),
+            "a skin image"
+        );
+        assert!(
+            !is_circle([4.0, 4.0], [4.0, 0.0, 0.0, GLYPH_BASE + 2.0]),
+            "a character"
+        );
+        assert!(
+            !is_circle([40.0, 40.0], [40.0, 0.0, 0.0, -PICTURE_BASE - 1.0]),
+            "a picture"
+        );
+    }
+
+    /// The octagon the vertex shader lays round a circle's quad, as its corners.
+    fn octagon(reach_px: f32) -> [[f32; 2]; 8] {
+        std::array::from_fn(|k| {
+            let a = (k as f32 + 0.5) * std::f32::consts::FRAC_PI_4;
+            [
+                a.cos() * reach_px * OCTAGON_REACH,
+                a.sin() * reach_px * OCTAGON_REACH,
+            ]
+        })
+    }
+
+    /// Every pixel a circle draws anything on is inside its octagon: the octagon holds the disc
+    /// the square quad's margin reached, and the shader's coverage (and a glow's falloff) is zero
+    /// beyond that disc.
+    #[test]
+    fn a_circles_octagon_holds_everything_the_circle_draws() {
+        let ppu = 2.25;
+        for radius in [1.0, 3.0, 20.0, 46.0, 48.0] {
+            for glow in [0.0, 6.0, 14.2] {
+                let params = [radius, 0.0, glow, 0.0];
+                let half = [radius, radius];
+                assert!(is_circle(half, params));
+                let r = radius * ppu;
+                let reach = r + quad_pad_px(params, ppu);
+                let corners = octagon(reach);
+                for step in 0..720 {
+                    let a = step as f32 * std::f32::consts::PI / 360.0;
+                    let at_edge = [reach * a.cos(), reach * a.sin()];
+                    // Inside every side of the octagon: no corner cuts the disc off.
+                    for k in 0..8 {
+                        let (p, q) = (corners[k], corners[(k + 1) % 8]);
+                        let cross = (q[0] - p[0]) * (at_edge[1] - p[1])
+                            - (q[1] - p[1]) * (at_edge[0] - p[0]);
+                        assert!(
+                            cross >= 0.0,
+                            "r {radius} glow {glow}: {at_edge:?} past side {k}"
+                        );
+                    }
+                    let d = reach - r;
+                    let drawn = if glow > 0.0 {
+                        (1.0 - d / (glow * ppu)).clamp(0.0, 1.0)
+                    } else {
+                        (0.5 - d).clamp(0.0, 1.0)
+                    };
+                    assert!(
+                        drawn < 1e-4,
+                        "r {radius} glow {glow}: {drawn} on the disc's rim"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_circles_octagon_costs_a_sixth_less_than_its_square() {
+        let circle = Shape {
+            center: [0.0; 2],
+            half: [48.0, 48.0],
+            fill: [0.0, 0.0, 0.0, 0.35],
+            border: [0.0; 4],
+            params: [48.0, 0.0, 0.0, 0.0],
+            angle: 0.0,
+        };
+        let square = Shape {
+            params: [8.0, 0.0, 0.0, 0.0],
+            ..circle
+        };
+        let (a, b) = (shape_pixels(&circle, 1080), shape_pixels(&square, 1080));
+        assert!(a < b * 0.85 && a > b * 0.78, "{a} against {b}");
+    }
+
+    #[test]
+    fn the_octagon_strip_triangles_tile_the_octagon() {
+        let corners = octagon(10.0);
+        let at = |vi: u32| {
+            let k = if vi & 1 == 0 { vi / 2 } else { 7 - vi / 2 };
+            corners[k as usize]
+        };
+        let area: f32 = (0..6)
+            .map(|t| {
+                let (a, b, c) = (at(t), at(t + 1), at(t + 2));
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            })
+            .sum();
+        let circumradius = 10.0 * OCTAGON_REACH;
+        let octagon_area = 2.0 * std::f32::consts::SQRT_2 * circumradius * circumradius;
+        assert!(
+            (area - octagon_area).abs() < 1e-2,
+            "{area} against {octagon_area}"
+        );
+        // The vertices past the quad's four repeat its last, so a plain quad is unchanged.
+        assert_eq!(
+            (0..8u32).map(|vi| vi.min(3)).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 3, 3, 3, 3]
+        );
+    }
+
+    #[test]
+    fn the_shader_draws_a_circle_as_an_octagon_strip() {
+        let src = shape_shader(crate::system_font::HEIGHT as u32);
+        assert!(src.contains("select(7u - vi / 2u, vi / 2u, (vi & 1u) == 0u)"));
+        assert!(src.contains("let quad_vi = min(vi, 3u);"));
+        assert!(src.contains(&format!("* {OCTAGON_REACH:?})")));
+        assert_eq!(SHAPE_VERTICES, 8);
     }
 
     #[test]

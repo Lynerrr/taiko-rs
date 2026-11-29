@@ -1313,9 +1313,9 @@ fn a_dense_gameplay_frame_keeps_its_overdraw_in_budget() {
         total.quads, total.inked
     );
     assert!(biggest < 0.3, "one quad covers {biggest:.2} screens");
-    assert!(total.quads < 1.6, "{:.2} screens of quads", total.quads);
+    assert!(total.quads < 1.4, "{:.2} screens of quads", total.quads);
     assert!(
-        total.quads - total.inked < 0.3,
+        total.quads - total.inked < 0.12,
         "{:.2} screens of quad outside the shapes",
         total.quads - total.inked
     );
