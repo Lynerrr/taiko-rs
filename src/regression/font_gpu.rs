@@ -231,6 +231,108 @@ fn sample(glyph: &crate::system_font::Glyph, x: f32, y: f32) -> f32 {
     alpha
 }
 
+fn opaque_art_pixels(shapes: &[Shape], scale: f32, width: u32, height: u32) -> Vec<[f32; 4]> {
+    let mut expected = vec![[0.0; 4]; (width * height) as usize];
+    for shape in shapes.iter().filter(|shape| shape.fill[3] == 1.0) {
+        let left = (shape.center[0] - shape.half[0]) * scale;
+        let right = (shape.center[0] + shape.half[0]) * scale;
+        let top = (shape.center[1] - shape.half[1]) * scale;
+        let bottom = (shape.center[1] + shape.half[1]) * scale;
+        for y in (top.floor().max(0.0) as u32)..(bottom.ceil().min(height as f32) as u32) {
+            let overlap_y = (bottom.min(y as f32 + 1.0) - top.max(y as f32)).max(0.0);
+            for x in (left.floor().max(0.0) as u32)..(right.ceil().min(width as f32) as u32) {
+                let overlap_x = (right.min(x as f32 + 1.0) - left.max(x as f32)).max(0.0);
+                let pixel = &mut expected[(y * width + x) as usize];
+                for (channel, value) in pixel.iter_mut().enumerate() {
+                    *value += shape.fill[channel] * overlap_x * overlap_y;
+                }
+            }
+        }
+    }
+    expected
+}
+
+#[test]
+fn font_gpu_menu_icons_have_no_translucent_seams_at_native_resolution() {
+    struct ResetGrid;
+    impl Drop for ResetGrid {
+        fn drop(&mut self) {
+            set_art_grid(None);
+            set_text_grid(None);
+        }
+    }
+    let _reset = ResetGrid;
+    set_text_grid(None);
+    let mut gpu = Gpu::new();
+    let check = |shapes: &[Shape], scale: f32, width, height, pixels: &[u8]| {
+        let expected = opaque_art_pixels(shapes, scale, width, height);
+        let mut checked = 0;
+        let mut wrong = 0;
+        for (index, expected) in expected
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 0.999)
+        {
+            checked += 1;
+            if (0..4).any(|channel| {
+                (pixels[index * 4 + channel] as f32 - expected[channel] * 255.0).abs() > 2.0
+            }) {
+                wrong += 1;
+            }
+        }
+        assert!(checked > 100);
+        (checked, wrong)
+    };
+    let mut before = crate::hit::Canvas::default();
+    crate::menu::note(&mut before, crate::menu::Item::Play, 90.3, 61.7, 31.25);
+    let (width, height, pixels) = gpu.draw(&before.shapes, 2.25);
+    let (_, old_seams) = check(&before.shapes, 2.25, width, height, &pixels);
+    assert!(
+        old_seams > 0,
+        "the fixture must reproduce the reported seams"
+    );
+    eprintln!("before pixel alignment: {old_seams} interior pixels differ");
+    if let Some(dir) = std::env::var_os("TAIKO_GPU_SHOTS") {
+        image::save_buffer(
+            std::path::Path::new(&dir).join("menu-before.png"),
+            &pixels,
+            width,
+            height,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    for scale in [1.0, 1.5, 2.25, 3.0, 4.5] {
+        set_art_grid(Some(scale));
+        for item in crate::menu::ITEMS {
+            for radius in [17.3, 31.25] {
+                let mut c = crate::hit::Canvas::default();
+                crate::menu::note(&mut c, item, 90.3, 61.7, radius);
+                let (width, height, pixels) = gpu.draw(&c.shapes, scale);
+                let (checked, wrong) = check(&c.shapes, scale, width, height, &pixels);
+                assert_eq!(
+                    wrong, 0,
+                    "{item:?}, radius {radius}, scale {scale}: {wrong}/{checked} interior pixels differ"
+                );
+                if scale == 2.25
+                    && item == crate::menu::Item::Play
+                    && radius == 31.25
+                    && let Some(dir) = std::env::var_os("TAIKO_GPU_SHOTS")
+                {
+                    image::save_buffer(
+                        std::path::Path::new(&dir).join("menu-after.png"),
+                        &pixels,
+                        width,
+                        height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn font_gpu_samples_the_same_glyph_at_every_screen_and_canvas_scale() {
     use crate::system_font;
@@ -368,8 +470,10 @@ fn card_pictures_gpu_draw_their_own_strip() {
         write_card(&gpu.queue, &gpu.cards, s, &strip(rgb));
     }
     let path = std::path::Path::new("/songs/a/bg.png");
-    let mut canvas = Canvas::<()>::default();
-    canvas.card_slots = std::sync::Arc::new([(path_picture_key(path), slot)].into());
+    let mut canvas = Canvas::<()> {
+        card_slots: std::sync::Arc::new([(path_picture_key(path), slot)].into()),
+        ..Default::default()
+    };
     // As wide as the target and a third of it tall: its middle, cut to it.
     assert!(canvas.card_picture(
         path,
@@ -392,8 +496,10 @@ fn card_pictures_gpu_draw_their_own_strip() {
     assert_eq!(at(128, 92)[3], 0, "nothing below it");
 
     // Rounded: its corners are cut, the rest of it is its strip as before.
-    let mut canvas = Canvas::<()>::default();
-    canvas.card_slots = std::sync::Arc::new([(path_picture_key(path), slot)].into());
+    let mut canvas = Canvas::<()> {
+        card_slots: std::sync::Arc::new([(path_picture_key(path), slot)].into()),
+        ..Default::default()
+    };
     assert!(canvas.card_picture(
         path,
         [8.0, 40.0, 240.0, 48.0],
@@ -422,8 +528,10 @@ fn card_pictures_gpu_go_grey_towards_the_faded_side() {
     let red: Vec<u8> = (0..w * h).flat_map(|_| [255, 0, 0, 255]).collect();
     write_card(&gpu.queue, &gpu.cards, 0, &red);
     let path = std::path::Path::new("/songs/a/bg.png");
-    let mut canvas = Canvas::<()>::default();
-    canvas.card_slots = std::sync::Arc::new([(path_picture_key(path), 0)].into());
+    let mut canvas = Canvas::<()> {
+        card_slots: std::sync::Arc::new([(path_picture_key(path), 0)].into()),
+        ..Default::default()
+    };
     // `config::CardFade::ToRight`: all its colour at the left, grey at the right.
     let greys = crate::config::CardFade::ToRight.greys();
     assert!(canvas.card_picture(path, [8.0, 40.0, 240.0, 48.0], [1.0; 4], 0.0, greys, None));
@@ -449,8 +557,10 @@ fn card_pictures_gpu_come_in_across_out_of_nothing_with_no_edge() {
     let green: Vec<u8> = (0..w * h).flat_map(|_| [0, 255, 0, 255]).collect();
     write_card(&gpu.queue, &gpu.cards, 0, &green);
     let path = std::path::Path::new("/songs/a/bg.png");
-    let mut canvas = Canvas::<()>::default();
-    canvas.card_slots = std::sync::Arc::new([(path_picture_key(path), 0)].into());
+    let mut canvas = Canvas::<()> {
+        card_slots: std::sync::Arc::new([(path_picture_key(path), 0)].into()),
+        ..Default::default()
+    };
     // Song select's cards: nothing of it over the left third, all of it at the right edge.
     let come = Some([1.0 / 3.0, 1.0]);
     assert!(canvas.card_picture(

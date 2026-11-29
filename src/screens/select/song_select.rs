@@ -428,7 +428,7 @@ fn draw_menu(state: &mut State, canvas: &mut Canvas, frame: &Frame, layer: Layer
     }
     // The camera has moved on: the menu goes the other way.
     if let Layer::Front { cam, .. } = layer {
-        let dx = -cam * canvas.width;
+        let dx = render::snap_art_delta(-cam * canvas.width);
         canvas.transform_since(start, [0.0, 0.0], 1.0, dx, 0.0);
     }
 }

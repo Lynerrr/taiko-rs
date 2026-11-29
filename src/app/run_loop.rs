@@ -393,6 +393,7 @@ pub(super) fn render_loop(
                 renderer.game_size().1 as f32 / render::VIRTUAL_HEIGHT,
             );
             render::set_text_grid(renderer.text_grid());
+            render::set_art_grid(Some(renderer.art_grid()));
             render::set_text_bias(renderer.text_bias());
             render::set_frame_time(Some(now));
             s.frame_acquired = Some(acquired);
@@ -408,6 +409,7 @@ pub(super) fn render_loop(
             }
             render::set_frame_time(None);
             render::set_text_grid(None);
+            render::set_art_grid(None);
             if canvas.audit {
                 for p in debug::layout_problems(&canvas) {
                     if layout_seen.insert(p.clone()) {
