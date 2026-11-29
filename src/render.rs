@@ -43,6 +43,8 @@ pub struct Space {
     left_before: f32,
     mouse: (f32, f32),
     grid: f32,
+    art_grid: f32,
+    art_origin: [f32; 2],
     font_scale: f32,
     text: TextSizes,
     disc: Option<[f32; 4]>,
@@ -2819,6 +2821,10 @@ impl Renderer {
         (scale > 1).then(|| (self.game_size().1 / scale).max(1) as f32 / VIRTUAL_HEIGHT)
     }
 
+    pub fn art_grid(&self) -> f32 {
+        (self.game_size().1 / self.pixel_scale).max(1) as f32 / VIRTUAL_HEIGHT
+    }
+
     /// Where the game goes, if not on all of the screen. Only a place on the screen as it is now:
     /// one left over from another size would draw outside it.
     fn placed(&self) -> Option<[u32; 4]> {
@@ -3903,6 +3909,8 @@ fn fit_atlas_rgba<'a>(
 thread_local! {
     /// Render pixels per virtual unit when text snaps to whole pixels, else 0 (`set_text_grid`).
     static TEXT_GRID: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static ART_GRID: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static ART_ORIGIN: std::cell::Cell<[f32; 2]> = const { std::cell::Cell::new([0.0; 2]) };
     static TEXT_BIAS: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
     /// How text sizes come out in the space being drawn (`Canvas::begin_space_sized`).
     static TEXT_SIZES: std::cell::Cell<TextSizes> = const { std::cell::Cell::new(TextSizes::SAME) };
@@ -3960,6 +3968,54 @@ fn asked_text_size(shown: f32) -> f32 {
 /// thread: the render thread sets it before building each frame.
 pub fn set_text_grid(px_per_unit: Option<f32>) {
     TEXT_GRID.with(|g| g.set(px_per_unit.filter(|p| *p > 0.0).unwrap_or(0.0)));
+}
+
+/// Pixel art needs aligned edges even when text keeps its exact, unrounded size.
+pub fn set_art_grid(px_per_unit: Option<f32>) {
+    ART_GRID.with(|g| {
+        g.set(
+            px_per_unit
+                .filter(|p| p.is_finite() && *p > 0.0)
+                .unwrap_or(0.0),
+        )
+    });
+    ART_ORIGIN.with(|o| o.set([0.0; 2]));
+}
+
+fn art_grid() -> f32 {
+    let grid = ART_GRID.with(std::cell::Cell::get);
+    if grid > 0.0 {
+        grid
+    } else {
+        TEXT_GRID.with(std::cell::Cell::get)
+    }
+}
+
+pub fn snap_art_position(position: [f32; 2]) -> [f32; 2] {
+    let grid = art_grid();
+    if grid <= 0.0 {
+        return position;
+    }
+    let origin = ART_ORIGIN.with(std::cell::Cell::get);
+    std::array::from_fn(|i| ((position[i] * grid + origin[i]).round() - origin[i]) / grid)
+}
+
+pub fn snap_art_delta(delta: f32) -> f32 {
+    let grid = art_grid();
+    if grid > 0.0 {
+        (delta * grid).round() / grid
+    } else {
+        delta
+    }
+}
+
+pub fn art_pixel_size(want: f32) -> f32 {
+    let grid = art_grid();
+    if grid > 0.0 {
+        (want * grid).round().max(1.0) / grid
+    } else {
+        want
+    }
 }
 
 /// See `Renderer::text_bias`.
@@ -5309,6 +5365,8 @@ impl<H> Canvas<H> {
         let left = ((full - max_w) / 2.0).max(0.0);
         let grid = TEXT_GRID.with(std::cell::Cell::get);
         let font_scale = crate::system_font::pixel_scale();
+        let art_grid = ART_GRID.with(std::cell::Cell::get);
+        let art_origin = ART_ORIGIN.with(std::cell::Cell::get);
         let space = Space {
             scale,
             left,
@@ -5320,6 +5378,8 @@ impl<H> Canvas<H> {
             left_before: self.left,
             mouse: self.mouse,
             grid,
+            art_grid,
+            art_origin,
             font_scale,
             text: TEXT_SIZES.with(std::cell::Cell::get),
             disc: self.disc,
@@ -5332,6 +5392,10 @@ impl<H> Canvas<H> {
         // Render pixels per unit: a unit of the space is `scale` of the screen's.
         if grid > 0.0 {
             TEXT_GRID.with(|g| g.set(grid * scale));
+        }
+        if art_grid > 0.0 {
+            ART_GRID.with(|g| g.set(art_grid * scale));
+            ART_ORIGIN.with(|o| o.set([art_origin[0] + left * art_grid * scale, art_origin[1]]));
         }
         crate::system_font::set_pixel_scale(font_scale * scale);
         space
@@ -5355,6 +5419,8 @@ impl<H> Canvas<H> {
         self.left = space.left_before;
         self.mouse = space.mouse;
         TEXT_GRID.with(|g| g.set(space.grid));
+        ART_GRID.with(|g| g.set(space.art_grid));
+        ART_ORIGIN.with(|o| o.set(space.art_origin));
         crate::system_font::set_pixel_scale(space.font_scale);
         TEXT_SIZES.with(|t| t.set(space.text));
     }

@@ -617,9 +617,9 @@ pub fn note(c: &mut Canvas, x: f32, y: f32, r: f32, col: u32, lit: bool, brightn
         c.glow(x, y, r * 1.7, r * 0.6, rgba(col, 0.35));
     }
     let start = c.shapes.len();
-    let px = pixel_size(r / SMALL_R);
+    let px = render::art_pixel_size(r / SMALL_R);
     let half = SMALL as f32 * px / 2.0;
-    let (left, top) = (snap_to_grid(x - half), snap_to_grid(y - half));
+    let [left, top] = render::snap_art_position([x - half, y - half]);
     // A disc of the note's own colour under the pixels: where two rectangles meet, any seam shows
     // the same colour.
     let mid = [left + SMALL_MID * px, top + SMALL_MID * px];
@@ -969,8 +969,8 @@ pub fn icon(
     if alpha <= 0.0 || size <= 0.0 {
         return;
     }
-    let px = pixel_size(size / 16.0);
-    let (left, top) = (snap_to_grid(cx - 8.0 * px), snap_to_grid(cy - 8.0 * px));
+    let px = render::art_pixel_size(size / 16.0);
+    let [left, top] = render::snap_art_position([cx - 8.0 * px, cy - 8.0 * px]);
     ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
         let rects = icons
