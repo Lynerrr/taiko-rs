@@ -1534,6 +1534,24 @@ fn draw_art(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {
     }
 }
 
+/// Whether the cell centred `(dx, dy)` from the middle is at most `edge` away. Squares decide it
+/// unless the cell is so near the edge that rounding could matter: a hypot per cell was most of
+/// the time the main menu's discs took.
+fn within(dx: f32, dy: f32, edge: f32) -> bool {
+    if edge < 0.0 {
+        return false;
+    }
+    let squared = dx * dx + dy * dy;
+    let (least, most) = (edge * (1.0 - 1e-4), edge * (1.0 + 1e-4));
+    if squared <= least * least {
+        true
+    } else if squared > most * most {
+        false
+    } else {
+        dx.hypot(dy) <= edge
+    }
+}
+
 /// A ring `width` thick inside radius `r` in pixels `px` across (as wide as `r`: a disc). `side`:
 /// only the left (-1) or right (1) half; 0 the whole of it.
 pub fn pixel_ring(
@@ -1552,9 +1570,10 @@ pub fn pixel_ring(
         let mut start = None;
         for column in -n..=n {
             let dx = column as f32 + 0.5;
-            let d = dx.hypot(dy);
-            let on =
-                column < n && d <= outer && d > inner && (side == 0 || (side < 0) == (dx < 0.0));
+            let on = column < n
+                && within(dx, dy, outer)
+                && !within(dx, dy, inner)
+                && (side == 0 || (side < 0) == (dx < 0.0));
             match (on, start) {
                 (true, None) => start = Some(column),
                 (false, Some(from)) => {
@@ -1707,6 +1726,78 @@ mod tests {
     }
 
     use super::*;
+
+    /// `pixel_ring` as it was drawn when every cell took a hypot to place it.
+    fn pixel_ring_by_hypot(
+        c: &mut Canvas,
+        [x, y]: [f32; 2],
+        r: f32,
+        width: f32,
+        side: i32,
+        px: f32,
+        col: [f32; 4],
+    ) {
+        let [x, y] = snap_art_position([x, y]);
+        let (outer, inner) = (r / px, (r - width) / px);
+        let n = outer.ceil() as i32;
+        for row in -n..n {
+            let dy = row as f32 + 0.5;
+            let mut start = None;
+            for column in -n..=n {
+                let dx = column as f32 + 0.5;
+                let d = dx.hypot(dy);
+                let on = column < n
+                    && d <= outer
+                    && d > inner
+                    && (side == 0 || (side < 0) == (dx < 0.0));
+                match (on, start) {
+                    (true, None) => start = Some(column),
+                    (false, Some(from)) => {
+                        c.rect(
+                            x + from as f32 * px,
+                            y + row as f32 * px,
+                            (column - from) as f32 * px,
+                            px,
+                            col,
+                        );
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_is_drawn_where_the_hypot_of_each_cell_puts_it() {
+        let bytes = |c: &Canvas| bytemuck::cast_slice::<_, u8>(&c.shapes).to_vec();
+        let mut cells = 0;
+        for px in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0 / 3.0, 0.7] {
+            for r in [
+                1.0,
+                5.0,
+                17.0,
+                31.0,
+                34.0,
+                42.0,
+                44.0,
+                44.0 * 1.45,
+                49.9,
+                63.0,
+            ] {
+                for width in [0.0, px, 2.0 * px, 4.0, 14.0, 28.0, r, r + 3.0] {
+                    for side in [-1, 0, 1] {
+                        let (mut fast, mut slow) = (Canvas::default(), Canvas::default());
+                        pixel_ring(&mut fast, [10.0, 20.0], r, width, side, px, [1.0; 4]);
+                        pixel_ring_by_hypot(&mut slow, [10.0, 20.0], r, width, side, px, [1.0; 4]);
+                        assert_eq!(bytes(&fast), bytes(&slow), "r {r} width {width} px {px}");
+                        cells += fast.shapes.len();
+                    }
+                }
+            }
+        }
+        assert!(cells > 10_000, "the rings were not empty");
+    }
 
     #[test]
     fn the_short_way_round_and_back_to_the_same_note() {
