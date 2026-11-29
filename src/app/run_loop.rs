@@ -1388,6 +1388,8 @@ impl State {
             submit_keys: false,
             tja_boards: false,
             journey_supported: false,
+            play_marks: false,
+            play_mark: None,
             tja_lobby_files: false,
             session_play_ms: 0.0,
             last_key: (KeyCode::Escape, Instant::now()),

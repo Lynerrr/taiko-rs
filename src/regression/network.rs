@@ -266,12 +266,26 @@ fn requests() -> Vec<Request> {
                 tja: None,
                 from_journey: false,
                 timeline: None,
+                play_mark: None,
             }),
         },
         // A play with its timeline.
         Request::SubmitScore {
             token: "t".into(),
             play: Box::new(submit_with_timeline(2)),
+        },
+        Request::PlayMark {
+            token: "t".into(),
+            map: 1,
+            rate: 1.5,
+        },
+        // A play with the mark its start got.
+        Request::SubmitScore {
+            token: "t".into(),
+            play: Box::new(online::ScoreSubmit {
+                play_mark: Some("0194c1d2-0000-7000-8000-000000000001".into()),
+                ..submit_with_timeline(0)
+            }),
         },
         // A TJA play, with its course's chart as the board knows it.
         Request::SubmitScore {
@@ -307,6 +321,7 @@ fn requests() -> Vec<Request> {
                 }),
                 from_journey: false,
                 timeline: None,
+                play_mark: None,
             }),
         },
         Request::MapScores {
@@ -520,6 +535,9 @@ fn replies() -> Vec<Reply> {
             pp: "yes".into(),
         }]),
         Reply::Counted,
+        Reply::PlayMark {
+            mark: "0194c1d2-0000-7000-8000-000000000001".into(),
+        },
         Reply::LoggedOut,
         Reply::Error("nope".into()),
         Reply::Medals(Box::default()),
@@ -821,6 +839,7 @@ fn submit_with_timeline(samples: usize) -> online::ScoreSubmit {
             pauses: Vec::new(),
             devices: vec![crate::scores::DEVICE_KEYBOARD.into()],
         }),
+        play_mark: None,
     }
 }
 

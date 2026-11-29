@@ -99,6 +99,13 @@ pub enum Request {
     Connect {
         token: String,
     },
+    /// A solo play of `map` at `rate` starting, to a server listing `PLAY_MARK_FEATURE`
+    /// (`Reply::PlayMark`).
+    PlayMark {
+        token: String,
+        map: u64,
+        rate: f64,
+    },
     /// A kept play for the online leaderboards (`Reply::Submitted`).
     SubmitScore {
         token: String,
@@ -529,6 +536,9 @@ pub struct ScoreSubmit {
     /// (`ScoreSubmit::fit`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<taiko_logic::scores::Timeline>,
+    /// What `Request::PlayMark` got as the play started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_mark: Option<String>,
 }
 
 impl ScoreSubmit {
@@ -1381,6 +1391,10 @@ pub const TJA_BOARDS_FEATURE: &str = "tja-boards/1";
 /// Listed in `Reply::Account::features` when the server serves Journey v1 playlists.
 pub const JOURNEY_FEATURE: &str = "journey/1";
 
+/// Listed in `Reply::Account::features` when the server takes `Request::PlayMark` as a solo
+/// play starts, and its answer back with the play's score.
+pub const PLAY_MARK_FEATURE: &str = "play-mark/1";
+
 /// What a server lists in `Reply::Account::features` when lobby hosts may send a local TJA
 /// chart, with the music and pictures it names, to the players of their room (the room relays
 /// `MapFile` parts as for map sets). A host on a server that doesn't list it sends none: it's
@@ -1505,6 +1519,10 @@ pub enum Reply {
     SetVerdicts(Vec<SetVerdict>),
     /// A `Played` play was counted.
     Counted,
+    /// The mark of a play starting, sent back with its score (`ScoreSubmit::play_mark`).
+    PlayMark {
+        mark: String,
+    },
     /// Recommended next maps for a Journey v1 session.
     Journey(JourneyBatch),
     LoggedOut,
