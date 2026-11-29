@@ -839,3 +839,70 @@ fn large_frees() {
     }
     report("free/play-10000-notes", samples);
 }
+
+/// Peak resident memory (kB) since `reset_peak_memory`, from /proc (Linux only).
+fn peak_memory_kb() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn reset_peak_memory() {
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+}
+
+fn silent_wav(path: &Path, secs: usize, rate: u32) {
+    let frames = secs * rate as usize;
+    let mut out = Vec::with_capacity(44 + frames * 4);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&((36 + frames * 4) as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&((frames * 4) as u32).to_le_bytes());
+    for i in 0..frames {
+        let t = i as f64 / rate as f64;
+        let v = ((t * 220.0 * std::f64::consts::TAU).sin() * 9000.0) as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+#[ignore = "opt-in performance audit; run with the perf-audit profile"]
+fn song_memory() {
+    // The memory a 3 minute song takes to load for a play: what is kept, and the most it
+    // takes while it's being prepared (decode, then the speed change).
+    let dir = std::env::temp_dir().join(format!("taiko-perf-song-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (source_rate, name) in [(48_000u32, "48k-file"), (44_100, "44.1k-file")] {
+        let path = dir.join(format!("song-{name}.wav"));
+        silent_wav(&path, 180, source_rate);
+        for (speed, keep_pitch) in [(1.0, true), (1.5, true), (0.75, true), (1.5, false)] {
+            let before = peak_memory_kb();
+            reset_peak_memory();
+            let base = peak_memory_kb();
+            let track = audio::decode_shared(&path, 48_000).unwrap();
+            let track = audio::with_rate(track, 48_000, speed, keep_pitch);
+            let peak = peak_memory_kb();
+            let kept = track.samples.capacity() * 4;
+            println!(
+                "AUDIT memory/{name}/speed={speed}/keep_pitch={keep_pitch}: kept_mb={:.1} peak_over_base_mb={:.1}",
+                kept as f64 / 1e6,
+                (peak.saturating_sub(base)) as f64 / 1e3
+            );
+            black_box((before, track));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
