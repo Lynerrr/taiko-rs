@@ -1349,15 +1349,19 @@ fn write_card(queue: &wgpu::Queue, texture: &wgpu::Texture, slot: u32, rgba: &[u
 /// The rows of the media texture it starts with: the profile pictures' and the first map pictures'.
 /// It grows a few rows at a time (`grown_media_height`) as map pictures fill slots, so a session
 /// that shows few pictures never allocates the whole 64 MB.
-const MEDIA_START_HEIGHT: u32 = PICTURE_CELL;
+const MEDIA_START_HEIGHT: u32 = PICTURE_CELL.next_power_of_two();
 /// The cards' texture's height at the start, a few dozen strips; doubled as slots fill
 /// (`grown_card_height`).
 const CARD_START_HEIGHT: u32 = CARD_SIDE[1] / 8;
 
 /// The media texture's height once grid row `row` must fit: unchanged when it already does, else
-/// just tall enough for that row (all five rows is `MEDIA_SIDE` at most).
+/// the next power of two tall enough for that row (`MEDIA_SIDE` at most). A power of two keeps
+/// the shader's texture coordinates (a cell's pixels over the texture's height) exact, so what is
+/// sampled is bit for bit what the full-size texture gave.
 fn grown_media_height(current: u32, row: u32) -> u32 {
-    ((row + 1) * PICTURE_CELL).clamp(current, MEDIA_SIDE)
+    ((row + 1) * PICTURE_CELL)
+        .next_power_of_two()
+        .clamp(current, MEDIA_SIDE)
 }
 
 /// The cards' texture's height once strip row `row` must fit: unchanged when it already does,
@@ -6719,6 +6723,17 @@ mod picture_texture_tests {
         let start = bytes(MEDIA_SIDE, MEDIA_START_HEIGHT) + bytes(CARD_SIDE[0], CARD_START_HEIGHT);
         let full = bytes(MEDIA_SIDE, MEDIA_SIDE) + bytes(CARD_SIDE[0], CARD_SIDE[1]);
         assert!(start * 5 < full, "{start} of {full} bytes up front");
+    }
+
+    #[test]
+    fn the_textures_heights_stay_powers_of_two() {
+        assert!(MEDIA_START_HEIGHT.is_power_of_two() && CARD_START_HEIGHT.is_power_of_two());
+        for row in 0..MEDIA_SIDE / PICTURE_CELL {
+            assert!(grown_media_height(MEDIA_START_HEIGHT, row).is_power_of_two());
+        }
+        for row in 0..CARD_SIDE[1] / CARD_CELL[1] {
+            assert!(grown_card_height(CARD_START_HEIGHT, row).is_power_of_two());
+        }
     }
 
     #[test]
