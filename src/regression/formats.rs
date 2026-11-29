@@ -396,6 +396,7 @@ fn changed_config() -> Config {
         animations: false,
         song_headings: true,
         select_info: true,
+        clear_lamps: true,
         check_updates: false,
         online_server: "example.org:7800".into(),
         idle_minutes: 5,
@@ -578,6 +579,7 @@ show_converts = true
 song_headings = true
 original_names = true
 select_info = true
+clear_lamps = true
 card_fade = left
 song_order = title desc
 song_source = tja

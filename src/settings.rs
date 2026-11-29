@@ -97,6 +97,7 @@ pub enum Item {
     ShowFps,
     /// Song select's library counts and device line in the main menu's look.
     SelectInfo,
+    ClearLamps,
     /// Songs' names in their own script.
     OriginalNames,
     CardFade,
@@ -144,7 +145,7 @@ pub enum Item {
     AccentHue,
 }
 
-pub const ITEMS: [(&str, Item); 149] = [
+pub const ITEMS: [(&str, Item); 150] = [
     ("LIBRARY", Item::SongsFolder),
     ("LIBRARY", Item::JourneySaveTo),
     ("LIBRARY", Item::JourneySaveOnLike),
@@ -153,6 +154,7 @@ pub const ITEMS: [(&str, Item); 149] = [
     ("LIBRARY", Item::SongHeadings),
     ("LIBRARY", Item::OriginalNames),
     ("LIBRARY", Item::SelectInfo),
+    ("LIBRARY", Item::ClearLamps),
     ("LIBRARY", Item::SongSelectLayout),
     ("LIBRARY", Item::CardFade),
     ("LIBRARY", Item::DataFolder),
@@ -704,6 +706,7 @@ impl Item {
             Item::FpsCap => tr!("FPS cap", "FPSの上限", "Ограничение FPS"),
             Item::ShowFps => tr!("FPS overlay", "FPSの表示", "Счётчик FPS"),
             Item::SelectInfo => tr!("Library info", "ライブラリ情報", "Инфо о библиотеке"),
+            Item::ClearLamps => tr!("Clear lamps", "クリアランプ", "Лампы прохождения"),
             Item::OriginalNames => tr!("Original names", "原語の曲名", "Названия в оригинале"),
             Item::Animations => tr!("UI animations", "UIのアニメーション", "Анимации интерфейса"),
             Item::Splash => tr!("Startup splash", "起動画面", "Заставка при запуске"),
@@ -872,6 +875,7 @@ impl Item {
             | Item::MenuVsync
             | Item::HalfResolution
             | Item::SelectInfo
+            | Item::ClearLamps
             | Item::OriginalNames
             | Item::Animations
             | Item::Splash
@@ -1253,6 +1257,11 @@ impl Item {
                 "Song select shows how many songs and maps there are, and the graphics and audio devices at the bottom.",
                 "選曲画面に曲と譜面の数、下にグラフィックとオーディオのデバイスを表示。",
                 "Выбор песни показывает число песен и карт, а внизу видеокарту и аудиоустройство."
+            ),
+            Item::ClearLamps => tr!(
+                "Song select shows a coloured lamp by each chart: failed, cleared, full combo or 100%. Adds the Progress panel and random picks of unplayed (Ctrl+F2) or failed (Ctrl+Shift+F2) charts.",
+                "選曲画面で各譜面にクリアランプ (失敗・クリア・フルコンボ・100%) を表示。進捗パネルと未プレイ (Ctrl+F2)・失敗 (Ctrl+Shift+F2) 譜面のランダム選択も使えます。",
+                "Выбор песни показывает цветную лампу у каждой карты: провал, пройдена, фулл комбо или 100%. Добавляет панель «Прогресс» и случайный выбор несыгранных (Ctrl+F2) или проваленных (Ctrl+Shift+F2) карт."
             ),
             Item::ShowFps => tr!(
                 "FPS readout in the corner: off, simple (FPS only), or detailed (frame time, worst frame, mode). Shortcut: F10.",

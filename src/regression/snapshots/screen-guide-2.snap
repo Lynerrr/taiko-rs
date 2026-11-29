@@ -13,8 +13,7 @@ text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text   34,61   search...
-text  262,63   Progress
+text   34,61   click to search (ctrl+f)...
 text  336,63   Sort: artist
 text  434,63   Mods
 text  494,66   basics
@@ -94,8 +93,7 @@ hit   344,20    105x22   Tab(2)
 hit   457,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
 hit   326,56     92x20   SortList
-hit   252,56     68x20   ClearProgress
-hit    24,54    222x24   TextField
+hit    24,54    296x24   TextField
 hit    24,86    444x34   SongHeader(0)
 hit    44,120   424x22   SongRow(0)
 hit    24,142   444x34   SongHeader(1)

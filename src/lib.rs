@@ -3489,6 +3489,7 @@ impl State {
             }
             Item::ShowFps => c.show_fps.name().into(),
             Item::SelectInfo => on(c.select_info),
+            Item::ClearLamps => on(c.clear_lamps),
             Item::OriginalNames => on(c.original_names),
             Item::Animations => on(c.animations),
             Item::Splash => on(c.splash),
@@ -3844,6 +3845,10 @@ impl State {
             }
             Item::ShowFps => self.cfg.show_fps = self.cfg.show_fps.step(dir),
             Item::SelectInfo => self.cfg.select_info = !self.cfg.select_info,
+            Item::ClearLamps => {
+                self.cfg.clear_lamps = !self.cfg.clear_lamps;
+                self.select.clears_open = false;
+            }
             Item::OriginalNames => self.cfg.original_names = !self.cfg.original_names,
             Item::Animations => self.cfg.animations = !self.cfg.animations,
             Item::Splash => self.cfg.splash = !self.cfg.splash,

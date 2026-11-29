@@ -11,7 +11,7 @@ text  579,108  mapped by tests
 text  969,108  NOT SUBMITTED
 text  580,127  [basics]
 text 1017,127  3.08
-text   50,133  basics
+text   42,133  basics
 text  490,133  3.08
 text  579,145  OD
 text  600,145  5.0
@@ -49,12 +49,11 @@ text   52,372  Regression  |  mapped by tests
 text   55,403  low-od
 text  481,406  1 diff
 text   52,430  Regression  |  mapped by tests
-text   60,451  Mods
-text  218,451  Random
-text  376,451  Progress
-text  545,451  1.00x
-text  679,451  Leaderboard >
-text  942,451  Play
+text   75,451  Mods
+text  265,451  Random
+text  452,451  1.00x
+text  618,451  Leaderboard >
+text  922,451  Play
 hit     0,0      96x46   ToMenu
 hit   104,0     275x46   TextField
 hit   387,0     168x46   SortList
@@ -65,12 +64,11 @@ hit     4,222   547x58   SongRow(2)
 hit     4,280   547x58   SongRow(3)
 hit     4,338   547x58   SongRow(4)
 hit     4,396   547x26   SongRow(5)
-hit     0,434   160x46   ModsButton
-hit   168,434   160x46   Key(F2)
-hit   337,434   160x46   ClearProgress
-hit   505,434   128x46   RateOpen
-hit   642,434   209x46   BoardPage
-hit   858,434   209x46   Key(Enter)
+hit     0,434   192x46   ModsButton
+hit   200,434   192x46   Key(F2)
+hit   399,434   153x46   RateOpen
+hit   560,434   249x46   BoardPage
+hit   818,434   249x46   Key(Enter)
 hit   939,105    16x13   SelectLike
 hit   575,187   482x80   Preview
 hit   573,273   486x44   Preview
