@@ -520,6 +520,7 @@ fn frames(name: &str, s: &mut State, now: &mut Instant) {
         canvas.shapes.len()
     );
     render::set_frame_time(None);
+    cover_report(name, &canvas);
 }
 
 /// A chart of `notes` notes `spacing` ms apart, for a client to load and play.
@@ -927,6 +928,7 @@ fn a_play_frame_allocates_little() {
     assert!(per_frame <= 26, "{per_frame} allocations per play frame");
 }
 
+
 fn frame_cost_report(name: &str, rows: &[(&'static str, f64)]) {
     let mut scenes: Vec<&'static str> = Vec::new();
     for (scene, _) in rows {
@@ -1174,4 +1176,147 @@ fn song_memory() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+
+/// What a frame's quads ask of the fragment stage on a 1080p target, in screens: the part of each
+/// quad inside its scissor and the screen (`quads`), and of that what a plain shape's outline
+/// actually covers (`inked`, the rest is shader work that ends in a discard).
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+struct Cover {
+    quads: f32,
+    inked: f32,
+}
+
+const COVER_H: u32 = 1080;
+
+fn cover_of(canvas: &Canvas) -> (Cover, Vec<(f32, Cover, render::Shape)>) {
+    let ppu = COVER_H as f32 / render::VIRTUAL_HEIGHT;
+    let screen_units = [0.0, 0.0, canvas.width, render::VIRTUAL_HEIGHT];
+    let screen_px = canvas.width * ppu * COVER_H as f32;
+    let mut total = Cover::default();
+    let mut each = Vec::new();
+    for (i, sh) in canvas.shapes.iter().enumerate() {
+        let quad_px = render::shape_pixels(sh, COVER_H);
+        if quad_px == 0.0 {
+            continue;
+        }
+        let mut seen = screen_units;
+        for (range, rect) in &canvas.clips {
+            if range.contains(&i) {
+                let (x0, y0) = (seen[0].max(rect[0]), seen[1].max(rect[1]));
+                let (x1, y1) = (
+                    (seen[0] + seen[2]).min(rect[0] + rect[2]),
+                    (seen[1] + seen[3]).min(rect[1] + rect[3]),
+                );
+                seen = [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)];
+            }
+        }
+        let pad = render::quad_pad_px(sh.params, ppu) / ppu;
+        let quad = [
+            sh.center[0] - sh.half[0] - pad,
+            sh.center[1] - sh.half[1] - pad,
+            2.0 * (sh.half[0] + pad),
+            2.0 * (sh.half[1] + pad),
+        ];
+        let x0 = quad[0].max(seen[0]);
+        let y0 = quad[1].max(seen[1]);
+        let x1 = (quad[0] + quad[2]).min(seen[0] + seen[2]);
+        let y1 = (quad[1] + quad[3]).min(seen[1] + seen[3]);
+        let kept = ((x1 - x0).max(0.0) * (y1 - y0).max(0.0)) / (quad[2] * quad[3]);
+        let quads = quad_px * kept / screen_px;
+        let plain = (-0.5..=9.5).contains(&sh.params[3]) && sh.params[2] <= 0.0;
+        let inked = if plain {
+            let r = sh.params[0].clamp(0.0, sh.half[0].min(sh.half[1]));
+            let area = 4.0 * sh.half[0] * sh.half[1] - (4.0 - std::f32::consts::PI) * r * r;
+            if sh.fill[3] <= 0.0 && sh.border[3] > 0.0 {
+                // Only the outline's ring.
+                let bw = sh.params[1].clamp(0.0, r.max(1.0));
+                let (ix, iy) = ((sh.half[0] - bw).max(0.0), (sh.half[1] - bw).max(0.0));
+                let ir = (r - bw).max(0.0);
+                let inner = 4.0 * ix * iy - (4.0 - std::f32::consts::PI) * ir * ir;
+                (area - inner.max(0.0)).max(0.0) * ppu * ppu * kept / screen_px
+            } else {
+                area * ppu * ppu * kept / screen_px
+            }
+        } else {
+            quads
+        };
+        let c = Cover {
+            quads,
+            inked: inked.min(quads),
+        };
+        total.quads += c.quads;
+        total.inked += c.inked;
+        each.push((c.quads, c, *sh));
+    }
+    (total, each)
+}
+
+fn cover_report(name: &str, canvas: &Canvas) {
+    let (total, mut each) = cover_of(canvas);
+    println!(
+        "AUDIT cover/{name}: shapes={} quads={:.3} inked={:.3} wasted={:.3}",
+        canvas.shapes.len(),
+        total.quads,
+        total.inked,
+        total.quads - total.inked
+    );
+    each.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (q, c, sh) in each.iter().take(6) {
+        println!(
+            "AUDIT cover/{name}/top: quad {q:.3} inked {:.3} half {:?} fill {:?} border {:?} p {:?}",
+            c.inked, sh.half, sh.fill[3], sh.border[3], sh.params
+        );
+    }
+}
+
+/// One frame of a dense stream (a note every 30 ms) in play, as the GPU is asked to draw it.
+fn dense_play_frame() -> Canvas {
+    use regression::harness::{self, *};
+    let songs = Songs::new("perf-cover", &[stream_chart(4_000, 30)]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    s.cfg.mods = Mods::parse("NF");
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    let into = instant_of(&s, now, 2_000.0);
+    while now < into {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let mut canvas = Canvas::default();
+    now += Duration::from_millis(4);
+    render::set_frame_time(Some(now));
+    canvas.clear(853.3);
+    s.build_frame(&mut canvas, now, 853.3);
+    render::set_frame_time(None);
+    canvas
+}
+
+#[test]
+#[ignore = "opt-in performance audit; run with the perf-audit profile"]
+fn gameplay_cover() {
+    cover_report("play/dense-30ms", &dense_play_frame());
+}
+
+/// Fill-rate budget of a gameplay frame at 1080p, in screens of pixels the quads cover: no layer
+/// the size of the screen sneaks in, and the quads stay close to the shapes inside them.
+#[test]
+fn a_dense_gameplay_frame_keeps_its_overdraw_in_budget() {
+    let canvas = dense_play_frame();
+    let (total, each) = cover_of(&canvas);
+    let biggest = each.iter().map(|e| e.0).fold(0.0, f32::max);
+    println!(
+        "quads {:.3} inked {:.3} biggest {biggest:.3}",
+        total.quads, total.inked
+    );
+    assert!(biggest < 0.3, "one quad covers {biggest:.2} screens");
+    assert!(total.quads < 1.6, "{:.2} screens of quads", total.quads);
+    assert!(
+        total.quads - total.inked < 0.3,
+        "{:.2} screens of quad outside the shapes",
+        total.quads - total.inked
+    );
 }

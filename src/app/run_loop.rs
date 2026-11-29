@@ -552,19 +552,8 @@ pub(super) fn render_loop(
                         .unwrap_or_default();
                     // Overdraw: the pixels this frame's quads cover, in screens (TAIKO_PROFILE=shapes
                     // also lists the biggest).
-                    let ppu = renderer.size().1 as f32 / render::VIRTUAL_HEIGHT;
-                    let area = |sh: &render::Shape| {
-                        if sh.fill[3] <= 0.0 && sh.border[3] <= 0.0 {
-                            return 0.0;
-                        }
-                        let glow = if (-0.5..=9.5).contains(&sh.params[3]) {
-                            sh.params[2].max(0.0) * ppu
-                        } else {
-                            0.0
-                        };
-                        let pad = 1.5 + glow;
-                        (sh.half[0] * ppu + pad) * 2.0 * (sh.half[1] * ppu + pad) * 2.0
-                    };
+                    let target_h = renderer.size().1;
+                    let area = |sh: &render::Shape| render::shape_pixels(sh, target_h);
                     let screen = (renderer.size().0 * renderer.size().1).max(1) as f32;
                     let drawn = renderer.as_drawn(&canvas.shapes);
                     let cover: f32 = drawn.iter().map(area).sum::<f32>() / screen;

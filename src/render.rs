@@ -297,6 +297,36 @@ fn flip_x(sh: &mut Shape) {
     }
 }
 
+/// How far past its box a shape's quad reaches, in pixels, apart from a glow: coverage and the
+/// images' `inside` test are zero from half a pixel out, so the pixels beyond would only run the
+/// shader to be discarded.
+const QUAD_EDGE_PAD: f32 = 0.5;
+/// The same for a map's, card's or profile picture: one without rounded corners draws its
+/// clamped edge into the margin, so it keeps the pixel and a half it always had.
+const QUAD_PICTURE_PAD: f32 = 1.5;
+
+/// A shape's quad's margin in pixels at `ppu` pixels per unit (the vertex shader's `pad`).
+pub fn quad_pad_px(params: [f32; 4], ppu: f32) -> f32 {
+    let plain = (-0.5..=9.5).contains(&params[3]);
+    let base = if params[3] >= -0.5 {
+        QUAD_EDGE_PAD
+    } else {
+        QUAD_PICTURE_PAD
+    };
+    base + if plain { params[2].max(0.0) * ppu } else { 0.0 }
+}
+
+/// The pixels a shape's quad covers on a target `target_h` pixels tall, padding for anti-aliasing and
+/// glow included; 0 for a shape the vertex shader discards.
+pub fn shape_pixels(sh: &Shape, target_h: u32) -> f32 {
+    if sh.fill[3] <= 0.0 && sh.border[3] <= 0.0 {
+        return 0.0;
+    }
+    let ppu = target_h as f32 / VIRTUAL_HEIGHT;
+    let pad = quad_pad_px(sh.params, ppu);
+    (sh.half[0] * ppu + pad) * 2.0 * (sh.half[1] * ppu + pad) * 2.0
+}
+
 /// `shapes` as the GPU gets them, into `out`: skin images cut down (`trim_sprites`), and
 /// `hide` (a ground the background draws itself, `foldable_ground`) left out. False (and `out`
 /// meaningless) when they go as they are.
@@ -1326,6 +1356,8 @@ fn shape_binding_stages(binding: u32) -> wgpu::ShaderStages {
 fn shape_shader(custom_height: u32) -> String {
     SHADER
         .replace("GROUND_ALPHA_FN", GROUND_ALPHA_WGSL)
+        .replace("QUAD_EDGE_PAD", &format!("{QUAD_EDGE_PAD:?}"))
+        .replace("QUAD_PICTURE_PAD", &format!("{QUAD_PICTURE_PAD:?}"))
         .replace("SPRITE_COUNT", &SPRITES.to_string())
         .replace("SPRITE_LAST", &(SPRITES - 1).to_string())
         .replace("CUSTOM_BASE", &format!("{:.1}", crate::system_font::BASE))
@@ -1451,7 +1483,8 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     // Everything below is in physical pixels so anti-aliasing is exactly one pixel wide.
     let half_px = inst.half * g.px_per_unit;
     let has_glow = inst.params.w >= -0.5 && inst.params.w <= 9.5;
-    let pad = 1.5 + select(0.0, max(inst.params.z, 0.0) * g.px_per_unit, has_glow);
+    let pad = select(QUAD_PICTURE_PAD, QUAD_EDGE_PAD, inst.params.w >= -0.5)
+        + select(0.0, max(inst.params.z, 0.0) * g.px_per_unit, has_glow);
     let local = corner * (half_px + vec2<f32>(pad));
     let center_px = inst.center * g.px_per_unit + g.origin;
     // Rotated shapes turn their quad; the fragment works in the shape's own (unrotated) frame.
@@ -6499,6 +6532,84 @@ mod tests {
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod quad_pad_tests {
+    use super::*;
+
+    fn sd_round_box(p: [f32; 2], b: [f32; 2], r: f32) -> f32 {
+        let q = [p[0].abs() - b[0] + r, p[1].abs() - b[1] + r];
+        let outside = (q[0].max(0.0).powi(2) + q[1].max(0.0).powi(2)).sqrt();
+        outside + q[0].max(q[1]).min(0.0) - r
+    }
+
+    #[test]
+    fn a_quads_margin_is_half_a_pixel_except_for_pictures_and_glows() {
+        let ppu = 2.25;
+        assert_eq!(quad_pad_px([8.0, 1.0, 0.0, 0.0], ppu), 0.5);
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, GLYPH_BASE + 4.0], ppu), 0.5);
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, 12.0], ppu), 0.5);
+        assert_eq!(quad_pad_px([8.0, 0.0, 4.0, 0.0], ppu), 0.5 + 4.0 * ppu);
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, -0.0 - 1.0], ppu), 1.5);
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, -PICTURE_BASE - 3.0], ppu), 1.5);
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, -CARD_BASE - 3.0], ppu), 1.5);
+    }
+
+    #[test]
+    fn the_shader_pads_its_quads_by_the_same_rule() {
+        let src = shape_shader(crate::system_font::HEIGHT as u32);
+        assert!(
+            src.contains("select(1.5, 0.5, inst.params.w >= -0.5)"),
+            "vertex shader and `quad_pad_px` must agree"
+        );
+        assert!(!src.contains("QUAD_"));
+    }
+
+    /// The shader's coverage is `clamp(0.5 - d, 0, 1)`: the pixels the trimmed margin no longer
+    /// reaches are the ones where it is zero, so the picture is the same pixel for pixel.
+    #[test]
+    fn nothing_is_drawn_past_a_plain_shapes_trimmed_quad() {
+        let ppu = 1.5;
+        for half in [[1.0, 1.0], [2.0, 30.0], [48.0, 48.0], [300.0, 4.0]] {
+            for radius in [0.0, 1.0, 7.0, 48.0] {
+                let params = [radius, 0.0, 0.0, 0.0];
+                let pad = quad_pad_px(params, ppu);
+                let r = radius.min(half[0]).min(half[1]) * ppu;
+                let b = [half[0] * ppu, half[1] * ppu];
+                let (ex, ey) = (b[0] + pad, b[1] + pad);
+                for k in 0..=40 {
+                    let t = k as f32 / 40.0;
+                    // Along the quad's edges and out past its corners.
+                    for p in [
+                        [ex, (2.0 * t - 1.0) * ey],
+                        [(2.0 * t - 1.0) * ex, ey],
+                        [-ex, (2.0 * t - 1.0) * ey],
+                        [(2.0 * t - 1.0) * ex, -ey],
+                    ] {
+                        let coverage = (0.5 - sd_round_box(p, b, r)).clamp(0.0, 1.0);
+                        assert!(coverage < 1e-4, "{half:?} r {radius} at {p:?}: {coverage}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_glow_fades_to_nothing_by_the_edge_of_its_quad() {
+        let ppu = 1.5;
+        let (half, glow) = ([20.0, 20.0], 6.0);
+        let params = [20.0, 0.0, glow, 0.0];
+        let pad = quad_pad_px(params, ppu);
+        let b = [half[0] * ppu, half[1] * ppu];
+        for k in 0..=40 {
+            let t = (2.0 * k as f32 / 40.0 - 1.0) * (b[0] + pad);
+            for p in [[b[0] + pad, t], [t, b[1] + pad]] {
+                let d = sd_round_box(p, b, b[0]);
+                assert!((1.0 - d / (glow * ppu)).clamp(0.0, 1.0) < 1e-4, "{p:?}");
+            }
         }
     }
 }
