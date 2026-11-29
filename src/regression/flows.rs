@@ -872,6 +872,10 @@ struct Updating {
     profiles: usize,
     /// The total its answer to a play says (100 when not set).
     answer_pp: Option<f64>,
+    /// The (map, rate) of each `Request::PlayMark`, answered `mark-<n>`.
+    marks_given: Vec<(u64, f64)>,
+    /// The mark each play was sent with.
+    play_marks: Vec<Option<String>>,
 }
 
 /// What `score_server` does with the first play sent to it.
@@ -891,8 +895,8 @@ fn updating_server() -> (String, std::sync::Arc<std::sync::Mutex<Updating>>) {
     score_server(FirstPlay::Vanishes)
 }
 
-/// A server that lists `SUBMIT_KEY_FEATURE` and `MOVING_FEATURE` and does `first_play` with the
-/// first play sent. Every later play is stored once per key and answered.
+/// A server that lists `SUBMIT_KEY_FEATURE`, `MOVING_FEATURE` and `PLAY_MARK_FEATURE` and does
+/// `first_play` with the first play sent. Every later play is stored once per key and answered.
 fn score_server(first_play: FirstPlay) -> (String, std::sync::Arc<std::sync::Mutex<Updating>>) {
     use crate::online::{Down, Envelope, Reply, Request};
     use std::sync::{Arc, Mutex};
@@ -923,11 +927,20 @@ fn score_server(first_play: FirstPlay) -> (String, std::sync::Arc<std::sync::Mut
                     features: vec![
                         online::MOVING_FEATURE.into(),
                         online::SUBMIT_KEY_FEATURE.into(),
+                        online::PLAY_MARK_FEATURE.into(),
                     ],
                     terms: 0,
                     server: None,
                 };
                 match env.request {
+                    Request::PlayMark { map, rate, .. } => {
+                        let mark = {
+                            let mut seen = seen.lock().unwrap();
+                            seen.marks_given.push((map, rate));
+                            format!("mark-{}", seen.marks_given.len())
+                        };
+                        let _ = online::write_line(&mut out, &Reply::PlayMark { mark });
+                    }
                     Request::Connect { .. } => {
                         let _ = online::write_line(&mut out, &account);
                         let first = {
@@ -967,6 +980,7 @@ fn score_server(first_play: FirstPlay) -> (String, std::sync::Arc<std::sync::Mut
                             seen.profile_pp = 140.0;
                             seen.sent.push(key.clone());
                             seen.pps.push(play.pp);
+                            seen.play_marks.push(play.play_mark.clone());
                             let first = seen.sent.len() == 1;
                             if let Some(k) = &key
                                 && !(first && matches!(first_play, FirstPlay::Refused(_)))
@@ -1211,6 +1225,23 @@ fn the_own_pp_total_follows_the_server_after_a_play_settles() {
         seen.lock().unwrap().profiles >= 2,
         "asked on login and after the play"
     );
+}
+
+/// A server that lists `PLAY_MARK_FEATURE` is asked for a mark as a solo play starts, and gets
+/// it back with the play.
+#[test]
+fn a_play_goes_to_the_server_with_the_mark_its_start_got() {
+    let (server, seen) = score_server(FirstPlay::Kept);
+    let songs = Songs::new("play-mark", &[maps::basics()]);
+    let mut s = play_to_server(server, &songs);
+    let answered = |s: &State| !seen.lock().unwrap().sent.is_empty() && s.submits.is_empty();
+    assert!(
+        poll_own_pp(&mut s, 30, &answered),
+        "the play is sent and answered"
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.marks_given, [(s.library[0].hash(), 1.0)]);
+    assert_eq!(seen.play_marks, [Some("mark-1".to_owned())]);
 }
 
 /// The server answers a play before its pp counts (the replay is checked just after), so the

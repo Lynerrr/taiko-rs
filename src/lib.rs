@@ -560,6 +560,10 @@ struct State {
     /// song select shows them.
     tja_boards: bool,
     journey_supported: bool,
+    /// The server lists `online::PLAY_MARK_FEATURE`.
+    play_marks: bool,
+    /// The answer to `Request::PlayMark` for the solo play going on.
+    play_mark: Option<Receiver<Option<String>>>,
     /// The server lists `online::TJA_LOBBY_FILES_FEATURE`: as a lobby host we send our TJA
     /// charts to the players without them.
     pub(crate) tja_lobby_files: bool,
@@ -12115,6 +12119,7 @@ impl State {
                     self.submit_keys = features.iter().any(|f| f == online::SUBMIT_KEY_FEATURE);
                     self.tja_boards = features.iter().any(|f| f == online::TJA_BOARDS_FEATURE);
                     self.journey_supported = features.iter().any(|f| f == online::JOURNEY_FEATURE);
+                    self.play_marks = features.iter().any(|f| f == online::PLAY_MARK_FEATURE);
                     self.tja_lobby_files = features
                         .iter()
                         .any(|f| f == online::TJA_LOBBY_FILES_FEATURE);
