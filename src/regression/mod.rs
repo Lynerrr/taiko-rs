@@ -37,6 +37,7 @@ mod pointer;
 mod preview_reach;
 mod scoring;
 mod screens;
+mod screenshots;
 mod secrets;
 mod select;
 mod select_ambient;

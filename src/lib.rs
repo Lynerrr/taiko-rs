@@ -11445,6 +11445,9 @@ impl State {
     /// cards and the banner (they show it sharp). On the way between the menu and song select it
     /// blurs and clears with the camera. Legacy and the phone layout keep it sharp.
     pub(crate) fn background_blur(&self) -> f32 {
+        if self.shot_view.is_some() {
+            return 0.0;
+        }
         let look = !self.select.legacy
             && !self.select.classic
             && !mobile::active()

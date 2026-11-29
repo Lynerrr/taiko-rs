@@ -1393,7 +1393,8 @@ pub(crate) const BG_FADE_MS: f32 = 400.0;
 /// Song select in the main menu's look on a computer, animations on: its picture behind
 /// leans and arrives (`background_lean`, `background_arrive`).
 fn moving_backdrop(state: &State) -> bool {
-    !state.select.legacy
+    state.shot_view.is_none()
+        && !state.select.legacy
         && !state.select.classic
         && !mobile::active()
         && state.scene.is_select()
