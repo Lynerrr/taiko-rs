@@ -231,7 +231,7 @@ pub(crate) fn start_game(
             seed: game.seed(),
             half,
         };
-        Job::spawn(move || pp::prepare(&path, &play))
+        Job::spawn_below_normal(move || pp::prepare(&path, &play))
     } else {
         Job::idle()
     };

@@ -33,6 +33,16 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+impl<T: Send + 'static> Job<T> {
+    /// `spawn` for work the game's own threads come before: the CPU left over after them.
+    pub(crate) fn spawn_below_normal(work: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self::spawn(move || {
+            super::workers::set_priority(super::workers::Priority::BelowNormal);
+            work()
+        })
+    }
+}
+
 impl<T> Job<T> {
     /// No work.
     pub(crate) const fn idle() -> Self {
@@ -119,6 +129,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         None
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn below_normal_work_runs_at_a_lower_priority_than_the_caller() {
+        let nice = || {
+            // SAFETY: reads this thread's own scheduling priority.
+            unsafe { libc::getpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t) }
+        };
+        let mine = nice();
+        let mut job = Job::spawn_below_normal(nice);
+        let theirs = wait(&mut job).flatten().expect("the work ran");
+        assert!(theirs > mine, "{theirs} vs {mine}");
+        assert_eq!(nice(), mine, "the caller's own priority is left alone");
     }
 
     #[test]
