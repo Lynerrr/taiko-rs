@@ -558,13 +558,14 @@ pub(super) fn render_loop(
                     let drawn = renderer.as_drawn(&canvas.shapes);
                     let cover: f32 = drawn.iter().map(area).sum::<f32>() / screen;
                     eprintln!(
-                        "profile: {:.0} fps  acquire {:.2} ms (max {:.2})  build {:.2} ms  submit {:.2} ms  shapes {}{gpu}  cover {cover:.2}",
+                        "profile: {:.0} fps  acquire {:.2} ms (max {:.2})  build {:.2} ms  submit {:.2} ms  shapes {}{gpu}  cover {cover:.2}  pictures {} MB",
                         n / prof_start.elapsed().as_secs_f64(),
                         prof_acquire / n,
                         prof_acquire_max,
                         prof_build / n,
                         prof_submit / n,
-                        prof_shapes
+                        prof_shapes,
+                        renderer.picture_texture_bytes() >> 20
                     );
                     if std::env::var("TAIKO_PROFILE").is_ok_and(|v| v == "shapes") {
                         let mut big: Vec<&render::Shape> = drawn.iter().collect();

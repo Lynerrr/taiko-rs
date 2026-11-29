@@ -88,18 +88,18 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let cards = card_texture(&device);
-        let group = Renderer::shape_bind_group(
+        let cards = card_texture(&device, CARD_SIDE[1]);
+        let skin = Renderer::skin_view(&device, &queue, &rects, &Atlas::default());
+        let group = Renderer::shape_group(
             &device,
-            &queue,
             &pipeline.get_bind_group_layout(0),
             &globals,
             &rects,
             &sampler,
+            &skin,
             &view,
             &view,
             &cards.create_view(&Default::default()),
-            &Atlas::default(),
         );
         Self {
             device,

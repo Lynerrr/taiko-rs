@@ -1320,3 +1320,25 @@ fn a_dense_gameplay_frame_keeps_its_overdraw_in_budget() {
         total.quads - total.inked
     );
 }
+
+#[test]
+#[ignore = "opt-in performance audit; run with the perf-audit profile"]
+fn picture_textures() {
+    // Bytes the media and card textures take: the whole 4096 x 4096 pair before, now what has
+    // been filled (a menu: none; song select: the cards in view and a few pictures; a long browse).
+    let full = 4 * 4096u64 * 4096 * 2;
+    for (what, pictures, cards) in [
+        ("startup", 0, 0),
+        ("menu", 0, 0),
+        ("song-select", 6, 24),
+        ("song-select-browsed", 12, 100),
+        ("whole-library-browsed", 24, 256),
+    ] {
+        let now = render::picture_texture_bytes_after(pictures, cards);
+        println!(
+            "AUDIT textures/{what}: before_mb={} after_mb={:.1}",
+            full >> 20,
+            now as f64 / 1048576.0
+        );
+    }
+}

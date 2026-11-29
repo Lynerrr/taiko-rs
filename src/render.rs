@@ -585,6 +585,8 @@ pub struct Renderer {
     opaque_pipeline: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The skin's texture, kept to rebuild `bind_group` when a picture texture grows.
+    skin_view: wgpu::TextureView,
     /// The shapes' bind group: globals, then the skin atlas (its UV rects, texture and sampler).
     shape_layout: wgpu::BindGroupLayout,
     sprite_rects: wgpu::Buffer,
@@ -1323,20 +1325,105 @@ fn write_card(queue: &wgpu::Queue, texture: &wgpu::Texture, slot: u32, rgba: &[u
     );
 }
 
-/// The cards' texture (`CARD_SIDE`), empty.
-fn card_texture(device: &wgpu::Device) -> wgpu::Texture {
+/// The rows of the media texture it starts with: the profile pictures' and the first map pictures'.
+/// It grows a few rows at a time (`grown_media_height`) as map pictures fill slots, so a session
+/// that shows few pictures never allocates the whole 64 MB.
+const MEDIA_START_HEIGHT: u32 = PICTURE_CELL;
+/// The cards' texture's height at the start, a few dozen strips; doubled as slots fill
+/// (`grown_card_height`).
+const CARD_START_HEIGHT: u32 = CARD_SIDE[1] / 8;
+
+/// The media texture's height once grid row `row` must fit: unchanged when it already does, else
+/// just tall enough for that row (all five rows is `MEDIA_SIDE` at most).
+fn grown_media_height(current: u32, row: u32) -> u32 {
+    ((row + 1) * PICTURE_CELL).clamp(current, MEDIA_SIDE)
+}
+
+/// The cards' texture's height once strip row `row` must fit: unchanged when it already does,
+/// else doubled (or as tall as that row needs), up to `CARD_SIDE`.
+fn grown_card_height(current: u32, row: u32) -> u32 {
+    let needed = (row + 1) * CARD_CELL[1];
+    if needed <= current {
+        return current;
+    }
+    (current * 2).max(needed).min(CARD_SIDE[1])
+}
+
+/// What the media and cards' textures take in bytes once `pictures` map picture slots and
+/// `cards` card slots have been filled (the lowest free slot goes first), as the renderer grows them.
+#[cfg(test)]
+pub(crate) fn picture_texture_bytes_after(pictures: u32, cards: u32) -> u64 {
+    let (mut media, mut strips) = (MEDIA_START_HEIGHT, CARD_START_HEIGHT);
+    let per = MEDIA_SIDE / PICTURE_CELL;
+    for slot in 0..pictures.min(PICTURE_SLOTS) {
+        media = grown_media_height(media, (slot + 1) / per);
+    }
+    let per = CARD_SIDE[0] / CARD_CELL[0];
+    for slot in 0..cards.min(CARD_SLOTS) {
+        strips = grown_card_height(strips, slot / per);
+    }
+    4 * (MEDIA_SIDE as u64 * media as u64 + CARD_SIDE[0] as u64 * strips as u64)
+}
+
+/// `old` copied into the top of a taller texture `make` creates.
+fn grown_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    old: &wgpu::Texture,
+    height: u32,
+    make: fn(&wgpu::Device, u32) -> wgpu::Texture,
+) -> wgpu::Texture {
+    let (width, texture) = (old.width(), make(device, height));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_texture(
+        old.as_image_copy(),
+        texture.as_image_copy(),
+        wgpu::Extent3d {
+            width,
+            height: old.height(),
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    texture
+}
+
+/// The media texture (`MEDIA_SIDE` wide), `height` tall, empty.
+fn picture_texture(device: &wgpu::Device, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("card pictures"),
+        label: Some("avatars and map pictures"),
         size: wgpu::Extent3d {
-            width: CARD_SIDE[0],
-            height: CARD_SIDE[1],
+            width: MEDIA_SIDE,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+/// The cards' texture (`CARD_SIDE` wide), `height` tall, empty.
+fn card_texture(device: &wgpu::Device, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("card pictures"),
+        size: wgpu::Extent3d {
+            width: CARD_SIDE[0],
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
 }
@@ -1548,7 +1635,11 @@ fn shade(in: VOut) -> vec4<f32> {
         let k = in.params.z / max(in.params.y, 1e-6);
         let part = select(vec2<f32>(1.0, -k), vec2<f32>(k, 1.0), k > 0.0);
         let uv = clamp(in.local / (2.0 * in.half) * part + 0.5, edge, vec2<f32>(1.0) - edge);
-        let side = vec2<f32>(f32(CARD_SIDE_X), f32(CARD_SIDE_Y));
+        let side = vec2<f32>(textureDimensions(cards));
+        // A strip past the rows the texture has grown to yet is not there: clear, as an empty texture was.
+        if ((cell.y + 1.0) * size.y > side.y) {
+            return vec4<f32>(0.0);
+        }
         var t = textureSampleLevel(cards, samp, (cell + uv) * size / side, 0.0);
         // Its colour going to grey across it (`border`: how grey at the left and right edges).
         let grey = mix(in.border.x, in.border.y, across);
@@ -1565,7 +1656,12 @@ fn shade(in: VOut) -> vec4<f32> {
         let cell = vec2<f32>(f32(slot % per), f32(slot / per));
         let edge = 0.5 / f32(PICTURE_CELL);
         let uv = clamp(in.local / (2.0 * in.half) + 0.5, vec2<f32>(edge), vec2<f32>(1.0 - edge));
-        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(PICTURE_CELL) / f32(MEDIA_SIDE), 0.0);
+        let side = vec2<f32>(textureDimensions(avatars));
+        // A square past the rows the texture has grown to yet is not there: clear, as an empty texture was.
+        if ((cell.y + 1.0) * f32(PICTURE_CELL) > side.y) {
+            return vec4<f32>(0.0);
+        }
+        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(PICTURE_CELL) / side, 0.0);
         var cover = 1.0;
         if (in.params.y > 0.0) {
             // `Canvas::picture_cover_round_top`: the rect it covers is .yz half, its top
@@ -1588,7 +1684,7 @@ fn shade(in: VOut) -> vec4<f32> {
         let cell = vec2<f32>(f32(slot % AVATAR_GRIDu), f32(slot / AVATAR_GRIDu));
         let edge = 0.5 / f32(AVATAR_CELL);
         let uv = clamp(in.local / (2.0 * in.half) + 0.5, vec2<f32>(edge), vec2<f32>(1.0 - edge));
-        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(AVATAR_CELL) / f32(MEDIA_SIDE), 0.0);
+        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(AVATAR_CELL) / vec2<f32>(textureDimensions(avatars)), 0.0);
         let r = min(in.params.x, min(in.half.x, in.half.y));
         let cover = clamp(0.5 - sd_round_box(in.local, in.half, r), 0.0, 1.0);
         return t * in.fill.a * cover;
@@ -1943,35 +2039,21 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let avatar_side = MEDIA_SIDE;
-        let avatar_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("avatars and map pictures"),
-            size: wgpu::Extent3d {
-                width: avatar_side,
-                height: avatar_side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let avatar_texture = picture_texture(&device, MEDIA_START_HEIGHT);
         let avatar_view = avatar_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let card_texture = card_texture(&device);
+        let card_texture = card_texture(&device, CARD_START_HEIGHT);
         let card_view = card_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = Self::shape_bind_group(
+        let skin_view = Self::skin_view(&device, &queue, &sprite_rects, &Atlas::default());
+        let bind_group = Self::shape_group(
             &device,
-            &queue,
             &bgl,
             &globals,
             &sprite_rects,
             &sampler,
+            &skin_view,
             &font_view,
             &avatar_view,
             &card_view,
-            &Atlas::default(),
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
@@ -2325,6 +2407,7 @@ impl Renderer {
             opaque_pipeline,
             globals,
             bind_group,
+            skin_view,
             shape_layout: bgl,
             sprite_rects,
             sprite_trims: PerSprite::default(),
@@ -2434,18 +2517,62 @@ impl Renderer {
     /// Uploads a skin's images; an empty atlas removes them.
     pub fn set_sprites(&mut self, atlas: &Atlas) {
         self.sprite_trims = atlas.trims;
-        self.bind_group = Self::shape_bind_group(
+        self.skin_view = Self::skin_view(&self.device, &self.queue, &self.sprite_rects, atlas);
+        self.rebind_shapes();
+    }
+
+    fn rebind_shapes(&mut self) {
+        self.bind_group = Self::shape_group(
             &self.device,
-            &self.queue,
             &self.shape_layout,
             &self.globals,
             &self.sprite_rects,
             &self.sampler,
+            &self.skin_view,
             &self.font_view,
             &self.avatar_view,
             &self.card_view,
-            atlas,
         );
+    }
+
+    /// Makes the media texture tall enough for map picture grid row `row`.
+    fn grow_media(&mut self, row: u32) {
+        let height = grown_media_height(self.avatar_texture.height(), row);
+        if height == self.avatar_texture.height() {
+            return;
+        }
+        self.avatar_texture = grown_texture(
+            &self.device,
+            &self.queue,
+            &self.avatar_texture,
+            height,
+            picture_texture,
+        );
+        self.avatar_view = self.avatar_texture.create_view(&Default::default());
+        self.rebind_shapes();
+    }
+
+    /// Makes the cards' texture tall enough for strip row `row`.
+    fn grow_cards(&mut self, row: u32) {
+        let height = grown_card_height(self.card_texture.height(), row);
+        if height == self.card_texture.height() {
+            return;
+        }
+        self.card_texture = grown_texture(
+            &self.device,
+            &self.queue,
+            &self.card_texture,
+            height,
+            card_texture,
+        );
+        self.card_view = self.card_texture.create_view(&Default::default());
+        self.rebind_shapes();
+    }
+
+    /// What the picture textures hold on the GPU now, in bytes.
+    pub fn picture_texture_bytes(&self) -> u64 {
+        let bytes = |t: &wgpu::Texture| 4 * t.width() as u64 * t.height() as u64;
+        bytes(&self.avatar_texture) + bytes(&self.card_texture)
     }
 
     /// Puts a profile picture (`avatars::CELL` square, premultiplied RGBA) in `slot`.
@@ -2484,6 +2611,9 @@ impl Renderer {
 
     /// Puts a card's picture (a `CARD_CELL` strip, premultiplied RGBA) in `slot`.
     pub fn set_card(&mut self, slot: u32, rgba: &[u8]) {
+        if slot < CARD_SLOTS {
+            self.grow_cards(slot / (CARD_SIDE[0] / CARD_CELL[0]));
+        }
         write_card(&self.queue, &self.card_texture, slot, rgba);
     }
 
@@ -2495,6 +2625,7 @@ impl Renderer {
         }
         let per = MEDIA_SIDE / cell;
         let (gx, gy) = ((slot + 1) % per, (slot + 1) / per);
+        self.grow_media(gy);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.avatar_texture,
@@ -2520,19 +2651,13 @@ impl Renderer {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shape_bind_group(
+    /// `atlas` uploaded as the skin's texture, its sprite rects in `rects`.
+    fn skin_view(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        globals: &wgpu::Buffer,
         rects: &wgpu::Buffer,
-        sampler: &wgpu::Sampler,
-        font: &wgpu::TextureView,
-        avatars: &wgpu::TextureView,
-        cards: &wgpu::TextureView,
         atlas: &Atlas,
-    ) -> wgpu::BindGroup {
+    ) -> wgpu::TextureView {
         // The texture can't be empty or exceed the GPU's 2D texture limit.
         let (w, h, atlas_rgba) = fit_atlas_rgba(
             atlas.width,
@@ -2569,7 +2694,22 @@ impl Renderer {
             .sprites
             .map(|s| s.map(|(uv, _)| uv).unwrap_or_default());
         queue.write_buffer(rects, 0, bytemuck::cast_slice(&uv));
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// The shape pass's bindings, over textures already made.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        rects: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        view: &wgpu::TextureView,
+        font: &wgpu::TextureView,
+        avatars: &wgpu::TextureView,
+        cards: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout,
@@ -2584,7 +2724,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -6533,6 +6673,55 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod picture_texture_tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_textures_start_a_fraction_of_their_full_size() {
+        let bytes = |w: u32, h: u32| 4 * w as u64 * h as u64;
+        let start = bytes(MEDIA_SIDE, MEDIA_START_HEIGHT) + bytes(CARD_SIDE[0], CARD_START_HEIGHT);
+        let full = bytes(MEDIA_SIDE, MEDIA_SIDE) + bytes(CARD_SIDE[0], CARD_SIDE[1]);
+        assert!(start * 5 < full, "{start} of {full} bytes up front");
+    }
+
+    #[test]
+    fn every_media_slot_fits_once_the_texture_has_grown_to_it() {
+        let per = MEDIA_SIDE / PICTURE_CELL;
+        let mut height = MEDIA_START_HEIGHT;
+        for slot in 0..PICTURE_SLOTS {
+            let row = (slot + 1) / per;
+            let grown = grown_media_height(height, row);
+            assert!(grown >= height && grown <= MEDIA_SIDE);
+            assert!(grown >= (row + 1) * PICTURE_CELL, "slot {slot}");
+            height = grown;
+        }
+        assert_eq!(grown_media_height(height, 1), height, "never shrinks");
+    }
+
+    #[test]
+    fn every_card_slot_fits_once_the_texture_has_grown_to_it() {
+        let per = CARD_SIDE[0] / CARD_CELL[0];
+        let mut height = CARD_START_HEIGHT;
+        for slot in 0..CARD_SLOTS {
+            let row = slot / per;
+            let grown = grown_card_height(height, row);
+            assert!(grown >= height && grown <= CARD_SIDE[1]);
+            assert!(grown >= (row + 1) * CARD_CELL[1], "slot {slot}");
+            height = grown;
+        }
+        assert_eq!(height, CARD_SIDE[1]);
+    }
+
+    #[test]
+    fn the_shader_reads_the_textures_own_size_and_skips_what_has_not_grown_yet() {
+        let src = shape_shader(crate::system_font::HEIGHT as u32);
+        assert!(src.contains("textureDimensions(cards)"));
+        assert!(src.contains("textureDimensions(avatars)"));
+        assert!(!src.contains("f32(MEDIA_SIDE)") && !src.contains("f32(4096)"));
     }
 }
 
