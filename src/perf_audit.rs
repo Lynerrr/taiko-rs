@@ -3,7 +3,54 @@
 
 use super::*;
 use crate::app::run_loop::lock;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::hint::black_box;
+
+struct CountingAlloc;
+
+thread_local! {
+    static ALLOCS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+fn count(bytes: usize) {
+    // `try_with`: allocations made while the thread is being torn down are not counted.
+    let _ = ALLOCS.try_with(|c| {
+        let (n, b) = c.get();
+        c.set((n + 1, b + bytes));
+    });
+}
+
+// SAFETY: forwards every call unchanged to the system allocator; only counts.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+// Per thread, so frames built by tests running side by side don't count each other's.
+#[global_allocator]
+static COUNTING: CountingAlloc = CountingAlloc;
+
+/// Heap allocations and bytes requested on this thread while `f` runs.
+fn count_allocs(f: impl FnOnce()) -> (usize, usize) {
+    let before = ALLOCS.get();
+    f();
+    let after = ALLOCS.get();
+    (after.0 - before.0, after.1 - before.1)
+}
 
 fn report(name: &str, mut samples: Vec<f64>) {
     samples.sort_by(f64::total_cmp);
@@ -457,6 +504,21 @@ fn frames(name: &str, s: &mut State, now: &mut Instant) {
         black_box(s.build_frame(&mut canvas, *now, 853.3));
         black_box(canvas.shapes.len());
     });
+    let frames = 20;
+    let (allocs, bytes) = count_allocs(|| {
+        for _ in 0..frames {
+            *now += Duration::from_millis(4);
+            render::set_frame_time(Some(*now));
+            canvas.clear(853.3);
+            black_box(s.build_frame(&mut canvas, *now, 853.3));
+        }
+    });
+    println!(
+        "AUDIT allocs/frame/{name}: count={} bytes={} shapes={}",
+        allocs / frames,
+        bytes / frames,
+        canvas.shapes.len()
+    );
     render::set_frame_time(None);
 }
 
