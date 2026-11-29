@@ -564,6 +564,7 @@ online_server = example.org:7800
 online_user = someone
 online_token = abc123
 terms_version = 3
+install_id = 0123456789abcdef0123456789abcdef
 vsync_compensation = false
 vsync_tune_ms = -12
 letterbox = true
@@ -680,6 +681,23 @@ fn every_key_of_the_config_file_reads_back_what_was_saved() {
     if cfg!(target_os = "linux") {
         assert_snapshot("formats-every-key-config", &text);
     }
+}
+
+/// The server links accounts played on one install by this ID, so it is made once and then kept.
+#[test]
+fn an_install_gets_its_id_once_and_keeps_it() {
+    let mut cfg = Config::default();
+    assert!(cfg.install_id.is_empty());
+    assert!(cfg.ensure_install_id());
+    let id = cfg.install_id.clone();
+    assert_eq!(id.len(), 32);
+    assert!(!cfg.ensure_install_id());
+    let mut again = Config::parse_text(&cfg.to_text());
+    assert!(!again.ensure_install_id());
+    assert_eq!(again.install_id, id);
+    let mut broken = Config::parse_text("install_id = not an id\n");
+    assert!(broken.ensure_install_id());
+    assert_ne!(broken.install_id, id);
 }
 
 /// "Legacy menu" took the main menu away before 1.2 (`main_menu = false`). It now means 1.0's

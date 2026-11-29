@@ -480,7 +480,7 @@ fn terms_server_keeping(kept: Option<u32>) -> (String, std::sync::mpsc::Receiver
                 Request::Register { email, .. } => {
                     Some(Reply::CodeSent(email.clone().unwrap_or_default()))
                 }
-                Request::WhoAmI { token } => Some(account(token, *kept.lock().unwrap())),
+                Request::WhoAmI { token, .. } => Some(account(token, *kept.lock().unwrap())),
                 Request::AcceptTerms { token, version } if kept.lock().unwrap().is_some() => {
                     *kept.lock().unwrap() = Some(*version);
                     Some(account(token, Some(*version)))
@@ -632,7 +632,7 @@ fn an_account_from_before_the_terms_agrees_once_or_is_logged_out() {
 }
 
 #[test]
-fn an_account_that_agreed_to_version_1_is_asked_again_for_version_2() {
+fn an_account_that_agreed_to_an_older_version_is_asked_again() {
     let (server, _rx) = terms_server();
     let mut cfg = harness::config();
     cfg.online_server = server;
@@ -647,7 +647,7 @@ fn an_account_that_agreed_to_version_1_is_asked_again_for_version_2() {
             && s.mp_menu.online.is_some()),
         "the saved login is checked"
     );
-    assert_eq!(terms::VERSION, 2);
+    const { assert!(terms::VERSION > 1) };
     assert_eq!(
         s.terms.as_ref().map(|t| t.purpose),
         Some(terms::Purpose::Account),
@@ -655,7 +655,7 @@ fn an_account_that_agreed_to_version_1_is_asked_again_for_version_2() {
     );
     press(&mut s, KeyCode::Enter, now);
     assert!(s.terms.is_none());
-    assert_eq!(s.cfg.terms_version, 2);
+    assert_eq!(s.cfg.terms_version, terms::VERSION);
     assert_eq!(s.mp_menu.account.as_deref(), Some("me"));
 }
 

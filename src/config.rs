@@ -760,6 +760,8 @@ pub struct Config {
     pub online_token: String,
     /// The version of the terms (`terms::VERSION`) agreed to on this computer: 0 for none.
     pub terms_version: u32,
+    /// This install's random ID (`ensure_install_id`), empty until the game first starts.
+    pub install_id: String,
     /// Scale that suggestion to current UR (off: plain average of the last 40 hits).
     pub offset_hint_ur_scaled: bool,
     pub audio_buffer: u32,
@@ -1046,6 +1048,7 @@ impl Default for Config {
             online_user: String::new(),
             online_token: String::new(),
             terms_version: 0,
+            install_id: String::new(),
             offset_hint_ur_scaled: true,
             audio_buffer: 256,
             show_fps: FpsOverlay::Simple,
@@ -1469,6 +1472,11 @@ pub fn parse_map_offsets(text: &str) -> std::collections::HashMap<u64, f64> {
         .collect()
 }
 
+/// What the server takes as an install ID (`taiko_identity::device_id`).
+fn valid_install_id(id: &str) -> bool {
+    (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 pub fn load_map_offsets() -> std::collections::HashMap<u64, f64> {
     if let Some(offsets) = crate::store::with(|s| s.map_offsets()) {
         return offsets;
@@ -1707,6 +1715,15 @@ impl Config {
         )
     }
 
+    /// Gives this install its random ID if it has none yet; true when it was made just now.
+    pub fn ensure_install_id(&mut self) -> bool {
+        if valid_install_id(&self.install_id) {
+            return false;
+        }
+        self.install_id = crate::score_outbox::new_key();
+        true
+    }
+
     pub fn load() -> Config {
         let Some(path) = config_path() else {
             return Config::default();
@@ -1890,6 +1907,7 @@ impl Config {
                 "online_user" => cfg.online_user = v.to_string(),
                 "online_token" => cfg.online_token = v.to_string(),
                 "terms_version" => cfg.terms_version = v.parse().unwrap_or(0),
+                "install_id" if valid_install_id(v) => cfg.install_id = v.to_string(),
                 "offset_hint_ur_scaled" => cfg.offset_hint_ur_scaled = v == "true",
                 "keys" => {
                     let keys: Vec<KeyCode> =
@@ -2453,6 +2471,10 @@ impl Config {
         out.push_str(&format!(
             "# the version of the terms you agreed to (0: none yet)\nterms_version = {}\n",
             self.terms_version
+        ));
+        out.push_str(&format!(
+            "# a random ID of this install, sent with logins (made again if removed)\ninstall_id = {}\n",
+            self.install_id
         ));
         out.push_str(&format!(
             "# with vsync, draw notes where they'll be once the frame is on screen; ms added to that\nvsync_compensation = {}\nvsync_tune_ms = {:.0}\n",
