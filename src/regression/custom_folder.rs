@@ -105,6 +105,23 @@ fn the_custom_folder_alone_is_scanned_when_no_songs_folder_is_found() {
     assert_eq!(listed(&s), vec![custom]);
 }
 
+/// Renames a folder once background readers (or Windows Defender) drop any open handles inside it.
+fn rename_when_free(from: &Path, to: &Path) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("rename {from:?} -> {to:?}: {e}"),
+        }
+    }
+}
+
 #[test]
 fn an_unplugged_songs_folder_keeps_its_maps_listed_beside_the_custom_folder() {
     let f = Folders::new("unplugged");
@@ -113,8 +130,13 @@ fn an_unplugged_songs_folder_keeps_its_maps_listed_beside_the_custom_folder() {
     let (mut s, mut now) = client(&f);
     refresh(&mut s, &mut now);
     assert_eq!(s.library.len(), 2);
+    assert!(
+        wait_for(&mut s, &mut now, |s| !s.hasher.is_busy()
+            && !s.potentials.is_busy()),
+        "background readers finish before unplugging"
+    );
     let away = f.songs.with_file_name("Songs away");
-    std::fs::rename(&f.songs, &away).unwrap();
+    rename_when_free(&f.songs, &away);
     s.refresh_library(true);
     assert!(s.scan.is_none(), "nothing to look at while it's away");
     assert_eq!(
@@ -122,7 +144,7 @@ fn an_unplugged_songs_folder_keeps_its_maps_listed_beside_the_custom_folder() {
         Some("the songs folder can't be read just now")
     );
     assert!(listed(&s).contains(&osu), "osu!'s maps stay listed");
-    std::fs::rename(&away, &f.songs).unwrap();
+    rename_when_free(&away, &f.songs);
 }
 
 #[test]

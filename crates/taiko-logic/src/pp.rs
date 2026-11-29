@@ -769,13 +769,25 @@ mod tests {
 
         // A run of selections: the ones passed by while the worker was busy are dropped, the
         // latest is worked out, and a dropped one is asked again when it's wanted again.
+        // Hold the first load with a gate instead of a sleep so the worker can't finish 1.0 and
+        // pick up 1.1 before 1.2 arrives on a slow runner.
+        type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+        static GATE: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *GATE.lock().unwrap() = Some((started_tx, release_rx));
         let mut slow = Potentials::new(|p| {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            if let Some((started, release)) = GATE.lock().unwrap().take() {
+                let _ = started.send(());
+                let _ = release.recv();
+            }
             std::fs::read(p).ok()
         });
-        for rate in [1.0, 1.1, 1.2] {
-            assert_eq!(slow.get(&path, rate, Mods::NONE, 1.0), None);
-        }
+        assert_eq!(slow.get(&path, 1.0, Mods::NONE, 1.0), None);
+        started_rx.recv().unwrap();
+        assert_eq!(slow.get(&path, 1.1, Mods::NONE, 1.0), None);
+        assert_eq!(slow.get(&path, 1.2, Mods::NONE, 1.0), None);
+        release_tx.send(()).unwrap();
         let latest = (0..1000).find_map(|_| {
             std::thread::sleep(std::time::Duration::from_millis(5));
             slow.get(&path, 1.2, Mods::NONE, 1.0)
