@@ -218,6 +218,23 @@ pub(crate) fn start_game(
                 game.rate(),
             )
         });
+    state.pp_prepared = if game.record() && pp::gives_pp(mods) {
+        let path = state.library[entry].path.clone();
+        let play = pp::Play {
+            great: 0,
+            ok: 0,
+            miss: 0,
+            max_combo: 0,
+            rate: game.rate(),
+            mods,
+            scroll_speed: game.scroll_speed(),
+            seed: game.seed(),
+            half,
+        };
+        Job::spawn(move || pp::prepare(&path, &play))
+    } else {
+        Job::idle()
+    };
     game.view.marathon = state.journey.marathon.is_some();
     game.view.hardcore = state.journey.marathon.is_some() && state.cfg.journey_hardcore;
     if let Some(m) = &mut state.journey.marathon {

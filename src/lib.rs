@@ -565,6 +565,9 @@ struct State {
     play_marks: bool,
     /// The answer to `Request::PlayMark` for the solo play going on.
     play_mark: Option<Receiver<Option<String>>>,
+    /// The map of the solo play going on, read for its pp while it's played so that the play's
+    /// end only has its counts left to put through the formula.
+    pp_prepared: Job<Option<pp::Prepared>>,
     /// The server lists `online::TJA_LOBBY_FILES_FEATURE`: as a lobby host we send our TJA
     /// charts to the players without them.
     pub(crate) tja_lobby_files: bool,

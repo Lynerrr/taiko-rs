@@ -72,6 +72,12 @@ impl<T> Job<T> {
         Some(ended)
     }
 
+    /// The result, waiting for it if the work is still running; None when it ended without
+    /// one or none was started. The job is idle after.
+    pub(crate) fn wait(&mut self) -> Option<T> {
+        self.rx.take()?.recv().ok()
+    }
+
     /// Every message sent so far, for work that sends several (a part, then the whole); the job
     /// is idle once its thread has ended and they have all been taken.
     pub(crate) fn poll_all(&mut self) -> Vec<T> {
