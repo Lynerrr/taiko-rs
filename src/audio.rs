@@ -118,6 +118,16 @@ enum Cmd {
     Crossfade(u32, u32),
 }
 
+/// Frees what the callback sends back on a thread of its own: dropping a song's samples (tens
+/// of megabytes) on the render thread, which used to do it each frame, is a frame-long stall on
+/// a slow machine.
+fn free_garbage_off_thread(garbage: Receiver<Garbage>) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("audio garbage".into())
+        .spawn(move || garbage.iter().for_each(drop))
+        .ok()
+}
+
 /// What the callback replaced, sent back so deallocation stays off the audio thread.
 #[allow(dead_code)] // only held to be dropped
 enum Garbage {
@@ -145,7 +155,6 @@ struct Stamp {
 pub struct Engine {
     _stream: cpal::Stream,
     commands: Sender<Cmd>,
-    garbage: Receiver<Garbage>,
     stamp: Arc<Mutex<Stamp>>,
     /// The last Play / Seek sent.
     epoch: AtomicU64,
@@ -231,10 +240,10 @@ impl Engine {
                 ))
             });
         }
+        free_garbage_off_thread(garbage);
         Ok(Engine {
             _stream: stream,
             commands,
-            garbage,
             stamp,
             epoch: AtomicU64::new(0),
             volume,
@@ -344,8 +353,6 @@ impl Engine {
     /// Song position (ms) audible at `now`. None while nothing plays, and until the callback has
     /// applied the last Play / Seek.
     pub fn position_ms(&self, now: Instant) -> Option<f64> {
-        // Free tracks the callback replaced; deallocation stays off the audio thread.
-        while self.garbage.try_recv().is_ok() {}
         let stamp = *self.stamp.lock().unwrap();
         if !stamp.playing || stamp.epoch != self.epoch.load(Ordering::Relaxed) {
             return None;
@@ -1048,6 +1055,22 @@ mod tests {
         // Never past where it's going.
         assert_eq!(after(0.36, 0.35, 1.0), 0.35);
         assert_eq!(after(0.99, 1.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn the_songs_the_callback_replaced_are_freed_without_the_engine_being_asked() {
+        let (tx, rx) = mpsc::channel();
+        let collector = free_garbage_off_thread(rx).expect("the collector thread starts");
+        let song = silence(1_000);
+        let weak = Arc::downgrade(&song);
+        tx.send(Garbage::Track(song)).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while weak.upgrade().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(weak.upgrade().is_none(), "freed by the collector");
+        drop(tx);
+        collector.join().unwrap();
     }
 
     fn mixer() -> Mixer {

@@ -784,7 +784,11 @@ fn play_end_pp() {
                 ok: 30,
                 miss: 10,
                 max_combo: size as u32 / 2,
-                rate: if mods.has(mods::Mod::DoubleTime) { 1.5 } else { 1.0 },
+                rate: if mods.has(mods::Mod::DoubleTime) {
+                    1.5
+                } else {
+                    1.0
+                },
                 mods,
                 scroll_speed: 1.0,
                 seed: 0,
@@ -797,8 +801,41 @@ fn play_end_pp() {
                 black_box(pp::play_pp(&path, &play));
             });
             let breakdown = pp::breakdown(&path, &play).unwrap();
-            println!("AUDIT {name}: pp={:?} if_fc={:?}", breakdown.pp, breakdown.if_fc);
+            println!(
+                "AUDIT {name}: pp={:?} if_fc={:?}",
+                breakdown.pp, breakdown.if_fc
+            );
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "opt-in performance audit; run with the perf-audit profile"]
+fn large_frees() {
+    // What dropping a song's samples costs the thread that does it: until the audio engine
+    // freed them on a thread of its own, that was the render thread, from `position_ms`.
+    for minutes in [3usize, 8] {
+        let frames = minutes * 60 * 48_000;
+        let mut samples = Vec::new();
+        for _ in 0..21 {
+            let track = Arc::new(audio::Track {
+                samples: vec![0.25f32; frames * 2],
+                rate: 1.0,
+                stream: None,
+            });
+            let at = Instant::now();
+            drop(black_box(track));
+            samples.push(at.elapsed().as_secs_f64() * 1e6);
+        }
+        report(&format!("free/song-{minutes}min"), samples);
+    }
+    let mut samples = Vec::new();
+    for _ in 0..21 {
+        let play = game(10_000, false, "");
+        let at = Instant::now();
+        drop(black_box(play));
+        samples.push(at.elapsed().as_secs_f64() * 1e6);
+    }
+    report("free/play-10000-notes", samples);
 }
