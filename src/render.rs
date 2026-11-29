@@ -643,6 +643,45 @@ pub struct Renderer {
     blur_composite: [wgpu::RenderPipeline; 2],
 }
 
+thread_local! {
+    /// Calls and bytes of the per-frame buffer writes, for the GPU audit.
+    static WRITTEN: std::cell::Cell<(u32, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn write_counted(queue: &wgpu::Queue, buffer: &wgpu::Buffer, data: &[u8]) {
+    WRITTEN.set({
+        let (calls, bytes) = WRITTEN.get();
+        (calls + 1, bytes + data.len() as u64)
+    });
+    queue.write_buffer(buffer, 0, data);
+}
+
+/// What a frame is drawn to: a window's next image, or (GPU audits) a texture of its own.
+enum Output {
+    Surface(wgpu::SurfaceTexture),
+    #[cfg(all(test, feature = "gpu-tests"))]
+    Image(wgpu::Texture),
+}
+
+impl Output {
+    fn view(&self) -> wgpu::TextureView {
+        let texture = match self {
+            Output::Surface(frame) => &frame.texture,
+            #[cfg(all(test, feature = "gpu-tests"))]
+            Output::Image(texture) => texture,
+        };
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    fn present(self, queue: &wgpu::Queue) {
+        match self {
+            Output::Surface(frame) => queue.present(frame),
+            #[cfg(all(test, feature = "gpu-tests"))]
+            Output::Image(_) => {}
+        }
+    }
+}
+
 /// GPU time of the frame's passes from timestamp queries, read back a few frames later so
 /// nothing waits for them.
 struct GpuTimer {
@@ -1728,11 +1767,6 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        let adapter_name = format!(
-            "{} ({:?})",
-            adapter.get_info().name,
-            adapter.get_info().backend
-        );
         let time_gpu = std::env::var_os("TAIKO_PROFILE").is_some()
             && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -1761,7 +1795,36 @@ impl Renderer {
             .ok_or("surface not supported by adapter")?;
         config.format = format;
         config.alpha_mode = alpha_mode;
+        Self::assemble(
+            &adapter,
+            device,
+            queue,
+            Some(surface),
+            config,
+            caps.present_modes,
+            present,
+            time_gpu,
+        )
+    }
 
+    /// Everything of a renderer that doesn't depend on there being a window to draw to.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface: Option<wgpu::Surface<'static>>,
+        config: wgpu::SurfaceConfiguration,
+        supported_modes: Vec<wgpu::PresentMode>,
+        present: PresentChoice,
+        time_gpu: bool,
+    ) -> Result<Renderer, String> {
+        let format = config.format;
+        let adapter_name = format!(
+            "{} ({:?})",
+            adapter.get_info().name,
+            adapter.get_info().backend
+        );
         let (font_view, font_texture, font_custom_height) = make_font_texture(&device, &queue);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shapes"),
@@ -2221,7 +2284,7 @@ impl Renderer {
 
         let gpu_timer = time_gpu.then(|| GpuTimer::new(&device, &queue));
         let mut r = Renderer {
-            surface: Some(surface),
+            surface,
             device,
             queue,
             config,
@@ -2245,7 +2308,7 @@ impl Renderer {
             card_view,
             instances,
             capacity,
-            supported_modes: caps.present_modes,
+            supported_modes,
             capture_pipeline,
             capture_opaque_pipeline,
             bg_pipelines,
@@ -2302,8 +2365,7 @@ impl Renderer {
         } else {
             shapes
         };
-        self.queue
-            .write_buffer(&self.instances, 0, bytemuck::cast_slice(drawn));
+        write_counted(&self.queue, &self.instances, bytemuck::cast_slice(drawn));
         self.trimmed = out;
     }
 
@@ -2538,8 +2600,7 @@ impl Renderer {
             u,
             v,
         ];
-        self.queue
-            .write_buffer(&l.disc_uniform, 0, bytemuck::cast_slice(&uniform));
+        write_counted(&self.queue, &l.disc_uniform, bytemuck::cast_slice(&uniform));
     }
 
     /// Replaces the background image, or removes it with `None`. The old one stays drawn
@@ -2897,6 +2958,25 @@ impl Renderer {
         clips: Vec<(std::ops::Range<usize>, [f32; 4])>,
         opaque: Option<(usize, [f32; 4])>,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        self.submit_to(
+            Output::Surface(frame),
+            shapes,
+            clear,
+            capture,
+            clips,
+            opaque,
+        )
+    }
+
+    fn submit_to(
+        &mut self,
+        frame: Output,
+        shapes: &[Shape],
+        clear: [f64; 3],
+        capture: bool,
+        clips: Vec<(std::ops::Range<usize>, [f32; 4])>,
+        opaque: Option<(usize, [f32; 4])>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         // What the shapes are drawn at: the game's size, or half of it to be scaled up after. Either
         // goes through an image of its own to get to its place on a black screen.
         self.upload_font();
@@ -2941,8 +3021,7 @@ impl Renderer {
             self.instances = Self::make_instance_buffer(&self.device, self.capacity);
         }
         let globals = Globals::new([w as f32, h as f32], ah / VIRTUAL_HEIGHT, [ax, ay]);
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        write_counted(&self.queue, &self.globals, bytemuck::bytes_of(&globals));
         if self.bg_mix >= 1.0 {
             self.bg_prev = None;
         }
@@ -3024,8 +3103,7 @@ impl Renderer {
                     0.0,
                 ]);
                 uniform[8..].copy_from_slice(&ground);
-                self.queue
-                    .write_buffer(&l.uniform, 0, bytemuck::cast_slice(&uniform));
+                write_counted(&self.queue, &l.uniform, bytemuck::cast_slice(&uniform));
                 l.alpha = alpha;
             }
         }
@@ -3058,9 +3136,7 @@ impl Renderer {
         if let Some(t) = &mut self.gpu_timer {
             t.begin(&self.device);
         }
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.view();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -3099,8 +3175,7 @@ impl Renderer {
                     0.0,
                     0.0,
                 ];
-                self.queue
-                    .write_buffer(&low.place, 0, bytemuck::cast_slice(&uniform));
+                write_counted(&self.queue, &low.place, bytemuck::cast_slice(&uniform));
                 self.encode_upscale(
                     &mut encoder,
                     &view,
@@ -3194,7 +3269,7 @@ impl Renderer {
         if let Some(t) = &mut self.gpu_timer {
             t.submitted();
         }
-        self.queue.present(frame);
+        frame.present(&self.queue);
 
         let (buf, bpr) = readback?;
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
@@ -3247,8 +3322,7 @@ impl Renderer {
             self.instances = Self::make_instance_buffer(&self.device, self.capacity);
         }
         let globals = Globals::new([w as f32, h as f32], h as f32 / VIRTUAL_HEIGHT, [0.0; 2]);
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        write_counted(&self.queue, &self.globals, bytemuck::bytes_of(&globals));
         if !shapes.is_empty() {
             self.upload_shapes(shapes, None);
         }
@@ -3271,8 +3345,7 @@ impl Renderer {
                 0.0,
                 0.0,
             ]);
-            self.queue
-                .write_buffer(&l.uniform, 0, bytemuck::cast_slice(&uniform));
+            write_counted(&self.queue, &l.uniform, bytemuck::cast_slice(&uniform));
             l.alpha = 1.0;
         }
         self.write_disc();
@@ -3458,13 +3531,11 @@ impl Renderer {
         let (last, small) = &fx.halves[fx.halves.len() - 1];
         let div = fx.size.1 as f32 / small.1.max(1) as f32;
         let [across, up] = gauss_steps(*small, div, ROUTES_BLUR * ppu);
-        self.queue
-            .write_buffer(&fx.uniforms[0], 0, bytemuck::cast_slice(&across));
-        self.queue
-            .write_buffer(&fx.uniforms[1], 0, bytemuck::cast_slice(&up));
-        self.queue.write_buffer(
+        write_counted(&self.queue, &fx.uniforms[0], bytemuck::cast_slice(&across));
+        write_counted(&self.queue, &fx.uniforms[1], bytemuck::cast_slice(&up));
+        write_counted(
+            &self.queue,
             &fx.uniforms[2],
-            0,
             bytemuck::cast_slice(&[strength.clamp(0.0, 1.0), 0.0, 0.0, 0.0]),
         );
         let begin = blur_pass;
@@ -6696,3 +6767,108 @@ mod shape_limit_tests {
 #[cfg(all(test, feature = "gpu-tests"))]
 #[path = "regression/font_gpu.rs"]
 mod font_gpu;
+
+#[cfg(all(test, feature = "gpu-tests"))]
+impl Renderer {
+    /// A renderer with no window, drawing to textures of its own (`submit_image`).
+    pub(crate) fn headless(width: u32, height: u32) -> Renderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("gpu-tests requires a GPU or software graphics adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("taiko headless"),
+            required_limits:
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            color_space: Default::default(),
+            view_formats: Vec::new(),
+        };
+        Self::assemble(
+            &adapter,
+            device,
+            queue,
+            None,
+            config,
+            vec![wgpu::PresentMode::Fifo],
+            PresentChoice::Fifo,
+            false,
+        )
+        .unwrap()
+    }
+
+    /// An image the renderer's size to draw a frame to (`submit_image`).
+    pub(crate) fn new_image(&self) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("headless frame"),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    pub(crate) fn submit_image(
+        &mut self,
+        image: wgpu::Texture,
+        shapes: &[Shape],
+        clear: [f64; 3],
+        clips: Vec<(std::ops::Range<usize>, [f32; 4])>,
+        opaque: Option<(usize, [f32; 4])>,
+    ) {
+        self.submit_to(Output::Image(image), shapes, clear, false, clips, opaque);
+    }
+
+    /// A frame that does nothing but clear and submit: what a frame costs before it draws.
+    pub(crate) fn empty_frame(&self, image: &wgpu::Texture) {
+        let view = image.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Buffer writes (calls, bytes) since the last call.
+    pub(crate) fn take_written(&self) -> (u32, u64) {
+        WRITTEN.take()
+    }
+
+    pub(crate) fn wait_idle(&self) {
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+    }
+}

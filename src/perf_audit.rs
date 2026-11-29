@@ -749,6 +749,147 @@ fn menu_pixel_rings() {
     }
 }
 
+/// `State::build_frame` then the real renderer's `submit` (into an image, no window) on a GPU, 1920x1080:
+/// what the render thread spends on a frame beyond building it.
+#[cfg(feature = "gpu-tests")]
+fn gpu_frames(name: &str, s: &mut State, now: &mut Instant, renderer: &mut render::Renderer) {
+    gpu_run(name, s, now, renderer);
+    // Nearly every map has a picture behind the interface.
+    let side = 256u32;
+    let picture: Vec<u8> = (0..side * side)
+        .flat_map(|i| [(i % side) as u8, (i / side) as u8, 90, 255])
+        .collect();
+    renderer.set_background(Some(render::BgImage::from_rgba(side, side, &picture)));
+    renderer.bg_brightness = 0.5;
+    gpu_run(&format!("{name}+background"), s, now, renderer);
+    renderer.set_background(None);
+    renderer.bg_brightness = 0.0;
+}
+
+#[cfg(feature = "gpu-tests")]
+fn gpu_run(name: &str, s: &mut State, now: &mut Instant, renderer: &mut render::Renderer) {
+    let mut canvas = Canvas::default();
+    let mut submit_us = Vec::new();
+    let mut build_us = Vec::new();
+    let mut writes = (0, 0);
+    let mut shapes = 0;
+    for i in 0..80 {
+        *now += Duration::from_millis(4);
+        let started = Instant::now();
+        render::set_text_grid(renderer.text_grid());
+        render::set_art_grid(Some(renderer.art_grid()));
+        render::set_text_bias(renderer.text_bias());
+        render::set_frame_time(Some(*now));
+        s.build_frame(&mut canvas, *now, renderer.virtual_width());
+        render::set_frame_time(None);
+        render::set_text_grid(None);
+        render::set_art_grid(None);
+        let built = started.elapsed();
+        let vw = canvas.width.max(1.0);
+        let fraction = |[x, y, w, h]: [f32; 4]| {
+            [
+                x / vw,
+                y / render::VIRTUAL_HEIGHT,
+                w / vw,
+                h / render::VIRTUAL_HEIGHT,
+            ]
+        };
+        let opaque = canvas
+            .opaque_rect(None)
+            .and_then(|r| canvas.opaque.map(|i| (i, fraction(r))));
+        let clips: Vec<_> = canvas
+            .clips
+            .drain(..)
+            .map(|(range, r)| (range, fraction(r)))
+            .collect();
+        renderer.disc = canvas.disc.map(|d| (d, vw));
+        renderer.blur = canvas.blur.clone();
+        renderer.glitch = canvas.glitch;
+        renderer.take_written();
+        let image = renderer.new_image();
+        let submitted = Instant::now();
+        renderer.submit_image(image, &canvas.shapes, [0.07, 0.07, 0.1], clips, opaque);
+        let took = submitted.elapsed();
+        renderer.wait_idle();
+        if i >= 20 {
+            build_us.push(built.as_secs_f64() * 1e6);
+            submit_us.push(took.as_secs_f64() * 1e6);
+            writes = renderer.take_written();
+            shapes = canvas.shapes.len();
+            if i == 79 {
+                let clear = canvas
+                    .shapes
+                    .iter()
+                    .filter(|sh| sh.fill[3] <= 0.0 && sh.border[3] <= 0.0)
+                    .count();
+                let off = canvas
+                    .shapes
+                    .iter()
+                    .filter(|sh| {
+                        let pad = 64.0 + sh.half[0].max(sh.half[1]);
+                        sh.center[0] < -pad
+                            || sh.center[0] > vw + pad
+                            || sh.center[1] < -pad
+                            || sh.center[1] > render::VIRTUAL_HEIGHT + pad
+                    })
+                    .count();
+                println!("AUDIT gpu/{name}/waste: clear={clear} offscreen={off} of {shapes}");
+            }
+        }
+    }
+    report(&format!("gpu/{name}/build"), build_us);
+    report(&format!("gpu/{name}/submit"), submit_us);
+    println!(
+        "AUDIT gpu/{name}/writes: calls={} bytes={} shapes={shapes}",
+        writes.0, writes.1
+    );
+}
+
+#[test]
+#[ignore = "opt-in performance audit; needs a GPU; run with --features gpu-tests"]
+#[cfg(feature = "gpu-tests")]
+fn gpu_whole_frames() {
+    use regression::harness::{self, *};
+    let mut renderer = render::Renderer::headless(1920, 1080);
+    let floor = (0..80)
+        .map(|_| {
+            let image = renderer.new_image();
+            let started = Instant::now();
+            renderer.empty_frame(&image);
+            let took = started.elapsed().as_secs_f64() * 1e6;
+            renderer.wait_idle();
+            took
+        })
+        .skip(20)
+        .collect();
+    report("gpu/empty-frame/submit", floor);
+    let songs = Songs::new("perf-gpu", &[stream_chart(4_000, 30)]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    gpu_frames("select", &mut s, &mut now, &mut renderer);
+    s.open_settings();
+    gpu_frames("settings", &mut s, &mut now, &mut renderer);
+    s.close_settings();
+    s.scene = SongSelect::scene();
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    gpu_frames("main-menu", &mut s, &mut now, &mut renderer);
+    s.main_menu = None;
+    s.cfg.main_menu = false;
+    s.scene = SongSelect::scene();
+    s.cfg.mods = Mods::parse("NF");
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    let into = instant_of(&s, now, 2_000.0);
+    while now < into {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    gpu_frames("play/dense-30ms", &mut s, &mut now, &mut renderer);
+    assert_eq!(scene_name(&s), "Play", "measured in play, not after it");
+}
+
 /// Allocations per frame of a dense play, the screen where a weak machine has the least time
 /// to spare: pinned so a per-frame `format!` or `clone` doesn't creep back in.
 #[test]
