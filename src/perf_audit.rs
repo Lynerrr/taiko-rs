@@ -657,3 +657,148 @@ fn journey_large_library_frame() {
         });
     }
 }
+
+fn frame_cost_report(name: &str, rows: &[(&'static str, f64)]) {
+    let mut scenes: Vec<&'static str> = Vec::new();
+    for (scene, _) in rows {
+        if !scenes.contains(scene) {
+            scenes.push(scene);
+        }
+    }
+    for scene in scenes {
+        let mut costs: Vec<f64> = rows
+            .iter()
+            .filter(|(s, _)| *s == scene)
+            .map(|(_, us)| *us)
+            .collect();
+        costs.sort_by(f64::total_cmp);
+        println!(
+            "AUDIT {name}/{scene}: frames={} p50_us={:.1} p99_us={:.1} max_us={:.1}",
+            costs.len(),
+            costs[costs.len() / 2],
+            costs[costs.len() * 99 / 100],
+            costs[costs.len() - 1]
+        );
+    }
+    let mut worst: Vec<(usize, &'static str, f64)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (scene, us))| (i, *scene, *us))
+        .collect();
+    worst.sort_by(|a, b| b.2.total_cmp(&a.2));
+    for (i, scene, us) in worst.into_iter().take(6) {
+        println!("AUDIT {name}/worst: frame={i} scene={scene} us={us:.1}");
+    }
+}
+
+#[test]
+#[ignore = "opt-in performance audit; run with the perf-audit profile"]
+fn session_hitches() {
+    // Song select -> load -> a perfect play -> results -> song select, every frame timed and
+    // labelled by the scene that drew it, so a transition shows as the worst frame of the
+    // scene it leaves.
+    use regression::harness::{self, *};
+    use regression::maps::{self, Player};
+    let data = std::env::temp_dir().join(format!("taiko-perf-session-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    config::set_data_folder(Some(data.clone()));
+    let mut charts = vec![stream_chart(1_500, 100)];
+    charts.extend((0..300).map(|i| maps::Chart {
+        name: Box::leak(format!("perf-filler-{i}").into_boxed_str()),
+        ..stream_chart(40, 200)
+    }));
+    let songs = Songs::new("perf-session", &charts);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let mut rows: Vec<(&'static str, f64)> = Vec::new();
+    let mut timed = |s: &mut State, now: &mut Instant| {
+        let scene = scene_name(s);
+        let at = Instant::now();
+        frame(s, *now);
+        rows.push((scene, at.elapsed().as_secs_f64() * 1e6));
+    };
+    let started = Instant::now();
+    press(&mut s, KeyCode::Enter, now);
+    let enter_us = started.elapsed().as_secs_f64() * 1e6;
+    println!("AUDIT session/enter-key: us={enter_us:.1}");
+    while scene_name(&s) != "Play" {
+        std::thread::sleep(Duration::from_millis(1));
+        now += Duration::from_millis(8);
+        timed(&mut s, &mut now);
+    }
+    let keys = s.cfg.keys;
+    let map = harness::game(&s).unwrap().map().clone();
+    let presses = maps::presses(&map, Player::Perfect);
+    for &(t, k) in &presses {
+        let at = instant_of(&s, now, t).max(now);
+        while now + Duration::from_millis(8) <= at {
+            now += Duration::from_millis(8);
+            timed(&mut s, &mut now);
+        }
+        s.key(keys[k as usize], false, None, at, None);
+    }
+    let mut guard = 0;
+    while scene_name(&s) == "Play" && guard < 20_000 {
+        now += Duration::from_millis(8);
+        timed(&mut s, &mut now);
+        guard += 1;
+    }
+    assert_eq!(scene_name(&s), "Results");
+    for _ in 0..120 {
+        now += Duration::from_millis(8);
+        timed(&mut s, &mut now);
+    }
+    press(&mut s, KeyCode::Escape, now);
+    for _ in 0..120 {
+        now += Duration::from_millis(8);
+        timed(&mut s, &mut now);
+    }
+    frame_cost_report("session", &rows);
+    config::set_data_folder(None);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+#[ignore = "opt-in performance audit; run with the perf-audit profile"]
+fn play_end_pp() {
+    // What the play's last frame waits for before the results show: the pp of the finished
+    // play, which reads and works the map out on the state thread.
+    let dir = std::env::temp_dir().join(format!("taiko-perf-play-pp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("map.osu");
+    for size in [1_500usize, 10_000] {
+        let mut text = "osu file format v14\n\n[General]\nMode: 1\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:5\nOverallDifficulty:6\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n".to_string();
+        for i in 0..size {
+            text.push_str(&format!(
+                "256,192,{},1,{},0:0:0:0:\n",
+                2000 + i * 100,
+                if i % 3 == 0 { 2 } else { 0 }
+            ));
+        }
+        std::fs::write(&path, text).unwrap();
+        for mods in ["", "DT"] {
+            let mods = Mods::parse(mods);
+            let play = pp::Play {
+                great: size as u32 - 40,
+                ok: 30,
+                miss: 10,
+                max_combo: size as u32 / 2,
+                rate: if mods.has(mods::Mod::DoubleTime) { 1.5 } else { 1.0 },
+                mods,
+                scroll_speed: 1.0,
+                seed: 0,
+                half: Default::default(),
+            };
+            let name = format!("results/play-pp/{size}/{}", mods.list().join("+"));
+            let asked = pp::play_pp(&path, &play);
+            assert!(asked.is_some());
+            measure(&name, 1, || {
+                black_box(pp::play_pp(&path, &play));
+            });
+            let breakdown = pp::breakdown(&path, &play).unwrap();
+            println!("AUDIT {name}: pp={:?} if_fc={:?}", breakdown.pp, breakdown.if_fc);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

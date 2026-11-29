@@ -148,9 +148,14 @@ pub fn breakdown(map: &[u8], p: &Play) -> Option<Breakdown> {
         combo,
     };
     let hits = counts(play.great, play.ok, play.miss, play.max_combo);
-    let (parts, stars, combo) = rules::parts(bytes, &play, &b, hits)?;
-    let fc = counts(play.great + play.miss, play.ok, 0, combo);
-    let (fc, ..) = rules::parts(bytes, &play, &b, fc)?;
+    let full_combo = Hits::FullCombo {
+        great: play.great,
+        ok: play.ok,
+        miss: play.miss,
+    };
+    let both = rules::parts(bytes, &play, &b, &[hits, full_combo])?;
+    let (parts, stars, combo) = both[0];
+    let fc = both[1].0;
     // The combo the map has as it's played, stacks and all.
     let max_combo = match merged {
         Some(_) => {
@@ -200,8 +205,8 @@ pub fn potential(map: &[u8], rate: f64, mods: Mods, scroll_speed: f64) -> Option
     let merged = rules::unstacked(map);
     let bytes = merged.as_ref().map_or(map, |m| &m.0[..]);
     let mut out = [0.0; 3];
-    for (pp, acc) in out.iter_mut().zip(POTENTIAL) {
-        let (parts, ..) = rules::parts(bytes, &play, &b, Hits::Accuracy(acc))?;
+    let asked = POTENTIAL.map(Hits::Accuracy);
+    for (pp, (parts, ..)) in out.iter_mut().zip(rules::parts(bytes, &play, &b, &asked)?) {
         *pp = (parts[0] + parts[1]) * b.factor;
     }
     Some(out)
