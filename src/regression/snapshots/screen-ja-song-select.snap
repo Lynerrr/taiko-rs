@@ -15,6 +15,7 @@ text  136,29   r
 text  150,29   s
 text  125,35   .
 text   34,61   click to search (ctrl+f)...
+text  294,63   進捗
 text  336,63   Sort: artist
 text  434,63   Mods
 text  494,66   basics
@@ -58,7 +59,8 @@ hit   275,20     51x22   Tab(2)
 hit   333,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
 hit   326,56     92x20   SortList
-hit    24,54    296x24   TextField
+hit   284,56     36x20   ClearProgress
+hit    24,54    254x24   TextField
 hit    24,86    444x34   SongHeader(0)
 hit    44,120   424x22   SongRow(0)
 hit   701,101    16x13   SelectLike

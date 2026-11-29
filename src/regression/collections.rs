@@ -300,7 +300,7 @@ fn a_database_from_before_collections_gains_them_and_keeps_its_data() {
         .unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.version().unwrap(), 3);
+    assert_eq!(store.version().unwrap(), crate::store::VERSION);
     assert_eq!(
         store.set_statuses().unwrap(),
         HashMap::from([(7, ("ranked".to_string(), 5))])

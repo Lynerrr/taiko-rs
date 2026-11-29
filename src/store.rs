@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
+    include_str!("store/4.sql"),
 ];
 
 /// The schema version this build writes.
@@ -137,6 +138,35 @@ impl Store {
                 Err(e)
             }
         }
+    }
+
+    pub(crate) fn clears(&self) -> Result<HashMap<u64, crate::clears::Lamp>, String> {
+        let mut query = self
+            .conn
+            .prepare("SELECT map_hash, lamp FROM clears")
+            .map_err(err)?;
+        let rows = query
+            .query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, u8>(1)?)))
+            .map_err(err)?;
+        let mut best = HashMap::new();
+        for row in rows {
+            let (hash, value) = row.map_err(err)?;
+            if let Some(lamp) = crate::clears::Lamp::from_value(value) {
+                best.insert(hash, lamp);
+            }
+        }
+        Ok(best)
+    }
+
+    pub(crate) fn add_clear(&self, hash: u64, lamp: crate::clears::Lamp) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO clears (map_hash, lamp) VALUES (?1, ?2)
+             ON CONFLICT (map_hash) DO UPDATE SET lamp = MAX(clears.lamp, excluded.lamp)",
+                params![hash as i64, lamp as u8],
+            )
+            .map(drop)
+            .map_err(err)
     }
 
     // Scores.

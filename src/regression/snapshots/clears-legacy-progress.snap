@@ -1,0 +1,101 @@
+text  723,7    log in
+text  778,7    what's new
+text   54,24   t
+text   84,24   i
+text   95,24   k
+text  198,27   SONGS
+text  264,27   SETTINGS
+text  354,27   MULTIPLAYER
+text  467,27   DOWNLOAD
+text  551,27   Tab
+text  625,28   1 songs, 5 maps  |  taiko only
+text   68,29   a
+text  109,29   o
+text  136,29   r
+text  150,29   s
+text  125,35   .
+text   34,61   search...
+text  262,63   Progress
+text  336,63   Sort: artist
+text  434,63   Mods
+text  494,66   basics
+text  721,71   Leaderboard >
+text  494,85   Regression
+text   45,92   low-od
+text  408,97   5 diffs
+text  494,104  mapped by tests
+text  731,104  NOT SUBMITTED
+text   44,106  Regression  |  mapped by tests
+text  495,123  [basics]
+text  780,123  3.08
+text   57,126  low-od
+text  431,126  1.21
+text  494,141  OD
+text  514,141  5.0
+text  545,141  BPM
+text  572,141  200
+text  603,141  Length
+text  651,141  0:09
+text   56,148  big-notes
+text  431,148  1.93
+text  494,153  Notes
+text  535,153  64
+text  559,153  Don
+text  586,153  32
+text  610,153  Kat
+text  637,153  32
+text  213,160  Clear progress
+text  624,161  X
+text  494,165  SS
+text  514,165  93pp
+text  552,165  99%
+text  579,165  82pp
+text  617,165  98%
+text  644,165  69pp
+text   56,170  high-od
+text  430,170  2.72
+text   56,192  basics
+text  430,192  3.08
+text  213,198  Cleared 3/5 · FC 2 · 100% 1
+text   56,214  stream
+text  430,214  4.90
+text  254,222  Random unplayed
+text  479,222  Random failed
+text  264,252  FAIL
+text  371,252  CLEAR
+text  478,252  FC
+text  586,252  100%
+text  213,274  Practice and assisted plays do not count
+text  490,297  0:00 / 0:10
+text  675,297  peak 7.0 notes/s at 0:01
+text  508,313  click / drag / wheel to scroll - play from where you stop
+text  213,314  Ctrl+F2: unplayed  |  Ctrl+Shift+F2: failed  |  Esc: close
+text  641,421  Play
+text   24,452  Enter play  Up/Down difficulty  Left/Right song  Wheel or right drag scroll  F1 mods  F2 random  [ ] rate  Ctrl+S sort and filter
+hit   188,20     59x22   Tab(0)
+hit   254,20     82x22   Tab(1)
+hit   344,20    105x22   Tab(2)
+hit   457,20     82x22   Tab(3)
+hit   424,56     44x20   ModsButton
+hit   326,56     92x20   SortList
+hit   252,56     68x20   ClearProgress
+hit    24,54    222x24   TextField
+hit    24,86    444x34   SongHeader(0)
+hit    44,120   424x22   SongRow(0)
+hit    44,142   424x22   SongRow(1)
+hit    44,164   424x22   SongRow(2)
+hit    44,186   424x22   SongRow(3)
+hit    44,208   424x22   SongRow(4)
+hit   701,101    16x13   SelectLike
+hit   490,183   330x61   Preview
+hit   488,250   334x44   Preview
+hit   709,64    102x20   BoardPage
+hit   480,414   350x22   Key(Enter)
+hit   472,221     8x48   SplitList
+hit     0,0     853x480  ClearProgress
+hit   197,146   460x188  ClearPanel
+hit   609,154    40x24   ClearProgress
+hit   213,214   211x26   RandomClear(false)
+hit   430,214   211x26   RandomClear(true)
+hit   771,2      74x14   Changelog
+hit   715,2      50x14   Account
