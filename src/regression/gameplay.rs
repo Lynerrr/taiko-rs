@@ -306,7 +306,8 @@ fn a_recorded_play_keeps_real_time_next_to_map_time() {
     assert!(clock.len() >= 18, "{} samples in 5 s", clock.len());
     for pair in clock.windows(2).take(clock.len() - 2) {
         let real = pair[1].0 - pair[0].0;
-        assert!((249.999..260.0).contains(&real), "sampled {real} ms apart");
+        // Each sample is rounded to the microsecond, so two can be 1 us short of 250 ms.
+        assert!((249.998..260.0).contains(&real), "sampled {real} ms apart");
     }
     let (first, last) = (clock[0], clock[clock.len() - 2]);
     let rate = (last.1 - first.1) / (last.0 - first.0);
