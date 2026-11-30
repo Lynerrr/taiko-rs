@@ -711,17 +711,9 @@ impl App {
                     _ if event.logical_key == Key::Named(NamedKey::BrowserBack) => KeyCode::Escape,
                     _ => return,
                 };
-                let mut s = lock(&self.state);
-                // Alt+Tab (switching windows) isn't a Tab press for the game; nor is anything
-                // that arrives while another window has focus.
-                if !s.focused || (s.modifiers_alt && code == KeyCode::Tab) {
-                    return;
-                }
-                if ime_has_key(&event.logical_key, &s.ime_preedit) {
-                    return;
-                }
-                s.key(
+                lock(&self.state).press_from_window(
                     code,
+                    &event.logical_key,
                     event.repeat,
                     event.text.as_deref(),
                     at,
@@ -758,11 +750,7 @@ impl App {
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => self.read_monitor(),
             WindowEvent::Focused(true) => {
                 self.read_monitor();
-                let mut s = lock(&self.state);
-                s.focused = true;
-                s.focus_seen = true;
-                s.apply_volume();
-                s.focus_back(Instant::now());
+                lock(&self.state).focus_gained(Instant::now());
             }
             WindowEvent::ModifiersChanged(m) => {
                 let mut s = lock(&self.state);
