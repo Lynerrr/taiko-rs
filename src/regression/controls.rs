@@ -672,3 +672,31 @@ fn without_animations_the_caret_is_a_steady_beam() {
     assert_eq!(c.shapes.len(), 2, "one beam each, no trail");
     assert!(c.shapes.iter().all(|s| s.params[3] != render::SHADE_ACROSS));
 }
+
+#[test]
+fn a_drum_press_after_a_false_focus_loss_still_hits() {
+    // Windows reports the focus lost when an overlay or a notification greys the title bar,
+    // and never reports it back while the keys keep coming.
+    let mut s = crate::settings_tests::in_a_song(false);
+    s.focused = false;
+    let drum = s.cfg.keys[0];
+    let before = s.game().unwrap().presses();
+    let logical = winit::keyboard::Key::Character("d".into());
+    s.press_from_window(drum, &logical, false, Some("d"), Instant::now(), None);
+    assert!(s.focused, "a real press means the window has the keyboard");
+    assert_ne!(
+        s.game().unwrap().presses(),
+        before,
+        "the press reached the drum"
+    );
+}
+
+#[test]
+fn the_tab_of_alt_tab_is_not_a_press() {
+    let mut s = harness::state_with(harness::config(), Vec::new());
+    s.modifiers_alt = true;
+    let before = s.last_key.0;
+    let logical = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab);
+    s.press_from_window(KeyCode::Tab, &logical, false, None, Instant::now(), None);
+    assert_eq!(s.last_key.0, before);
+}

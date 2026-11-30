@@ -13079,6 +13079,40 @@ impl State {
         1.0 - (1.0 - (ms / QUIT_SLIDE_MS).min(1.0)).powi(3)
     }
 
+    pub(crate) fn focus_gained(&mut self, now: Instant) {
+        self.focused = true;
+        self.focus_seen = true;
+        self.apply_volume();
+        self.focus_back(now);
+    }
+
+    /// A real (not synthetic) key press from the window.
+    pub(crate) fn press_from_window(
+        &mut self,
+        code: KeyCode,
+        logical: &winit::keyboard::Key,
+        repeat: bool,
+        text: Option<&str>,
+        at: Instant,
+        window: Option<&Window>,
+    ) {
+        // Only the window with the keyboard focus gets real presses. On Windows winit reports
+        // the focus lost when an overlay or a notification only greys the title bar
+        // (WM_NCACTIVATE) and never reports it back: dropping presses while "unfocused" lost
+        // every key until the next Alt+Tab.
+        if !self.focused {
+            self.focus_gained(at);
+        }
+        // Alt+Tab (switching windows) isn't a Tab press for the game.
+        if self.modifiers_alt && code == KeyCode::Tab {
+            return;
+        }
+        if ime_has_key(logical, &self.ime_preedit) {
+            return;
+        }
+        self.key(code, repeat, text, at, window);
+    }
+
     /// A key press: the player's own hotkeys (`keys::Bindings`) turned into the keys the game
     /// knows them by, then `key_inner`.
     fn key(
