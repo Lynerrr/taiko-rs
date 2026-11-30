@@ -94,7 +94,8 @@ impl Note {
         self.supporters.get().flatten().map_or(&[], Vec::as_slice)
     }
 
-    #[cfg(test)]
+    /// For the support note's screen goldens, which are Linux only.
+    #[cfg(all(test, target_os = "linux"))]
     pub fn with_goal(goal: Option<Goal>, now: Instant) -> Note {
         Note {
             goal: Fetched::Done(goal),
@@ -103,7 +104,7 @@ impl Note {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn with_supporters(mut self, names: &[&str]) -> Note {
         self.supporters = Fetched::Done(Some(names.iter().map(|n| n.to_string()).collect()));
         self
