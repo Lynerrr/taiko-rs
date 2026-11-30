@@ -471,6 +471,7 @@ fn the_default_config_file_stays_the_same() {
 /// Every key of `config.txt` away from its default, the way a player's file could have it.
 const EVERY_KEY_CHANGED: &str = "\
 keys = A, S, K, L
+pad_keys = #305, none, Left, South
 preset_keys = F7, F8
 touch_layout = DKKD
 screenshot_to = both

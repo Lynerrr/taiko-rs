@@ -50,8 +50,9 @@ text   73,363  notes, hit flash, colour
 text  235,366  Next preset key
 text  791,366  F6
 text   73,389  ONLINE
-text  233,396  Enter, then press the new key (Delete: none, Esc: cancel). Backspace: back to the default.
+text  233,396  Enter, then press the new key, or a button of a gamepad or drum controller (Delete: none, Esc:
 text   73,403  chat, notifications,...
+text  233,407  cancel). Backspace: back to the default.
 text   73,429  SYSTEM
 text   74,443  language, startup, up...
 text  139,462  Type to search   Up/Down select   Left/Right change   Enter rebind   Esc or Tab back

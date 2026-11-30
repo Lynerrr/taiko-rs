@@ -883,6 +883,8 @@ pub struct Config {
     pub data_folder: Option<PathBuf>,
     /// Left rim, left centre, right centre, right rim.
     pub keys: [KeyCode; 4],
+    /// The gamepad buttons that play `keys`, in the same order.
+    pub pad_keys: [Option<crate::pad::PadButton>; 4],
     /// Previous / next playfield resolution preset.
     pub preset_keys: [crate::keys::Chord; 2],
     /// The commit of the build last started (what's new is shown when it changes), and whether
@@ -1112,6 +1114,7 @@ impl Default for Config {
             notify_mentions: true,
             notify_requests: true,
             keys: [KeyCode::KeyD, KeyCode::KeyF, KeyCode::KeyJ, KeyCode::KeyK],
+            pad_keys: crate::pad::DEFAULT_KEYS,
             preset_keys: [
                 crate::keys::Chord::plain(KeyCode::F5),
                 crate::keys::Chord::plain(KeyCode::F6),
@@ -1936,6 +1939,11 @@ impl Config {
                         cfg.keys = k;
                     }
                 }
+                "pad_keys" => {
+                    if let Some(k) = crate::pad::parse_keys(v) {
+                        cfg.pad_keys = k;
+                    }
+                }
                 "preset_keys" => {
                     let keys: Vec<crate::keys::Chord> = v
                         .split(',')
@@ -2256,6 +2264,9 @@ impl Config {
             "# taiko.rs settings\n\
              # keys = left rim, left centre, right centre, right rim\n\
              keys = {}\n\
+             # gamepad buttons for the same drums: L1, L2, R1, R2, South, East, North, West,\n\
+             # Up, Down, Left, Right, ..., #code (a button only this computer knows) or none\n\
+             pad_keys = {}\n\
              # previous / next playfield resolution preset\n\
              preset_keys = {}\n\
              # touch columns left to right: KDDK, KKDD, DKKD or DDKK (K = rim, D = centre)\n\
@@ -2350,6 +2361,7 @@ impl Config {
              # mods picked on song select (F1), e.g. HD,HR\n\
              mods = {}\n",
             keys.join(", "),
+            crate::pad::keys_text(&self.pad_keys),
             self.preset_keys
                 .iter()
                 .map(|k| k.name())

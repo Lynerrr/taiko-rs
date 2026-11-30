@@ -129,6 +129,8 @@ pub(crate) enum UserEvent {
     Stopped,
     /// Gameplay wants the pointer hidden (it's been still a second) or back.
     HideCursor(bool),
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    Pad(pad::PadEvent),
     /// Files dragged over the window, on Wayland (winit reports them itself elsewhere).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     FileDrag(FileDrag),
@@ -1117,6 +1119,13 @@ impl ApplicationHandler<UserEvent> for App {
                 .spawn(move || render_loop(state, renderer, proxy))
                 .expect("spawn render thread"),
         );
+        #[cfg(not(target_os = "android"))]
+        {
+            let proxy = self.proxy.clone();
+            pad::listen(move |event| {
+                let _ = proxy.send_event(UserEvent::Pad(event));
+            });
+        }
         // Input only wakes this thread when there is something to do.
         event_loop.set_control_flow(ControlFlow::Wait);
         self.cursors = cursor::Cursors::new(event_loop, window.scale_factor());
@@ -1178,6 +1187,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Typed(typed) => {
                 lock(&self.state).soft_keyboard(typed, self.window.as_deref())
             }
+            UserEvent::Pad(event) => lock(&self.state).pad_event(event, self.window.as_deref()),
             UserEvent::HideCursor(hide) => {
                 if hide != self.cursor_hidden {
                     self.cursor_hidden = hide;
@@ -1438,6 +1448,7 @@ impl State {
             mapping_join: None,
             left_mapping: None,
             focused: true,
+            pads: 0,
             right_scroll: false,
             settings_level: None,
             scrollbar_drag: false,

@@ -50,6 +50,8 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 # Deleted maps go to the recycle bin (Windows), the Trash (macOS) or the freedesktop trash
 # (Linux); Android has none, so they go to a Trash folder of the game's own (`map_trash`).
 trash = { version = "5.3", default-features = false, features = ["freedesktop", "coinit_apartmentthreaded"] }
+# Gamepads and drum controllers that show up as one (src/pad.rs); gilrs reads none on Android.
+gilrs = "0.11"
 
 # Media keys and the desktop's media controls (the music player).
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

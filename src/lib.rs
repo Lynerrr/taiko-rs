@@ -101,6 +101,7 @@ mod clears;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod frames_gpu;
 mod osudb;
+mod pad;
 #[cfg(test)]
 mod perf_audit;
 mod pictures;
@@ -696,6 +697,8 @@ struct State {
     skin_map_seen: Option<PathBuf>,
     /// The window has keyboard focus.
     focused: bool,
+    /// Gamepads plugged in.
+    pads: usize,
     /// The right button is held on song select (scrolling through the list).
     right_scroll: bool,
     /// The settings' bar being dragged (index into `settings::ITEMS`).
@@ -3366,7 +3369,10 @@ impl State {
                     tr!("{picked} (running {running})", "{picked} (実行中は{running})", "{picked} (запущен {running})"; [] [picked, running])
                 }
             }
-            Item::Key(i) => config::key_name(c.keys[i]),
+            Item::Key(i) => match c.pad_keys[i].filter(|_| self.pads > 0) {
+                Some(button) => format!("{} · {}", config::key_name(c.keys[i]), button.name()),
+                None => config::key_name(c.keys[i]),
+            },
             Item::PresetKey(i) => c.preset_keys[i].name(),
             Item::Hotkey(i) => c
                 .hotkeys
@@ -6028,7 +6034,10 @@ impl State {
             let modified_control = !matches!(item, Item::Key(_)) && self.chord(code).modified();
             if code == KeyCode::Delete && !modified_control {
                 match item {
-                    Item::Key(slot) => self.cfg.keys[slot] = config::NO_KEY,
+                    Item::Key(slot) => {
+                        self.cfg.keys[slot] = config::NO_KEY;
+                        self.cfg.pad_keys[slot] = None;
+                    }
                     Item::PresetKey(slot) => {
                         self.cfg.preset_keys[slot] = keys::Chord::plain(config::NO_KEY)
                     }
@@ -6123,6 +6132,11 @@ impl State {
                         self.cfg.keys[other] = self.cfg.keys[slot];
                     }
                     self.cfg.keys[slot] = key;
+                    let button = d.pad_keys[slot];
+                    if let Some(other) = self.cfg.pad_keys.iter().position(|&b| b == button) {
+                        self.cfg.pad_keys[other] = self.cfg.pad_keys[slot];
+                    }
+                    self.cfg.pad_keys[slot] = button;
                 }
                 Item::PresetKey(slot) => self.cfg.preset_keys[slot] = d.preset_keys[slot],
                 Item::InterfaceKey => self.cfg.interface_key = d.interface_key,
