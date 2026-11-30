@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::hit::Canvas;
+use crate::online::WEBSITE;
 use crate::render::rgba;
 
 pub const URL: &str = "https://boosty.to/taiko.rs";
@@ -30,56 +31,105 @@ impl Goal {
     }
 }
 
-enum GoalState {
-    Loading(Receiver<Option<Goal>>),
-    Loaded(Goal),
-    /// Not reachable, or no goal set: the gauge isn't drawn.
-    Missing,
+/// What a background request brings back: `Done(None)` when it failed or had nothing.
+enum Fetched<T> {
+    Loading(Receiver<Option<T>>),
+    Done(Option<T>),
 }
 
-pub struct Note {
-    goal: GoalState,
-    pub opened: Instant,
-}
-
-impl Note {
-    pub fn open(now: Instant) -> Note {
+impl<T: Send + 'static> Fetched<T> {
+    fn start(fetch: impl FnOnce() -> Option<T> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(fetch_goal().ok().flatten());
+            let _ = tx.send(fetch());
         });
-        Note {
-            goal: GoalState::Loading(rx),
-            opened: now,
-        }
+        Fetched::Loading(rx)
     }
 
-    pub fn poll(&mut self) {
-        if let GoalState::Loading(rx) = &self.goal {
+    fn poll(&mut self) {
+        if let Fetched::Loading(rx) = self {
             match rx.try_recv() {
-                Ok(Some(goal)) => self.goal = GoalState::Loaded(goal),
-                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => self.goal = GoalState::Missing,
+                Ok(value) => *self = Fetched::Done(value),
+                Err(mpsc::TryRecvError::Disconnected) => *self = Fetched::Done(None),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
     }
 
+    fn get(&self) -> Option<Option<&T>> {
+        match self {
+            Fetched::Loading(_) => None,
+            Fetched::Done(value) => Some(value.as_ref()),
+        }
+    }
+}
+
+pub struct Note {
+    goal: Fetched<Goal>,
+    supporters: Fetched<Vec<String>>,
+    pub opened: Instant,
+}
+
+impl Note {
+    pub fn open(now: Instant) -> Note {
+        Note {
+            goal: Fetched::start(|| fetch_goal().ok().flatten()),
+            supporters: Fetched::start(|| fetch_supporters().ok()),
+            opened: now,
+        }
+    }
+
+    pub fn poll(&mut self) {
+        self.goal.poll();
+        self.supporters.poll();
+    }
+
     /// None while loading; Some(None) when there's no gauge to show.
     fn goal(&self) -> Option<Option<Goal>> {
-        match &self.goal {
-            GoalState::Loading(_) => None,
-            GoalState::Loaded(goal) => Some(Some(*goal)),
-            GoalState::Missing => Some(None),
-        }
+        self.goal.get().map(|goal| goal.copied())
+    }
+
+    /// Supporters' names, longest-standing first; empty while loading or unreachable.
+    pub fn supporters(&self) -> &[String] {
+        self.supporters.get().flatten().map_or(&[], Vec::as_slice)
     }
 
     #[cfg(test)]
     pub fn with_goal(goal: Option<Goal>, now: Instant) -> Note {
         Note {
-            goal: goal.map_or(GoalState::Missing, GoalState::Loaded),
+            goal: Fetched::Done(goal),
+            supporters: Fetched::Done(None),
             opened: now,
         }
     }
+
+    #[cfg(test)]
+    pub fn with_supporters(mut self, names: &[&str]) -> Note {
+        self.supporters = Fetched::Done(Some(names.iter().map(|n| n.to_string()).collect()));
+        self
+    }
+}
+
+/// "Thanks to: A, B and C" in `room` at `size`: as many names as fit, longest-standing first,
+/// and how many more there are. None without supporters.
+pub fn thanks_line(names: &[String], size: f32, room: f32) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let prefix = tr!("Thanks to:", "感謝:", "Спасибо:");
+    let line = |shown: usize| {
+        let mut line = format!("{prefix} {}", names[..shown].join(", "));
+        if shown < names.len() {
+            let more = tr!("and {} more", "ほか{}人", "и ещё {}"; [names.len() - shown] []);
+            line = format!("{line} {more}");
+        }
+        line
+    };
+    (1..=names.len())
+        .rev()
+        .map(line)
+        .find(|text| Canvas::text_width(size, text) <= room)
+        .or_else(|| Some(Canvas::fit(size, room, &line(1))))
 }
 
 fn fetch_goal() -> Result<Option<Goal>, String> {
@@ -100,6 +150,27 @@ fn fetch_goal() -> Result<Option<Goal>, String> {
         .read_to_string()
         .map_err(|e| e.to_string())?;
     Ok(parse_goal(&text))
+}
+
+fn fetch_supporters() -> Result<Vec<String>, String> {
+    #[derive(serde::Deserialize)]
+    struct Supporters {
+        names: Vec<String>,
+    }
+    crate::offline::internet()?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let text = agent
+        .get(format!("{WEBSITE}/api/v1/supporters"))
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let list: Supporters = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(list.names)
 }
 
 /// The first money goal of Boosty's answer, in dollars.
@@ -247,6 +318,23 @@ fn hash(n: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_thanks_line_names_as_many_supporters_as_fit_and_counts_the_rest() {
+        let names: Vec<String> = ["Alice", "Bob", "Bartholomew"].map(String::from).into();
+        assert_eq!(thanks_line(&[], 8.0, 400.0), None);
+        assert_eq!(
+            thanks_line(&names, 8.0, 400.0).as_deref(),
+            Some("Thanks to: Alice, Bob, Bartholomew")
+        );
+        let narrow = Canvas::text_width(8.0, "Thanks to: Alice, Bob and 1 more") + 1.0;
+        assert_eq!(
+            thanks_line(&names, 8.0, narrow).as_deref(),
+            Some("Thanks to: Alice, Bob and 1 more")
+        );
+        let tiny = thanks_line(&names, 8.0, 20.0).unwrap();
+        assert!(Canvas::text_width(8.0, &tiny) <= 20.0 + 0.5, "{tiny:?}");
+    }
 
     #[test]
     fn the_goal_is_read_in_dollars_from_boostys_answer() {

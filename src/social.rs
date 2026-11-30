@@ -947,6 +947,7 @@ fn group_colours(tag: &str) -> (u32, u32) {
         "DEV" => (0xEB452C, 0xFFB15C),
         "LOVED" => (0xFF66AA, 0xC39BFF),
         "200" => (0xE23A2E, 0xFFB940),
+        "SUPPORTER" => (0xE0475F, 0xFF9BB0),
         // A group from a newer server: a quiet one.
         _ => (0x9FB4FF, 0xDEDEEA),
     }
@@ -1071,10 +1072,11 @@ pub fn styled_name(
 const TAG_SIZE: f32 = 5.5;
 
 /// What a group's tag says: three characters at most, so every pill is about as wide ("LVD"
-/// for the loved nominators; a longer tag from a newer server is cut).
+/// for the loved nominators, a heart for supporters; a longer tag from a newer server is cut).
 fn tag_label(tag: &str) -> &str {
     match tag {
         "LOVED" => "LVD",
+        "SUPPORTER" => "<3",
         _ => tag.char_indices().nth(3).map_or(tag, |(i, _)| &tag[..i]),
     }
 }
@@ -3397,12 +3399,14 @@ mod tests {
     fn group_tags_say_three_characters_at_most() {
         assert_eq!(tag_label("DEV"), "DEV");
         assert_eq!(tag_label("LOVED"), "LVD");
+        assert_eq!(tag_label("SUPPORTER"), "<3");
         assert_eq!(tag_label("200"), "200");
         assert_eq!(tag_label("SOMETHING NEW"), "SOM");
         assert_eq!(tag_label("ÄÖÜß"), "ÄÖÜ");
         assert_eq!(tag_label("GM"), "GM");
         // The colours still go by the whole group.
         assert_eq!(group_colours("LOVED"), (0xFF66AA, 0xC39BFF));
+        assert_eq!(group_colours("SUPPORTER"), (0xE0475F, 0xFF9BB0));
     }
 
     #[test]

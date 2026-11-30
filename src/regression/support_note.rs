@@ -84,3 +84,33 @@ fn the_months_goal_fills_a_gauge_and_glitches_once_met() {
         assert_snapshot(name, &screen(&c, VOLATILE));
     }
 }
+
+#[test]
+fn the_note_thanks_the_supporters_under_its_text() {
+    let mut s = state_with(config(), Vec::new());
+    let now = Instant::now();
+    let goal = Goal {
+        raised: 12.5,
+        target: 43.0,
+    };
+    s.support = Some(Note::with_goal(Some(goal), now).with_supporters(&["Alice", "Bob"]));
+    let c = frame_on(&mut s, now + Duration::from_millis(500), WIDTH);
+    assert!(
+        c.texts
+            .iter()
+            .any(|(_, text)| text == "Thanks to: Alice, Bob"),
+        "{:?}",
+        c.texts
+    );
+    if let Some(dir) = std::env::var_os("TAIKO_LAYOUT_SHOTS") {
+        let (w, h, rgb) = crate::debug::rasterize(&c, 2.0);
+        crate::debug::write_png(
+            &std::path::Path::new(&dir).join("support-note-thanks.png"),
+            w,
+            h,
+            &rgb,
+        )
+        .unwrap();
+    }
+    assert_snapshot("support-note-thanks", &screen(&c, VOLATILE));
+}

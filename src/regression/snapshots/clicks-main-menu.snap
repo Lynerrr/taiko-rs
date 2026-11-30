@@ -8,7 +8,7 @@ MenuItem(5) @616,202 -> Select +"Back" +"MEDALS" +"Running 1s   In songs 0s" +"W
 MenuItem(6) @704,202 -> Settings +"<  none found, Enter to pick  >" +"< BACK" +"AUDIO" +"Also list standard maps, converted to taiko like osu! does." +"Card colour fade" +"Clear lamps" +34 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -13 more
 MenuItem(7) @793,202 -> Select [quit] +"1 / Enter" +"2 / Esc" +"Close taiko.rs" +"EXIT" +"Exit" +"Exit taiko.rs?" +2 more -"1 maps in your library" -"PLAY" -"Running 0s   In songs 0s"
 DiscordServer @821,454 -> Select [toast "https://discord.gg/6JUm46p9Zz"] +"Discord"
-Support @781,454 -> Select +"Close (Esc)" +"If you'd like to help with that, it's on Boosty." +"Open Boosty (Enter)" +"Server and development: about $35 a month, plus Boosty's fee." +"Support taiko.rs" +"Supporters get a Discord role. If not, just play!" +1 more
+Support @781,454 -> Select +"Close (Esc)" +"If you'd like to help with that, it's on Boosty." +"Open Boosty (Enter)" +"Server and development: about $35 a month, plus Boosty's fee." +"Support taiko.rs" +"Supporters get a tag here and a Discord role. Or just play!" +1 more
 Music(Prev) @273,449 -> Select
 Music(Toggle) @303,449 -> Select
 Music(Next) @333,449 -> Select

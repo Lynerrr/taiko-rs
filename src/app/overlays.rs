@@ -1020,7 +1020,11 @@ impl State {
         };
         let w = c.width;
         c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
-        let (bw, bh) = (400.0f32.min(w - 32.0), 182.0);
+        let bw = 400.0f32.min(w - 32.0);
+        let room = bw - 32.0;
+        let thanks = support::thanks_line(note.supporters(), 8.0, room);
+        let below = if thanks.is_some() { 16.0 } else { 0.0 };
+        let bh = 182.0 + below;
         let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
         c.round_rect(
             [x, y],
@@ -1037,7 +1041,6 @@ impl State {
             rgba(0xffffff, 1.0),
             tr!("Support taiko.rs", "taiko.rs を支援", "Поддержать taiko.rs"),
         );
-        let room = bw - 32.0;
         let lines = [
             tr!(
                 "taiko.rs is free and stays free: no ads, no pay-to-win.",
@@ -1055,9 +1058,9 @@ impl State {
                 "Если хотите помочь с этим, это можно сделать на Boosty."
             ),
             tr!(
-                "Supporters get a Discord role. If not, just play!",
-                "支援者にはDiscordのロールを。もちろん遊ぶだけでも大歓迎!",
-                "Поддержавшим роль в Discord. А если нет, просто играйте!"
+                "Supporters get a tag here and a Discord role. Or just play!",
+                "支援者にはタグとDiscordのロールを。遊ぶだけでも大歓迎!",
+                "Поддержавшим тег в игре и роль в Discord. Или просто играйте!"
             ),
         ];
         for (k, line) in lines.iter().enumerate() {
@@ -1070,13 +1073,16 @@ impl State {
                 &Canvas::fit(size, room, line),
             );
         }
+        if let Some(thanks) = &thanks {
+            c.text_centered(w / 2.0, y + 97.0, 8.0, rgba(0xF08A9C, 1.0), thanks);
+        }
         let t = now.saturating_duration_since(note.opened).as_secs_f32();
-        support::draw_gauge(c, note, x + 24.0, y + 102.0, bw - 48.0, t);
+        support::draw_gauge(c, note, x + 24.0, y + 102.0 + below, bw - 48.0, t);
         let gap = 10.0;
         let button = (bw - 36.0 - gap) / 2.0;
         c.button(
             x + 18.0,
-            y + 138.0,
+            y + 138.0 + below,
             button,
             26.0,
             tr!(
@@ -1090,7 +1096,7 @@ impl State {
         );
         c.button(
             x + 18.0 + button + gap,
-            y + 138.0,
+            y + 138.0 + below,
             button,
             26.0,
             tr!("Close (Esc)", "閉じる (Esc)", "Закрыть (Esc)"),
