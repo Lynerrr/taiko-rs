@@ -5,9 +5,7 @@
 use crate::game::{DON, KAT};
 use crate::hit::{Canvas, Hit};
 use crate::player::Control;
-use crate::render::{
-    self, Sprite, approach, art_pixel_size as pixel_size, rgba, snap_art_position,
-};
+use crate::render::{self, Sprite, approach, art_pixel_size as pixel_size, rgba};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Item {
@@ -940,8 +938,7 @@ impl Menu {
         for s in &self.sparks {
             let a = 1.0 - (self.clock - s.born) / SPARK_MS;
             let size = px * if a > 0.5 { 3.0 } else { 2.0 };
-            let [x, y] = snap_art_position(s.at);
-            c.rect(x, y, size, size, rgba(s.col, a));
+            c.art_rect(s.at[0], s.at[1], size, size, rgba(s.col, a));
         }
     }
 
@@ -1095,8 +1092,8 @@ impl Menu {
         let px = pixel_size(LANE_PIXEL);
         // Small marks between the notes.
         for k in 1..ITEMS.len() {
-            let [x, y] = snap_art_position([left + k as f32 * slot - px, note_y() - px]);
-            c.rect(x, y, px * 2.0, px * 2.0, rgba(0x6a6a88, 0.8));
+            let x = left + k as f32 * slot - px;
+            c.art_rect(x, note_y() - px, px * 2.0, px * 2.0, rgba(0x6a6a88, 0.8));
         }
         for (i, item) in ITEMS.iter().enumerate() {
             let x = left + (i as f32 + 0.5) * slot;
@@ -1290,9 +1287,8 @@ impl Menu {
                 if k % 2 == 0 { 0xFFD34D } else { 0xffffff },
                 0.35 + 0.6 * twinkle,
             );
-            let [cx, cy] = snap_art_position([sx, sy]);
-            c.rect(cx - px, cy - px * 0.5, px * 3.0, px, col);
-            c.rect(cx, cy - px * 1.5, px, px * 3.0, col);
+            c.art_rect(sx - px, sy - px * 0.5, px * 3.0, px, col);
+            c.art_rect(sx, sy - px * 1.5, px, px * 3.0, col);
         }
     }
 
@@ -1516,7 +1512,7 @@ fn draw_spin(
 fn draw_art(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {
     let px = pixel_size(r / NOTE_R);
     let half = ART as f32 * px / 2.0;
-    let [left, top] = snap_art_position([x - half, y - half]);
+    let (left, top) = (x - half, y - half);
     for (row, line) in art.iter().enumerate() {
         let mut col = 0;
         while col < ART {
@@ -1525,7 +1521,7 @@ fn draw_art(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {
                 .position(|&p| p != line[col])
                 .map_or(ART, |n| col + n);
             if line[col] != 0 {
-                c.rect(
+                c.art_rect(
                     left + col as f32 * px,
                     top + row as f32 * px,
                     (end - col) as f32 * px,
@@ -1549,7 +1545,6 @@ pub fn pixel_ring(
     px: f32,
     col: [f32; 4],
 ) {
-    let [x, y] = snap_art_position([x, y]);
     let (outer, inner) = (r / px, (r - width) / px);
     let n = outer.ceil() as i32;
     for row in -n..n {
@@ -1563,7 +1558,7 @@ pub fn pixel_ring(
             match (on, start) {
                 (true, None) => start = Some(column),
                 (false, Some(from)) => {
-                    c.rect(
+                    c.art_rect(
                         x + from as f32 * px,
                         y + row as f32 * px,
                         (column - from) as f32 * px,
@@ -1618,11 +1613,11 @@ fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
         ),
         1.0,
     );
-    let [left, top] = snap_art_position([x + 6.0, y + 5.0]);
+    let (left, top) = (x + 6.0, y + 5.0);
     for (row, line) in DISCORD_FACE.iter().enumerate() {
         for (col, b) in line.bytes().enumerate() {
             if b == b'#' {
-                c.rect(
+                c.art_rect(
                     left + col as f32 * px,
                     top + row as f32 * px,
                     px,

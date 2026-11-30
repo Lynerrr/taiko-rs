@@ -4009,12 +4009,13 @@ pub fn snap_art_delta(delta: f32) -> f32 {
     }
 }
 
+/// Unrounded on the art grid: a size rounded to whole screen pixels jumps (2 to 3 pixels is half
+/// as big again) as the art scales. `Canvas::art_rect` aligns the edges instead.
 pub fn art_pixel_size(want: f32) -> f32 {
-    let grid = art_grid();
-    if grid > 0.0 {
-        (want * grid).round().max(1.0) / grid
-    } else {
+    if ART_GRID.with(std::cell::Cell::get) > 0.0 {
         want
+    } else {
+        pixel_size(want)
     }
 }
 
@@ -4834,6 +4835,14 @@ impl<H> Canvas<H> {
             self.button(x, y, w, height, label, size, *hit, *accent);
             x += w + GAP;
         }
+    }
+
+    /// A rectangle of pixel art with each edge on the art grid. Neighbouring cells meet on the
+    /// same screen pixel, so no seam shows, yet the art keeps growing and moving smoothly.
+    pub fn art_rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: [f32; 4]) {
+        let [left, top] = snap_art_position([x, y]);
+        let [right, bottom] = snap_art_position([x + w, y + h]);
+        self.rect(left, top, right - left, bottom - top, fill);
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: [f32; 4]) {
