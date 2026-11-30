@@ -563,7 +563,6 @@ mp_port = 7788
 mp_address = 10.0.0.2:7777
 online_server = example.org:7800
 online_user = someone
-online_token = abc123
 terms_version = 3
 install_id = 0123456789abcdef0123456789abcdef
 vsync_compensation = false
@@ -683,6 +682,48 @@ fn every_key_of_the_config_file_reads_back_what_was_saved() {
     if cfg!(target_os = "linux") {
         assert_snapshot("formats-every-key-config", &text);
     }
+}
+
+/// Players send their config.txt with bug reports: the login's token is kept in a file of its own
+/// beside it, and a config.txt from before gives its token up on the first save.
+#[test]
+fn the_login_token_is_kept_out_of_config_txt() {
+    use crate::config::ONLINE_TOKEN_FILE;
+    let dir = std::env::temp_dir().join(format!("taiko-login-token-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.txt");
+    let token_path = dir.join(ONLINE_TOKEN_FILE);
+    std::fs::write(&path, "online_user = me\nonline_token = abc\n").unwrap();
+    let cfg = Config::load_from(&path);
+    assert_eq!(cfg.online_token, "abc", "still logged in after the update");
+
+    cfg.save_to(&path);
+    crate::config::flush_saves();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("abc"), "{text}");
+    assert!(text.contains("\nonline_user = me\n"), "{text}");
+    assert_eq!(std::fs::read_to_string(&token_path).unwrap(), "abc\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&token_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert_eq!(Config::load_from(&path).online_token, "abc");
+
+    // A login an older build saved into config.txt again is the newer one.
+    std::fs::write(&path, format!("{text}online_token = newer\n")).unwrap();
+    assert_eq!(Config::load_from(&path).online_token, "newer");
+
+    let mut logged_out = cfg;
+    logged_out.online_token.clear();
+    logged_out.save_to(&path);
+    crate::config::flush_saves();
+    assert!(!token_path.exists());
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("newer"));
+    assert!(Config::load_from(&path).online_token.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The server links accounts played on one install by this ID, so it is made once and then kept.
