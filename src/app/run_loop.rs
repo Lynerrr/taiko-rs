@@ -205,6 +205,7 @@ pub(super) fn render_loop(
             wanted,
             cap,
             refresh_hz,
+            screen_since,
             surface,
             size,
             atlas,
@@ -242,6 +243,7 @@ pub(super) fn render_loop(
                 s.wanted_present(),
                 s.frame_cap(),
                 s.refresh_hz,
+                s.scene_since,
                 surface,
                 size,
                 s.sprites_upload.take(),
@@ -619,7 +621,8 @@ pub(super) fn render_loop(
             h_end = done;
         }
         // After the present: changing the swapchain needs no image held.
-        if let Some(fast) = frame_rate.frame(acquired, present != PresentChoice::Fifo) {
+        if let Some(fast) = frame_rate.frame(acquired, present != PresentChoice::Fifo, screen_since)
+        {
             renderer.set_fast_frames(fast);
         }
 
