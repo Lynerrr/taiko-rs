@@ -142,10 +142,9 @@ notify_requests = true
 # multiplayer
 mp_port = 7777
 mp_address =
-# online server (accounts, lobbies) and your saved login there
+# online server (accounts, lobbies) and the account logged in there
 online_server = tls://130.78.31.127:17801
 online_user =
-online_token =
 # the version of the terms you agreed to (0: none yet)
 terms_version = 0
 # a random ID of this install, sent with logins (made again if removed)

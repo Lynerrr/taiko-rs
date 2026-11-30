@@ -151,10 +151,9 @@ notify_requests = false
 mp_name = tester
 mp_port = 7788
 mp_address = 10.0.0.2:7777
-# online server (accounts, lobbies) and your saved login there
+# online server (accounts, lobbies) and the account logged in there
 online_server = example.org:7800
 online_user = someone
-online_token = abc123
 # the version of the terms you agreed to (0: none yet)
 terms_version = 3
 # a random ID of this install, sent with logins (made again if removed)
