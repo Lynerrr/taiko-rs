@@ -245,14 +245,14 @@ impl VsyncPacer {
     }
 }
 
-/// Frames a second from which a frame in the queue costs next to nothing.
+/// Frames a second, counted with the queue, from which a frame in it costs next to nothing.
 const FAST_FPS: f64 = 2000.0;
-/// Below this it's no longer fast. Apart from `FAST_FPS`, or a rate around it would keep
-/// rebuilding the swapchain.
+/// Below this it's no longer fast, and without the queue a rate worth trying it from. Without
+/// it the CPU and the GPU take turns every frame, so the rate there says little about the rate
+/// queued: a DX12 fullscreen window at 1,900 fps without it ran at 4,700 with it.
 const NOT_FAST_FPS: f64 = 1000.0;
 /// How long a rate is counted over before it's believed.
 const RATE_WINDOW: Duration = Duration::from_millis(500);
-
 /// Whether frames are coming very fast, for the renderer's queue of them. Not with vsync: that has
 /// a queue of its own.
 #[derive(Default)]
@@ -260,13 +260,20 @@ pub struct FrameRate {
     /// Since when frames are counted, and how many so far.
     window: Option<(Instant, u32)>,
     fast: bool,
+    /// The queue is on but its rate isn't counted yet.
+    trying: bool,
+    /// The screen the queue was last tried on (when it came up): one try a screen, as each
+    /// rebuilds the swapchain.
+    tried_on: Option<Instant>,
 }
 
 impl FrameRate {
-    /// Counts a frame; returns the new answer when it changes.
-    pub fn frame(&mut self, now: Instant, uncapped: bool) -> Option<bool> {
+    /// Counts a frame of the screen that came up at `screen`; returns the new answer when it
+    /// changes.
+    pub fn frame(&mut self, now: Instant, uncapped: bool, screen: Instant) -> Option<bool> {
         if !uncapped {
             self.window = None;
+            self.trying = false;
             return std::mem::take(&mut self.fast).then_some(false);
         }
         let (start, frames) = self.window.get_or_insert((now, 0));
@@ -277,15 +284,25 @@ impl FrameRate {
         }
         let fps = *frames as f64 / span.as_secs_f64();
         self.window = None;
-        let fast = if self.fast {
-            fps >= NOT_FAST_FPS
+        let limit = if std::mem::take(&mut self.trying) {
+            FAST_FPS
         } else {
-            fps >= FAST_FPS
+            NOT_FAST_FPS
         };
-        (fast != self.fast).then(|| {
-            self.fast = fast;
-            fast
-        })
+        if self.fast {
+            if fps < limit {
+                self.fast = false;
+                return Some(false);
+            }
+            return None;
+        }
+        if fps >= NOT_FAST_FPS && self.tried_on != Some(screen) {
+            self.tried_on = Some(screen);
+            self.fast = true;
+            self.trying = true;
+            return Some(true);
+        }
+        None
     }
 }
 
@@ -501,28 +518,63 @@ mod tests {
         assert_eq!(c.update(at(50), Some(5_050.0)), 5_050.0);
     }
 
-    /// `fps` frames a second for `secs`, from `t`: every answer it gave.
+    /// `fps` frames a second for `secs`, from `t`, on a screen that comes up then: every answer
+    /// it gave.
     fn run(r: &mut FrameRate, t: &mut Instant, fps: f64, secs: f64, uncapped: bool) -> Vec<bool> {
+        let screen = *t;
+        on_screen(r, t, fps, secs, uncapped, screen)
+    }
+
+    /// The same on the screen that came up at `screen`.
+    fn on_screen(
+        r: &mut FrameRate,
+        t: &mut Instant,
+        fps: f64,
+        secs: f64,
+        uncapped: bool,
+        screen: Instant,
+    ) -> Vec<bool> {
         let step = Duration::from_secs_f64(1.0 / fps);
         (0..(fps * secs) as u32)
             .filter_map(|_| {
                 *t += step;
-                r.frame(*t, uncapped)
+                r.frame(*t, uncapped, screen)
             })
             .collect()
     }
 
     #[test]
-    fn only_very_fast_frames_are_fast() {
+    fn a_slow_rate_never_tries_the_queue() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
         assert!(run(&mut r, &mut t, 500.0, 2.0, true).is_empty());
-        assert_eq!(run(&mut r, &mut t, 8000.0, 2.0, true), [true]);
     }
 
     #[test]
-    fn a_rate_between_the_two_limits_changes_nothing() {
+    fn a_rate_held_back_without_the_queue_keeps_it_once_it_pays() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        assert!(run(&mut r, &mut t, 1500.0, 2.0, true).is_empty());
+        assert_eq!(run(&mut r, &mut t, 1900.0, 0.6, true), [true]);
+        assert!(run(&mut r, &mut t, 4700.0, 2.0, true).is_empty());
+    }
+
+    #[test]
+    fn a_try_of_the_queue_that_does_not_pay_waits_for_the_next_screen() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        assert_eq!(
+            on_screen(&mut r, &mut t, 1900.0, 1.2, true, song),
+            [true, false]
+        );
+        assert!(on_screen(&mut r, &mut t, 1900.0, 30.0, true, song).is_empty());
+        let results = t;
+        assert_eq!(
+            on_screen(&mut r, &mut t, 1900.0, 1.2, true, results),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn a_rate_between_the_two_limits_keeps_the_queue() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
         assert_eq!(run(&mut r, &mut t, 8000.0, 2.0, true), [true]);
         assert!(run(&mut r, &mut t, 1500.0, 2.0, true).is_empty());
         assert_eq!(run(&mut r, &mut t, 500.0, 2.0, true), [false]);
