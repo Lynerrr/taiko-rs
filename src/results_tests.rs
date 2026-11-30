@@ -302,7 +302,7 @@ fn a_score_link_opens_its_results_on_its_map() {
     s.cfg.online_server = server;
     let (tx, rx) = mpsc::channel();
     tx.send(Scanned::Done(library)).unwrap();
-    s.scan = Some((rx, Arc::new(AtomicUsize::new(0))));
+    s.scan = Some((rx, Arc::default()));
     // Song select, not straight into the first map (the test state's command-line map).
     s.play_when_scanned = false;
     s.poll_scan();
@@ -389,7 +389,7 @@ fn a_sudden_death_fail_starts_the_map_over_when_asked() {
         let (tx, rx) = mpsc::channel();
         tx.send(Scanned::Done(vec![library::Entry::new(path.clone(), meta)]))
             .unwrap();
-        s.scan = Some((rx, Arc::new(AtomicUsize::new(0))));
+        s.scan = Some((rx, Arc::default()));
         s.play_when_scanned = false;
         s.poll_scan();
         s.start_loading_from(0, None);
@@ -449,7 +449,7 @@ fn failed_results(name: &str, logged_in: bool) -> State {
     let (tx, rx) = mpsc::channel();
     tx.send(Scanned::Done(vec![library::Entry::new(path, meta)]))
         .unwrap();
-    s.scan = Some((rx, Arc::new(AtomicUsize::new(0))));
+    s.scan = Some((rx, Arc::default()));
     s.play_when_scanned = false;
     s.poll_scan();
     s.start_loading_from(0, None);

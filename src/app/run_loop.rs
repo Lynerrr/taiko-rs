@@ -1224,7 +1224,7 @@ impl State {
         splash: Option<splash::Splash>,
         songs_dir: PathBuf,
         song_dirs: Vec<PathBuf>,
-        scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
+        scan: Option<(Receiver<Scanned>, Arc<library::ScanProgress>)>,
         play_when_scanned: bool,
         auto: bool,
     ) -> State {
