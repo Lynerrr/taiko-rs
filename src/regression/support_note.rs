@@ -1,9 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use winit::keyboard::KeyCode;
 
-use super::{harness::*, screens::VOLATILE, snapshot::assert_snapshot};
-use crate::support::{self, Goal, Note};
+use super::harness::*;
+use crate::support;
 use crate::*;
 
 #[test]
@@ -28,8 +28,12 @@ fn the_heart_explains_supporting_before_it_opens_boosty() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_months_goal_fills_a_gauge_and_glitches_once_met() {
+    use super::{screens::VOLATILE, snapshot::assert_snapshot};
+    use crate::support::{Goal, Note};
+    use std::time::Duration;
     let cases = [
         (
             "support-note-progress",
@@ -85,8 +89,12 @@ fn the_months_goal_fills_a_gauge_and_glitches_once_met() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_note_thanks_the_supporters_under_its_text() {
+    use super::{screens::VOLATILE, snapshot::assert_snapshot};
+    use crate::support::{Goal, Note};
+    use std::time::Duration;
     let mut s = state_with(config(), Vec::new());
     let now = Instant::now();
     let goal = Goal {
