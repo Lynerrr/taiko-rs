@@ -1009,9 +1009,9 @@ impl Item {
                 "Enter, затем клавиша (Ctrl / Alt / Shift / Super тоже можно), что прячет / показывает интерфейс в песне. Delete: нет."
             ),
             Item::Key(_) => tr!(
-                "Enter, then press the new key (Delete: none, Esc: cancel). Backspace: back to the default.",
-                "Enterを押してから新しいキーを押す (Delete: なし、Esc: 取消)。Backspace: 初期設定に戻す。",
-                "Enter, затем новая клавиша (Delete: нет, Esc: отмена). Backspace: по умолчанию."
+                "Enter, then press the new key, or a button of a gamepad or drum controller (Delete: none, Esc: cancel). Backspace: back to the default.",
+                "Enterを押してから新しいキー、またはゲームパッドや太鼓コントローラーのボタンを押す (Delete: なし、Esc: 取消)。Backspace: 初期設定に戻す。",
+                "Enter, затем новая клавиша или кнопка геймпада или барабана (Delete: нет, Esc: отмена). Backspace: по умолчанию."
             ),
             Item::PresetKey(_) => tr!(
                 "Steps through playfield presets anywhere (also in game). Enter, then press a key or modifier combination. Delete: none.",

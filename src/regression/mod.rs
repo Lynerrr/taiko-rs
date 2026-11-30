@@ -22,6 +22,7 @@ mod epic;
 mod flows;
 mod font_search;
 mod formats;
+mod gamepad;
 mod gameplay;
 mod glyphs;
 mod journey;

@@ -22,8 +22,8 @@ text  236,362  Touch layout
 text  896,362  KDDK
 text   14,413  VIDEO
 text  236,424  Drum keys in menus
-text  236,436  Enter, then press the new key (Delete: none, Esc: cancel). Backspace: back to
-text  236,455  the default.
+text  236,436  Enter, then press the new key, or a button of a gamepad or drum controller
+text  238,455  (Delete: none, Esc: cancel). Backspace: back to the default.
 text   14,469  SKIN
 hit     0,0      96x46   Key(Escape)
 hit   727,0     340x46   SettingsSearch
