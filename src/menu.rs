@@ -1737,7 +1737,6 @@ mod tests {
         px: f32,
         col: [f32; 4],
     ) {
-        let [x, y] = snap_art_position([x, y]);
         let (outer, inner) = (r / px, (r - width) / px);
         let n = outer.ceil() as i32;
         for row in -n..n {
@@ -1753,7 +1752,7 @@ mod tests {
                 match (on, start) {
                     (true, None) => start = Some(column),
                     (false, Some(from)) => {
-                        c.rect(
+                        c.art_rect(
                             x + from as f32 * px,
                             y + row as f32 * px,
                             (column - from) as f32 * px,
