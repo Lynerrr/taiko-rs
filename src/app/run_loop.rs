@@ -552,30 +552,20 @@ pub(super) fn render_loop(
                         .unwrap_or_default();
                     // Overdraw: the pixels this frame's quads cover, in screens (TAIKO_PROFILE=shapes
                     // also lists the biggest).
-                    let ppu = renderer.size().1 as f32 / render::VIRTUAL_HEIGHT;
-                    let area = |sh: &render::Shape| {
-                        if sh.fill[3] <= 0.0 && sh.border[3] <= 0.0 {
-                            return 0.0;
-                        }
-                        let glow = if (-0.5..=9.5).contains(&sh.params[3]) {
-                            sh.params[2].max(0.0) * ppu
-                        } else {
-                            0.0
-                        };
-                        let pad = 1.5 + glow;
-                        (sh.half[0] * ppu + pad) * 2.0 * (sh.half[1] * ppu + pad) * 2.0
-                    };
+                    let target_h = renderer.size().1;
+                    let area = |sh: &render::Shape| render::shape_pixels(sh, target_h);
                     let screen = (renderer.size().0 * renderer.size().1).max(1) as f32;
                     let drawn = renderer.as_drawn(&canvas.shapes);
                     let cover: f32 = drawn.iter().map(area).sum::<f32>() / screen;
                     eprintln!(
-                        "profile: {:.0} fps  acquire {:.2} ms (max {:.2})  build {:.2} ms  submit {:.2} ms  shapes {}{gpu}  cover {cover:.2}",
+                        "profile: {:.0} fps  acquire {:.2} ms (max {:.2})  build {:.2} ms  submit {:.2} ms  shapes {}{gpu}  cover {cover:.2}  pictures {} MB",
                         n / prof_start.elapsed().as_secs_f64(),
                         prof_acquire / n,
                         prof_acquire_max,
                         prof_build / n,
                         prof_submit / n,
-                        prof_shapes
+                        prof_shapes,
+                        renderer.picture_texture_bytes() >> 20
                     );
                     if std::env::var("TAIKO_PROFILE").is_ok_and(|v| v == "shapes") {
                         let mut big: Vec<&render::Shape> = drawn.iter().collect();
@@ -1393,6 +1383,7 @@ impl State {
             journey_supported: false,
             play_marks: false,
             play_mark: None,
+            pp_prepared: Job::idle(),
             tja_lobby_files: false,
             session_play_ms: 0.0,
             last_key: (KeyCode::Escape, Instant::now()),
@@ -1543,6 +1534,7 @@ impl State {
             stream: None,
             presence: None,
             presence_at: None,
+            empty_slots: EmptySlots::default(),
             scan,
             scan_checking: false,
             refreshing: None,

@@ -297,6 +297,59 @@ fn flip_x(sh: &mut Shape) {
     }
 }
 
+/// How far past its box a shape's quad reaches, in pixels, apart from a glow. Coverage and the
+/// images' `inside` test are zero from half a pixel out, so the pixels beyond would only run the
+/// shader to be discarded. Moving the quad's corners changes how the GPU rounds the interpolated
+/// shape coordinates: against a 1.5 px margin some edge pixels come out one or two levels (of 255)
+/// apart (`frames_gpu`, RX 6650 XT), which is accepted for the fill it saves on weak GPUs.
+const QUAD_EDGE_PAD: f32 = 0.5;
+/// The same for a map's, card's or profile picture: one without rounded corners draws its
+/// clamped edge into the margin, so it keeps the pixel and a half it always had.
+const QUAD_PICTURE_PAD: f32 = 1.5;
+
+/// How many vertices a shape's strip has: its quad's four, then four more that only circles use
+/// (an octagon, `is_circle` in the shader).
+const SHAPE_VERTICES: u32 = 8;
+/// How far an octagon's corners are from its centre, over the radius of the circle it holds:
+/// a little past 1 / cos(22.5 degrees), so its sides clear the circle with room for rounding.
+const OCTAGON_REACH: f32 = 1.085;
+
+/// Whether the vertex shader gives `params`' shape an octagon rather than a quad: a plain shape
+/// (a skin image's or text's quad is its picture) whose corners are rounded all the way.
+pub fn is_circle(half: [f32; 2], params: [f32; 4]) -> bool {
+    (-0.5..=9.5).contains(&params[3])
+        && (half[0] - half[1]).abs() < 0.001
+        && params[0] >= half[0].min(half[1]) - 0.001
+}
+
+/// A shape's quad's margin in pixels at `ppu` pixels per unit (the vertex shader's `pad`).
+pub fn quad_pad_px(params: [f32; 4], ppu: f32) -> f32 {
+    let plain = (-0.5..=9.5).contains(&params[3]);
+    let base = if params[3] >= -0.5 {
+        QUAD_EDGE_PAD
+    } else {
+        QUAD_PICTURE_PAD
+    };
+    base + if plain { params[2].max(0.0) * ppu } else { 0.0 }
+}
+
+/// The pixels a shape's quad covers on a target `target_h` pixels tall, padding for anti-aliasing and
+/// glow included; 0 for a shape the vertex shader discards.
+pub fn shape_pixels(sh: &Shape, target_h: u32) -> f32 {
+    if sh.fill[3] <= 0.0 && sh.border[3] <= 0.0 {
+        return 0.0;
+    }
+    let ppu = target_h as f32 / VIRTUAL_HEIGHT;
+    let pad = quad_pad_px(sh.params, ppu);
+    let side = |half: f32| (half * ppu + pad) * 2.0;
+    if is_circle(sh.half, sh.params) {
+        // An octagon of corner radius `reach`: eight triangles of a corner's height over two.
+        let reach = (sh.half[0] * ppu + pad) * OCTAGON_REACH;
+        return 8.0 * 0.5 * reach * reach * std::f32::consts::FRAC_1_SQRT_2;
+    }
+    side(sh.half[0]) * side(sh.half[1])
+}
+
 /// `shapes` as the GPU gets them, into `out`: skin images cut down (`trim_sprites`), and
 /// `hide` (a ground the background draws itself, `foldable_ground`) left out. False (and `out`
 /// meaningless) when they go as they are.
@@ -555,6 +608,8 @@ pub struct Renderer {
     opaque_pipeline: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The skin's texture, kept to rebuild `bind_group` when a picture texture grows.
+    skin_view: wgpu::TextureView,
     /// The shapes' bind group: globals, then the skin atlas (its UV rects, texture and sampler).
     shape_layout: wgpu::BindGroupLayout,
     sprite_rects: wgpu::Buffer,
@@ -641,6 +696,45 @@ pub struct Renderer {
     blur_gauss: wgpu::RenderPipeline,
     /// Indexed [capture].
     blur_composite: [wgpu::RenderPipeline; 2],
+}
+
+thread_local! {
+    /// Calls and bytes of the per-frame buffer writes, for the GPU audit.
+    static WRITTEN: std::cell::Cell<(u32, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn write_counted(queue: &wgpu::Queue, buffer: &wgpu::Buffer, data: &[u8]) {
+    WRITTEN.set({
+        let (calls, bytes) = WRITTEN.get();
+        (calls + 1, bytes + data.len() as u64)
+    });
+    queue.write_buffer(buffer, 0, data);
+}
+
+/// What a frame is drawn to: a window's next image, or (GPU audits) a texture of its own.
+enum Output {
+    Surface(wgpu::SurfaceTexture),
+    #[cfg(all(test, feature = "gpu-tests"))]
+    Image(wgpu::Texture),
+}
+
+impl Output {
+    fn view(&self) -> wgpu::TextureView {
+        let texture = match self {
+            Output::Surface(frame) => &frame.texture,
+            #[cfg(all(test, feature = "gpu-tests"))]
+            Output::Image(texture) => texture,
+        };
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    fn present(self, queue: &wgpu::Queue) {
+        match self {
+            Output::Surface(frame) => queue.present(frame),
+            #[cfg(all(test, feature = "gpu-tests"))]
+            Output::Image(_) => {}
+        }
+    }
 }
 
 /// GPU time of the frame's passes from timestamp queries, read back a few frames later so
@@ -1254,20 +1348,107 @@ fn write_card(queue: &wgpu::Queue, texture: &wgpu::Texture, slot: u32, rgba: &[u
     );
 }
 
-/// The cards' texture (`CARD_SIDE`), empty.
-fn card_texture(device: &wgpu::Device) -> wgpu::Texture {
+/// The rows of the media texture it starts with: the profile pictures' and the first map pictures'.
+/// It grows a few rows at a time (`grown_media_height`) as map pictures fill slots, so a session
+/// that shows few pictures never allocates the whole 64 MB.
+const MEDIA_START_HEIGHT: u32 = PICTURE_CELL.next_power_of_two();
+/// The cards' texture's height at the start, a few dozen strips; doubled as slots fill
+/// (`grown_card_height`).
+const CARD_START_HEIGHT: u32 = CARD_SIDE[1] / 8;
+
+/// The media texture's height once grid row `row` must fit: unchanged when it already does, else
+/// the next power of two tall enough for that row (`MEDIA_SIDE` at most). A power of two keeps
+/// the shader's texture coordinates (a cell's pixels over the texture's height) exact, so what is
+/// sampled is bit for bit what the full-size texture gave.
+fn grown_media_height(current: u32, row: u32) -> u32 {
+    ((row + 1) * PICTURE_CELL)
+        .next_power_of_two()
+        .clamp(current, MEDIA_SIDE)
+}
+
+/// The cards' texture's height once strip row `row` must fit: unchanged when it already does,
+/// else the next power of two tall enough for that row, up to `CARD_SIDE`.
+fn grown_card_height(current: u32, row: u32) -> u32 {
+    ((row + 1) * CARD_CELL[1])
+        .next_power_of_two()
+        .clamp(current, CARD_SIDE[1])
+}
+
+/// What the media and cards' textures take in bytes once `pictures` map picture slots and
+/// `cards` card slots have been filled (the lowest free slot goes first), as the renderer grows them.
+#[cfg(test)]
+pub(crate) fn picture_texture_bytes_after(pictures: u32, cards: u32) -> u64 {
+    let (mut media, mut strips) = (MEDIA_START_HEIGHT, CARD_START_HEIGHT);
+    let per = MEDIA_SIDE / PICTURE_CELL;
+    for slot in 0..pictures.min(PICTURE_SLOTS) {
+        media = grown_media_height(media, (slot + 1) / per);
+    }
+    let per = CARD_SIDE[0] / CARD_CELL[0];
+    for slot in 0..cards.min(CARD_SLOTS) {
+        strips = grown_card_height(strips, slot / per);
+    }
+    4 * (MEDIA_SIDE as u64 * media as u64 + CARD_SIDE[0] as u64 * strips as u64)
+}
+
+/// `old` copied into the top of a taller texture `make` creates.
+fn grown_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    old: &wgpu::Texture,
+    height: u32,
+    make: fn(&wgpu::Device, u32) -> wgpu::Texture,
+) -> wgpu::Texture {
+    let (width, texture) = (old.width(), make(device, height));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_texture(
+        old.as_image_copy(),
+        texture.as_image_copy(),
+        wgpu::Extent3d {
+            width,
+            height: old.height(),
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    texture
+}
+
+/// The media texture (`MEDIA_SIDE` wide), `height` tall, empty.
+fn picture_texture(device: &wgpu::Device, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("card pictures"),
+        label: Some("avatars and map pictures"),
         size: wgpu::Extent3d {
-            width: CARD_SIDE[0],
-            height: CARD_SIDE[1],
+            width: MEDIA_SIDE,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+/// The cards' texture (`CARD_SIDE` wide), `height` tall, empty.
+fn card_texture(device: &wgpu::Device, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("card pictures"),
+        size: wgpu::Extent3d {
+            width: CARD_SIDE[0],
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
 }
@@ -1287,6 +1468,9 @@ fn shape_binding_stages(binding: u32) -> wgpu::ShaderStages {
 fn shape_shader(custom_height: u32) -> String {
     SHADER
         .replace("GROUND_ALPHA_FN", GROUND_ALPHA_WGSL)
+        .replace("OCTAGON_REACH", &format!("{OCTAGON_REACH:?}"))
+        .replace("QUAD_EDGE_PAD", &format!("{QUAD_EDGE_PAD:?}"))
+        .replace("QUAD_PICTURE_PAD", &format!("{QUAD_PICTURE_PAD:?}"))
         .replace("SPRITE_COUNT", &SPRITES.to_string())
         .replace("SPRITE_LAST", &(SPRITES - 1).to_string())
         .replace("CUSTOM_BASE", &format!("{:.1}", crate::system_font::BASE))
@@ -1408,12 +1592,24 @@ struct VOut {
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
-    let corner = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u)) * 2.0 - 1.0;
+    // A quad is the first four of the eight vertices (the rest repeat the last, drawing nothing).
+    let quad_vi = min(vi, 3u);
+    let corner = vec2<f32>(f32(quad_vi & 1u), f32((quad_vi >> 1u) & 1u)) * 2.0 - 1.0;
     // Everything below is in physical pixels so anti-aliasing is exactly one pixel wide.
     let half_px = inst.half * g.px_per_unit;
     let has_glow = inst.params.w >= -0.5 && inst.params.w <= 9.5;
-    let pad = 1.5 + select(0.0, max(inst.params.z, 0.0) * g.px_per_unit, has_glow);
-    let local = corner * (half_px + vec2<f32>(pad));
+    let pad = select(QUAD_PICTURE_PAD, QUAD_EDGE_PAD, inst.params.w >= -0.5)
+        + select(0.0, max(inst.params.z, 0.0) * g.px_per_unit, has_glow);
+    var local = corner * (half_px + vec2<f32>(pad));
+    // A circle's quad is an octagon round it, a fifth less to fill than the square.
+    let is_circle = has_glow && abs(inst.half.x - inst.half.y) < 0.001
+        && inst.params.x >= min(inst.half.x, inst.half.y) - 0.001;
+    if (is_circle) {
+        // A strip round the octagon, from both ends in turn.
+        let k = select(7u - vi / 2u, vi / 2u, (vi & 1u) == 0u);
+        let angle = (f32(k) + 0.5) * 0.7853982;
+        local = vec2<f32>(cos(angle), sin(angle)) * ((half_px.x + pad) * OCTAGON_REACH);
+    }
     let center_px = inst.center * g.px_per_unit + g.origin;
     // Rotated shapes turn their quad; the fragment works in the shape's own (unrotated) frame.
     let cs = vec2<f32>(cos(inst.angle), sin(inst.angle));
@@ -1476,7 +1672,11 @@ fn shade(in: VOut) -> vec4<f32> {
         let k = in.params.z / max(in.params.y, 1e-6);
         let part = select(vec2<f32>(1.0, -k), vec2<f32>(k, 1.0), k > 0.0);
         let uv = clamp(in.local / (2.0 * in.half) * part + 0.5, edge, vec2<f32>(1.0) - edge);
-        let side = vec2<f32>(f32(CARD_SIDE_X), f32(CARD_SIDE_Y));
+        let side = vec2<f32>(textureDimensions(cards));
+        // A strip past the rows the texture has grown to yet is not there: clear, as an empty texture was.
+        if ((cell.y + 1.0) * size.y > side.y) {
+            return vec4<f32>(0.0);
+        }
         var t = textureSampleLevel(cards, samp, (cell + uv) * size / side, 0.0);
         // Its colour going to grey across it (`border`: how grey at the left and right edges).
         let grey = mix(in.border.x, in.border.y, across);
@@ -1493,7 +1693,12 @@ fn shade(in: VOut) -> vec4<f32> {
         let cell = vec2<f32>(f32(slot % per), f32(slot / per));
         let edge = 0.5 / f32(PICTURE_CELL);
         let uv = clamp(in.local / (2.0 * in.half) + 0.5, vec2<f32>(edge), vec2<f32>(1.0 - edge));
-        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(PICTURE_CELL) / f32(MEDIA_SIDE), 0.0);
+        let side = vec2<f32>(textureDimensions(avatars));
+        // A square past the rows the texture has grown to yet is not there: clear, as an empty texture was.
+        if ((cell.y + 1.0) * f32(PICTURE_CELL) > side.y) {
+            return vec4<f32>(0.0);
+        }
+        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(PICTURE_CELL) / side, 0.0);
         var cover = 1.0;
         if (in.params.y > 0.0) {
             // `Canvas::picture_cover_round_top`: the rect it covers is .yz half, its top
@@ -1516,7 +1721,7 @@ fn shade(in: VOut) -> vec4<f32> {
         let cell = vec2<f32>(f32(slot % AVATAR_GRIDu), f32(slot / AVATAR_GRIDu));
         let edge = 0.5 / f32(AVATAR_CELL);
         let uv = clamp(in.local / (2.0 * in.half) + 0.5, vec2<f32>(edge), vec2<f32>(1.0 - edge));
-        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(AVATAR_CELL) / f32(MEDIA_SIDE), 0.0);
+        let t = textureSampleLevel(avatars, samp, (cell + uv) * f32(AVATAR_CELL) / vec2<f32>(textureDimensions(avatars)), 0.0);
         let r = min(in.params.x, min(in.half.x, in.half.y));
         let cover = clamp(0.5 - sd_round_box(in.local, in.half, r), 0.0, 1.0);
         return t * in.fill.a * cover;
@@ -1728,11 +1933,6 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
-        let adapter_name = format!(
-            "{} ({:?})",
-            adapter.get_info().name,
-            adapter.get_info().backend
-        );
         let time_gpu = std::env::var_os("TAIKO_PROFILE").is_some()
             && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -1761,7 +1961,36 @@ impl Renderer {
             .ok_or("surface not supported by adapter")?;
         config.format = format;
         config.alpha_mode = alpha_mode;
+        Self::assemble(
+            &adapter,
+            device,
+            queue,
+            Some(surface),
+            config,
+            caps.present_modes,
+            present,
+            time_gpu,
+        )
+    }
 
+    /// Everything of a renderer that doesn't depend on there being a window to draw to.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface: Option<wgpu::Surface<'static>>,
+        config: wgpu::SurfaceConfiguration,
+        supported_modes: Vec<wgpu::PresentMode>,
+        present: PresentChoice,
+        time_gpu: bool,
+    ) -> Result<Renderer, String> {
+        let format = config.format;
+        let adapter_name = format!(
+            "{} ({:?})",
+            adapter.get_info().name,
+            adapter.get_info().backend
+        );
         let (font_view, font_texture, font_custom_height) = make_font_texture(&device, &queue);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shapes"),
@@ -1847,35 +2076,21 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let avatar_side = MEDIA_SIDE;
-        let avatar_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("avatars and map pictures"),
-            size: wgpu::Extent3d {
-                width: avatar_side,
-                height: avatar_side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let avatar_texture = picture_texture(&device, MEDIA_START_HEIGHT);
         let avatar_view = avatar_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let card_texture = card_texture(&device);
+        let card_texture = card_texture(&device, CARD_START_HEIGHT);
         let card_view = card_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = Self::shape_bind_group(
+        let skin_view = Self::skin_view(&device, &queue, &sprite_rects, &Atlas::default());
+        let bind_group = Self::shape_group(
             &device,
-            &queue,
             &bgl,
             &globals,
             &sprite_rects,
             &sampler,
+            &skin_view,
             &font_view,
             &avatar_view,
             &card_view,
-            &Atlas::default(),
         );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
@@ -2221,7 +2436,7 @@ impl Renderer {
 
         let gpu_timer = time_gpu.then(|| GpuTimer::new(&device, &queue));
         let mut r = Renderer {
-            surface: Some(surface),
+            surface,
             device,
             queue,
             config,
@@ -2229,6 +2444,7 @@ impl Renderer {
             opaque_pipeline,
             globals,
             bind_group,
+            skin_view,
             shape_layout: bgl,
             sprite_rects,
             sprite_trims: PerSprite::default(),
@@ -2245,7 +2461,7 @@ impl Renderer {
             card_view,
             instances,
             capacity,
-            supported_modes: caps.present_modes,
+            supported_modes,
             capture_pipeline,
             capture_opaque_pipeline,
             bg_pipelines,
@@ -2302,8 +2518,7 @@ impl Renderer {
         } else {
             shapes
         };
-        self.queue
-            .write_buffer(&self.instances, 0, bytemuck::cast_slice(drawn));
+        write_counted(&self.queue, &self.instances, bytemuck::cast_slice(drawn));
         self.trimmed = out;
     }
 
@@ -2339,18 +2554,62 @@ impl Renderer {
     /// Uploads a skin's images; an empty atlas removes them.
     pub fn set_sprites(&mut self, atlas: &Atlas) {
         self.sprite_trims = atlas.trims;
-        self.bind_group = Self::shape_bind_group(
+        self.skin_view = Self::skin_view(&self.device, &self.queue, &self.sprite_rects, atlas);
+        self.rebind_shapes();
+    }
+
+    fn rebind_shapes(&mut self) {
+        self.bind_group = Self::shape_group(
             &self.device,
-            &self.queue,
             &self.shape_layout,
             &self.globals,
             &self.sprite_rects,
             &self.sampler,
+            &self.skin_view,
             &self.font_view,
             &self.avatar_view,
             &self.card_view,
-            atlas,
         );
+    }
+
+    /// Makes the media texture tall enough for map picture grid row `row`.
+    fn grow_media(&mut self, row: u32) {
+        let height = grown_media_height(self.avatar_texture.height(), row);
+        if height == self.avatar_texture.height() {
+            return;
+        }
+        self.avatar_texture = grown_texture(
+            &self.device,
+            &self.queue,
+            &self.avatar_texture,
+            height,
+            picture_texture,
+        );
+        self.avatar_view = self.avatar_texture.create_view(&Default::default());
+        self.rebind_shapes();
+    }
+
+    /// Makes the cards' texture tall enough for strip row `row`.
+    fn grow_cards(&mut self, row: u32) {
+        let height = grown_card_height(self.card_texture.height(), row);
+        if height == self.card_texture.height() {
+            return;
+        }
+        self.card_texture = grown_texture(
+            &self.device,
+            &self.queue,
+            &self.card_texture,
+            height,
+            card_texture,
+        );
+        self.card_view = self.card_texture.create_view(&Default::default());
+        self.rebind_shapes();
+    }
+
+    /// What the picture textures hold on the GPU now, in bytes.
+    pub fn picture_texture_bytes(&self) -> u64 {
+        let bytes = |t: &wgpu::Texture| 4 * t.width() as u64 * t.height() as u64;
+        bytes(&self.avatar_texture) + bytes(&self.card_texture)
     }
 
     /// Puts a profile picture (`avatars::CELL` square, premultiplied RGBA) in `slot`.
@@ -2389,6 +2648,9 @@ impl Renderer {
 
     /// Puts a card's picture (a `CARD_CELL` strip, premultiplied RGBA) in `slot`.
     pub fn set_card(&mut self, slot: u32, rgba: &[u8]) {
+        if slot < CARD_SLOTS {
+            self.grow_cards(slot / (CARD_SIDE[0] / CARD_CELL[0]));
+        }
         write_card(&self.queue, &self.card_texture, slot, rgba);
     }
 
@@ -2400,6 +2662,7 @@ impl Renderer {
         }
         let per = MEDIA_SIDE / cell;
         let (gx, gy) = ((slot + 1) % per, (slot + 1) / per);
+        self.grow_media(gy);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.avatar_texture,
@@ -2425,19 +2688,13 @@ impl Renderer {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shape_bind_group(
+    /// `atlas` uploaded as the skin's texture, its sprite rects in `rects`.
+    fn skin_view(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
-        globals: &wgpu::Buffer,
         rects: &wgpu::Buffer,
-        sampler: &wgpu::Sampler,
-        font: &wgpu::TextureView,
-        avatars: &wgpu::TextureView,
-        cards: &wgpu::TextureView,
         atlas: &Atlas,
-    ) -> wgpu::BindGroup {
+    ) -> wgpu::TextureView {
         // The texture can't be empty or exceed the GPU's 2D texture limit.
         let (w, h, atlas_rgba) = fit_atlas_rgba(
             atlas.width,
@@ -2474,7 +2731,22 @@ impl Renderer {
             .sprites
             .map(|s| s.map(|(uv, _)| uv).unwrap_or_default());
         queue.write_buffer(rects, 0, bytemuck::cast_slice(&uv));
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// The shape pass's bindings, over textures already made.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        rects: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        view: &wgpu::TextureView,
+        font: &wgpu::TextureView,
+        avatars: &wgpu::TextureView,
+        cards: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout,
@@ -2489,7 +2761,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -2538,8 +2810,7 @@ impl Renderer {
             u,
             v,
         ];
-        self.queue
-            .write_buffer(&l.disc_uniform, 0, bytemuck::cast_slice(&uniform));
+        write_counted(&self.queue, &l.disc_uniform, bytemuck::cast_slice(&uniform));
     }
 
     /// Replaces the background image, or removes it with `None`. The old one stays drawn
@@ -2897,6 +3168,25 @@ impl Renderer {
         clips: Vec<(std::ops::Range<usize>, [f32; 4])>,
         opaque: Option<(usize, [f32; 4])>,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        self.submit_to(
+            Output::Surface(frame),
+            shapes,
+            clear,
+            capture,
+            clips,
+            opaque,
+        )
+    }
+
+    fn submit_to(
+        &mut self,
+        frame: Output,
+        shapes: &[Shape],
+        clear: [f64; 3],
+        capture: bool,
+        clips: Vec<(std::ops::Range<usize>, [f32; 4])>,
+        opaque: Option<(usize, [f32; 4])>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         // What the shapes are drawn at: the game's size, or half of it to be scaled up after. Either
         // goes through an image of its own to get to its place on a black screen.
         self.upload_font();
@@ -2941,8 +3231,7 @@ impl Renderer {
             self.instances = Self::make_instance_buffer(&self.device, self.capacity);
         }
         let globals = Globals::new([w as f32, h as f32], ah / VIRTUAL_HEIGHT, [ax, ay]);
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        write_counted(&self.queue, &self.globals, bytemuck::bytes_of(&globals));
         if self.bg_mix >= 1.0 {
             self.bg_prev = None;
         }
@@ -3024,8 +3313,7 @@ impl Renderer {
                     0.0,
                 ]);
                 uniform[8..].copy_from_slice(&ground);
-                self.queue
-                    .write_buffer(&l.uniform, 0, bytemuck::cast_slice(&uniform));
+                write_counted(&self.queue, &l.uniform, bytemuck::cast_slice(&uniform));
                 l.alpha = alpha;
             }
         }
@@ -3058,9 +3346,7 @@ impl Renderer {
         if let Some(t) = &mut self.gpu_timer {
             t.begin(&self.device);
         }
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.view();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -3099,8 +3385,7 @@ impl Renderer {
                     0.0,
                     0.0,
                 ];
-                self.queue
-                    .write_buffer(&low.place, 0, bytemuck::cast_slice(&uniform));
+                write_counted(&self.queue, &low.place, bytemuck::cast_slice(&uniform));
                 self.encode_upscale(
                     &mut encoder,
                     &view,
@@ -3194,7 +3479,7 @@ impl Renderer {
         if let Some(t) = &mut self.gpu_timer {
             t.submitted();
         }
-        self.queue.present(frame);
+        frame.present(&self.queue);
 
         let (buf, bpr) = readback?;
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
@@ -3247,8 +3532,7 @@ impl Renderer {
             self.instances = Self::make_instance_buffer(&self.device, self.capacity);
         }
         let globals = Globals::new([w as f32, h as f32], h as f32 / VIRTUAL_HEIGHT, [0.0; 2]);
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        write_counted(&self.queue, &self.globals, bytemuck::bytes_of(&globals));
         if !shapes.is_empty() {
             self.upload_shapes(shapes, None);
         }
@@ -3271,8 +3555,7 @@ impl Renderer {
                 0.0,
                 0.0,
             ]);
-            self.queue
-                .write_buffer(&l.uniform, 0, bytemuck::cast_slice(&uniform));
+            write_counted(&self.queue, &l.uniform, bytemuck::cast_slice(&uniform));
             l.alpha = 1.0;
         }
         self.write_disc();
@@ -3458,13 +3741,11 @@ impl Renderer {
         let (last, small) = &fx.halves[fx.halves.len() - 1];
         let div = fx.size.1 as f32 / small.1.max(1) as f32;
         let [across, up] = gauss_steps(*small, div, ROUTES_BLUR * ppu);
-        self.queue
-            .write_buffer(&fx.uniforms[0], 0, bytemuck::cast_slice(&across));
-        self.queue
-            .write_buffer(&fx.uniforms[1], 0, bytemuck::cast_slice(&up));
-        self.queue.write_buffer(
+        write_counted(&self.queue, &fx.uniforms[0], bytemuck::cast_slice(&across));
+        write_counted(&self.queue, &fx.uniforms[1], bytemuck::cast_slice(&up));
+        write_counted(
+            &self.queue,
             &fx.uniforms[2],
-            0,
             bytemuck::cast_slice(&[strength.clamp(0.0, 1.0), 0.0, 0.0, 0.0]),
         );
         let begin = blur_pass;
@@ -3473,7 +3754,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..4, range);
+            pass.draw(0..SHAPE_VERTICES, range);
         }
         for ((half, _), group) in fx.halves.iter().zip(&fx.down) {
             let mut pass = begin(encoder, half);
@@ -3703,7 +3984,7 @@ impl Renderer {
                 if let Some([x, y, w, h]) = cut {
                     pass.set_scissor_rect(x, y, w, h);
                 }
-                pass.draw(0..4, span);
+                pass.draw(0..SHAPE_VERTICES, span);
                 if cut.is_some() {
                     pass.set_scissor_rect(0, 0, size.0, size.1);
                 }
@@ -3731,7 +4012,7 @@ impl Renderer {
                     ] {
                         if bw > 0 && bh > 0 {
                             pass.set_scissor_rect(bx, by, bw, bh);
-                            pass.draw(0..4, oi..oi + 1);
+                            pass.draw(0..SHAPE_VERTICES, oi..oi + 1);
                         }
                     }
                     // Draw the opaque interior without framebuffer read-modify-write blending.
@@ -3741,7 +4022,7 @@ impl Renderer {
                         &self.opaque_pipeline
                     });
                     pass.set_scissor_rect(ix0, iy0, ix1 - ix0, iy1 - iy0);
-                    pass.draw(0..4, oi..oi + 1);
+                    pass.draw(0..SHAPE_VERTICES, oi..oi + 1);
                     shapes(pass);
                     pass.set_scissor_rect(0, 0, size.0, size.1);
                     draw_plain(pass, oi + 1..span.end, cut);
@@ -6433,6 +6714,291 @@ mod tests {
 }
 
 #[cfg(test)]
+mod picture_texture_tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_textures_start_a_fraction_of_their_full_size() {
+        let bytes = |w: u32, h: u32| 4 * w as u64 * h as u64;
+        let start = bytes(MEDIA_SIDE, MEDIA_START_HEIGHT) + bytes(CARD_SIDE[0], CARD_START_HEIGHT);
+        let full = bytes(MEDIA_SIDE, MEDIA_SIDE) + bytes(CARD_SIDE[0], CARD_SIDE[1]);
+        assert!(start * 5 < full, "{start} of {full} bytes up front");
+    }
+
+    #[test]
+    fn the_textures_heights_stay_powers_of_two() {
+        assert!(MEDIA_START_HEIGHT.is_power_of_two() && CARD_START_HEIGHT.is_power_of_two());
+        for row in 0..MEDIA_SIDE / PICTURE_CELL {
+            assert!(grown_media_height(MEDIA_START_HEIGHT, row).is_power_of_two());
+        }
+        for row in 0..CARD_SIDE[1] / CARD_CELL[1] {
+            assert!(grown_card_height(CARD_START_HEIGHT, row).is_power_of_two());
+        }
+    }
+
+    #[test]
+    fn every_media_slot_fits_once_the_texture_has_grown_to_it() {
+        let per = MEDIA_SIDE / PICTURE_CELL;
+        let mut height = MEDIA_START_HEIGHT;
+        for slot in 0..PICTURE_SLOTS {
+            let row = (slot + 1) / per;
+            let grown = grown_media_height(height, row);
+            assert!(grown >= height && grown <= MEDIA_SIDE);
+            assert!(grown >= (row + 1) * PICTURE_CELL, "slot {slot}");
+            height = grown;
+        }
+        assert_eq!(grown_media_height(height, 1), height, "never shrinks");
+    }
+
+    #[test]
+    fn every_card_slot_fits_once_the_texture_has_grown_to_it() {
+        let per = CARD_SIDE[0] / CARD_CELL[0];
+        let mut height = CARD_START_HEIGHT;
+        for slot in 0..CARD_SLOTS {
+            let row = slot / per;
+            let grown = grown_card_height(height, row);
+            assert!(grown >= height && grown <= CARD_SIDE[1]);
+            assert!(grown >= (row + 1) * CARD_CELL[1], "slot {slot}");
+            height = grown;
+        }
+        assert_eq!(height, CARD_SIDE[1]);
+    }
+
+    #[test]
+    fn the_shader_reads_the_textures_own_size_and_skips_what_has_not_grown_yet() {
+        let src = shape_shader(crate::system_font::HEIGHT as u32);
+        assert!(src.contains("textureDimensions(cards)"));
+        assert!(src.contains("textureDimensions(avatars)"));
+        assert!(!src.contains("f32(MEDIA_SIDE)") && !src.contains("f32(4096)"));
+    }
+}
+
+#[cfg(test)]
+mod quad_pad_tests {
+    use super::*;
+
+    fn sd_round_box(p: [f32; 2], b: [f32; 2], r: f32) -> f32 {
+        let q = [p[0].abs() - b[0] + r, p[1].abs() - b[1] + r];
+        let outside = (q[0].max(0.0).powi(2) + q[1].max(0.0).powi(2)).sqrt();
+        outside + q[0].max(q[1]).min(0.0) - r
+    }
+
+    #[test]
+    fn a_quads_margin_adds_a_glows_width_to_the_edge_margin() {
+        let ppu = 2.25;
+        assert_eq!(quad_pad_px([8.0, 1.0, 0.0, 0.0], ppu), QUAD_EDGE_PAD);
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, GLYPH_BASE + 4.0], ppu),
+            QUAD_EDGE_PAD
+        );
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, 12.0], ppu), QUAD_EDGE_PAD);
+        assert_eq!(
+            quad_pad_px([8.0, 0.0, 4.0, 0.0], ppu),
+            QUAD_EDGE_PAD + 4.0 * ppu
+        );
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, -0.0 - 1.0], ppu),
+            QUAD_PICTURE_PAD
+        );
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, -PICTURE_BASE - 3.0], ppu),
+            QUAD_PICTURE_PAD
+        );
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, -CARD_BASE - 3.0], ppu),
+            QUAD_PICTURE_PAD
+        );
+    }
+
+    #[test]
+    fn the_shader_pads_its_quads_by_the_same_rule() {
+        let src = shape_shader(crate::system_font::HEIGHT as u32);
+        assert!(
+            src.contains(&format!(
+                "select({QUAD_PICTURE_PAD:?}, {QUAD_EDGE_PAD:?}, inst.params.w >= -0.5)"
+            )),
+            "vertex shader and `quad_pad_px` must agree"
+        );
+        assert!(!src.contains("QUAD_"));
+    }
+
+    /// The shader's coverage is `clamp(0.5 - d, 0, 1)`: zero from half a pixel out, so the margin
+    /// never cuts off a pixel that is drawn (it could be 0.5, `QUAD_EDGE_PAD`).
+    #[test]
+    fn a_plain_shapes_quad_reaches_past_everything_it_draws() {
+        let ppu = 1.5;
+        for half in [[1.0, 1.0], [2.0, 30.0], [48.0, 48.0], [300.0, 4.0]] {
+            for radius in [0.0, 1.0, 7.0, 48.0] {
+                let params = [radius, 0.0, 0.0, 0.0];
+                let pad = quad_pad_px(params, ppu);
+                let r = radius.min(half[0]).min(half[1]) * ppu;
+                let b = [half[0] * ppu, half[1] * ppu];
+                let (ex, ey) = (b[0] + pad, b[1] + pad);
+                for k in 0..=40 {
+                    let t = k as f32 / 40.0;
+                    // Along the quad's edges and out past its corners.
+                    for p in [
+                        [ex, (2.0 * t - 1.0) * ey],
+                        [(2.0 * t - 1.0) * ex, ey],
+                        [-ex, (2.0 * t - 1.0) * ey],
+                        [(2.0 * t - 1.0) * ex, -ey],
+                    ] {
+                        let coverage = (0.5 - sd_round_box(p, b, r)).clamp(0.0, 1.0);
+                        assert!(coverage < 1e-4, "{half:?} r {radius} at {p:?}: {coverage}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_plain_shape_rounded_all_the_way_is_a_circle() {
+        assert!(is_circle([46.0, 46.0], [46.0, 4.6, 0.0, 0.0]));
+        assert!(is_circle([48.0, 48.0], [60.0, 0.0, 0.0, 0.0]));
+        assert!(is_circle([33.0, 33.0], [33.0, 0.0, 5.0, 0.0]));
+        assert!(!is_circle([46.0, 30.0], [46.0, 0.0, 0.0, 0.0]), "a pill");
+        assert!(
+            !is_circle([46.0, 46.0], [8.0, 0.0, 0.0, 0.0]),
+            "a rounded square"
+        );
+        assert!(
+            !is_circle([46.0, 46.0], [46.0, 0.0, 0.0, 12.0]),
+            "a skin image"
+        );
+        assert!(
+            !is_circle([4.0, 4.0], [4.0, 0.0, 0.0, GLYPH_BASE + 2.0]),
+            "a character"
+        );
+        assert!(
+            !is_circle([40.0, 40.0], [40.0, 0.0, 0.0, -PICTURE_BASE - 1.0]),
+            "a picture"
+        );
+    }
+
+    /// The octagon the vertex shader lays round a circle's quad, as its corners.
+    fn octagon(reach_px: f32) -> [[f32; 2]; 8] {
+        std::array::from_fn(|k| {
+            let a = (k as f32 + 0.5) * std::f32::consts::FRAC_PI_4;
+            [
+                a.cos() * reach_px * OCTAGON_REACH,
+                a.sin() * reach_px * OCTAGON_REACH,
+            ]
+        })
+    }
+
+    /// Every pixel a circle draws anything on is inside its octagon: the octagon holds the disc
+    /// the square quad's margin reached, and the shader's coverage (and a glow's falloff) is zero
+    /// beyond that disc.
+    #[test]
+    fn a_circles_octagon_holds_everything_the_circle_draws() {
+        let ppu = 2.25;
+        for radius in [1.0, 3.0, 20.0, 46.0, 48.0] {
+            for glow in [0.0, 6.0, 14.2] {
+                let params = [radius, 0.0, glow, 0.0];
+                let half = [radius, radius];
+                assert!(is_circle(half, params));
+                let r = radius * ppu;
+                let reach = r + quad_pad_px(params, ppu);
+                let corners = octagon(reach);
+                for step in 0..720 {
+                    let a = step as f32 * std::f32::consts::PI / 360.0;
+                    let at_edge = [reach * a.cos(), reach * a.sin()];
+                    // Inside every side of the octagon: no corner cuts the disc off.
+                    for k in 0..8 {
+                        let (p, q) = (corners[k], corners[(k + 1) % 8]);
+                        let cross = (q[0] - p[0]) * (at_edge[1] - p[1])
+                            - (q[1] - p[1]) * (at_edge[0] - p[0]);
+                        assert!(
+                            cross >= 0.0,
+                            "r {radius} glow {glow}: {at_edge:?} past side {k}"
+                        );
+                    }
+                    let d = reach - r;
+                    let drawn = if glow > 0.0 {
+                        (1.0 - d / (glow * ppu)).clamp(0.0, 1.0)
+                    } else {
+                        (0.5 - d).clamp(0.0, 1.0)
+                    };
+                    assert!(
+                        drawn < 1e-4,
+                        "r {radius} glow {glow}: {drawn} on the disc's rim"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_circles_octagon_costs_a_sixth_less_than_its_square() {
+        let circle = Shape {
+            center: [0.0; 2],
+            half: [48.0, 48.0],
+            fill: [0.0, 0.0, 0.0, 0.35],
+            border: [0.0; 4],
+            params: [48.0, 0.0, 0.0, 0.0],
+            angle: 0.0,
+        };
+        let square = Shape {
+            params: [8.0, 0.0, 0.0, 0.0],
+            ..circle
+        };
+        let (a, b) = (shape_pixels(&circle, 1080), shape_pixels(&square, 1080));
+        assert!(a < b * 0.85 && a > b * 0.78, "{a} against {b}");
+    }
+
+    #[test]
+    fn the_octagon_strip_triangles_tile_the_octagon() {
+        let corners = octagon(10.0);
+        let at = |vi: u32| {
+            let k = if vi & 1 == 0 { vi / 2 } else { 7 - vi / 2 };
+            corners[k as usize]
+        };
+        let area: f32 = (0..6)
+            .map(|t| {
+                let (a, b, c) = (at(t), at(t + 1), at(t + 2));
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            })
+            .sum();
+        let circumradius = 10.0 * OCTAGON_REACH;
+        let octagon_area = 2.0 * std::f32::consts::SQRT_2 * circumradius * circumradius;
+        assert!(
+            (area - octagon_area).abs() < 1e-2,
+            "{area} against {octagon_area}"
+        );
+        // The vertices past the quad's four repeat its last, so a plain quad is unchanged.
+        assert_eq!(
+            (0..8u32).map(|vi| vi.min(3)).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 3, 3, 3, 3]
+        );
+    }
+
+    #[test]
+    fn the_shader_draws_a_circle_as_an_octagon_strip() {
+        let src = shape_shader(crate::system_font::HEIGHT as u32);
+        assert!(src.contains("select(7u - vi / 2u, vi / 2u, (vi & 1u) == 0u)"));
+        assert!(src.contains("let quad_vi = min(vi, 3u);"));
+        assert!(src.contains(&format!("* {OCTAGON_REACH:?})")));
+        assert_eq!(SHAPE_VERTICES, 8);
+    }
+
+    #[test]
+    fn a_glow_fades_to_nothing_by_the_edge_of_its_quad() {
+        let ppu = 1.5;
+        let (half, glow) = ([20.0, 20.0], 6.0);
+        let params = [20.0, 0.0, glow, 0.0];
+        let pad = quad_pad_px(params, ppu);
+        let b = [half[0] * ppu, half[1] * ppu];
+        for k in 0..=40 {
+            let t = (2.0 * k as f32 / 40.0 - 1.0) * (b[0] + pad);
+            for p in [[b[0] + pad, t], [t, b[1] + pad]] {
+                let d = sd_round_box(p, b, b[0]);
+                assert!((1.0 - d / (glow * ppu)).clamp(0.0, 1.0) < 1e-4, "{p:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod shape_limit_tests {
     use super::*;
 
@@ -6696,3 +7262,108 @@ mod shape_limit_tests {
 #[cfg(all(test, feature = "gpu-tests"))]
 #[path = "regression/font_gpu.rs"]
 mod font_gpu;
+
+#[cfg(all(test, feature = "gpu-tests"))]
+impl Renderer {
+    /// A renderer with no window, drawing to textures of its own (`submit_image`).
+    pub(crate) fn headless(width: u32, height: u32) -> Renderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("gpu-tests requires a GPU or software graphics adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("taiko headless"),
+            required_limits:
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            color_space: Default::default(),
+            view_formats: Vec::new(),
+        };
+        Self::assemble(
+            &adapter,
+            device,
+            queue,
+            None,
+            config,
+            vec![wgpu::PresentMode::Fifo],
+            PresentChoice::Fifo,
+            false,
+        )
+        .unwrap()
+    }
+
+    /// An image the renderer's size to draw a frame to (`submit_image`).
+    pub(crate) fn new_image(&self) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("headless frame"),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    pub(crate) fn submit_image(
+        &mut self,
+        image: wgpu::Texture,
+        shapes: &[Shape],
+        clear: [f64; 3],
+        clips: Vec<(std::ops::Range<usize>, [f32; 4])>,
+        opaque: Option<(usize, [f32; 4])>,
+    ) {
+        self.submit_to(Output::Image(image), shapes, clear, false, clips, opaque);
+    }
+
+    /// A frame that does nothing but clear and submit: what a frame costs before it draws.
+    pub(crate) fn empty_frame(&self, image: &wgpu::Texture) {
+        let view = image.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Buffer writes (calls, bytes) since the last call.
+    pub(crate) fn take_written(&self) -> (u32, u64) {
+        WRITTEN.take()
+    }
+
+    pub(crate) fn wait_idle(&self) {
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+    }
+}

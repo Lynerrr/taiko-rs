@@ -2713,3 +2713,60 @@ fn a_frame_s_note_colours_hold_while_another_thread_sets_them() {
     );
     multiverse::set_note_colours(multiverse::Colours::CLASSIC);
 }
+
+#[test]
+fn notes_draw_latest_first_and_a_fake_slider_after_the_note_under_it() {
+    use super::field::{DrawOrder, back_to_front};
+    let mut map = beatmap::calibration_map(500.0, 0, 64);
+    for (i, n) in map.notes.iter_mut().enumerate() {
+        // Three notes to a time, one of them a roll, so most times tie.
+        n.time = (i / 3) as f64 * 10.0;
+        n.kind = if i % 3 == 1 { Kind::Roll } else { Kind::Don };
+    }
+    let over = |n: &beatmap::Note| n.kind == Kind::Roll;
+    let visible: Vec<usize> = (0..map.notes.len()).step_by(2).collect();
+    let mut got = Vec::new();
+    back_to_front(&visible, &map.notes, over, &mut got);
+    let mut want = visible.clone();
+    want.sort_by(|&a, &b| {
+        let (na, nb) = (&map.notes[a], &map.notes[b]);
+        nb.time
+            .total_cmp(&na.time)
+            .then(over(na).cmp(&over(nb)))
+            .then(b.cmp(&a))
+    });
+    assert_eq!(got, want);
+    assert!(
+        got.windows(2)
+            .all(|p| map.notes[p[0]].time >= map.notes[p[1]].time)
+    );
+
+    drop(DrawOrder::take());
+    let mut order = DrawOrder::take();
+    order.0.extend(0..100);
+    drop(order);
+    assert!(
+        DrawOrder::take().0.capacity() >= 100,
+        "kept for the next frame"
+    );
+}
+
+#[test]
+fn the_mods_line_is_the_acronyms_in_order_one_space_apart() {
+    let track = Arc::new(Track {
+        samples: Vec::new(),
+        rate: 1.0,
+        stream: None,
+    });
+    for spec in ["", "HD", "HD,NF", "HR,DT,HD"] {
+        let mods = Mods::parse(spec);
+        let play = Play::new(Game::with_mods(
+            beatmap::calibration_map(500.0, 0, 8),
+            track.clone(),
+            None,
+            mods,
+        ));
+        let want: Vec<&str> = mods.iter().map(|m| m.acronym()).collect();
+        assert_eq!(play.mods_text(), want.join(" "), "{spec:?}");
+    }
+}

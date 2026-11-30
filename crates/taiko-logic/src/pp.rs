@@ -132,48 +132,98 @@ pub struct Breakdown {
 /// The breakdown of a play's pp (None where `play_pp` is None): osu!'s formula on its map with
 /// stacked notes merged, as taiko.rs's rules have it (`rules`), times its mods' multiplier.
 pub fn breakdown(map: &[u8], p: &Play) -> Option<Breakdown> {
+    prepare(map, p)?.breakdown(p)
+}
+
+/// A map read for the pp of plays with one set of mods, rate, scroll speed, seed and Half rule:
+/// the expensive part (parsing, merging stacks, the difficulty), worked out before the play is
+/// over so that its counts only go through osu!'s formula.
+pub struct Prepared {
+    play: Play,
+    bonus: Bonus,
+    sheet: rules::Sheet,
+    /// The share of the notes left once stacks are merged.
+    kept: Option<f64>,
+    /// The combo the map has as it's played, stacks and all, when they were merged.
+    played_combo: Option<u32>,
+}
+
+/// `Prepared` for plays like `p` (its counts don't matter). None where `play_pp` is None.
+pub fn prepare(map: &[u8], p: &Play) -> Option<Prepared> {
     if !gives_pp(p.mods) {
         return None;
     }
-    let b = bonus(p.mods);
+    let bonus = bonus(p.mods);
     let merged = rules::unstacked(map);
-    let (bytes, play) = match &merged {
-        Some((bytes, kept)) => (&bytes[..], rules::scaled(*p, *kept)),
-        None => (map, *p),
+    let (bytes, kept) = match &merged {
+        Some((bytes, kept)) => (&bytes[..], Some(*kept)),
+        None => (map, None),
     };
-    let counts = |great, ok, miss, combo| Hits::Counts {
-        great,
-        ok,
-        miss,
-        combo,
-    };
-    let hits = counts(play.great, play.ok, play.miss, play.max_combo);
-    let (parts, stars, combo) = rules::parts(bytes, &play, &b, hits)?;
-    let fc = counts(play.great + play.miss, play.ok, 0, combo);
-    let (fc, ..) = rules::parts(bytes, &play, &b, fc)?;
-    // The combo the map has as it's played, stacks and all.
-    let max_combo = match merged {
+    let sheet = rules::Sheet::new(bytes, p, &bonus)?;
+    let played_combo = match kept {
         Some(_) => {
             let map = crate::stars::load_played(map, p.mods, p.seed, p.half)?;
-            Difficulty::new()
-                .clock_rate(p.rate)
-                .calculate(&map)
-                .max_combo()
+            Some(
+                Difficulty::new()
+                    .clock_rate(p.rate)
+                    .calculate(&map)
+                    .max_combo(),
+            )
         }
-        None => combo,
+        None => None,
     };
-    let k = b.factor;
-    Some(Breakdown {
-        pp: (parts[0] + parts[1]) * k,
-        difficulty: parts[0] * k,
-        accuracy: parts[1] * k,
-        if_fc: (fc[0] + fc[1]) * k,
-        if_ss: (parts[2] + parts[3]) * k,
-        ss_difficulty: parts[2] * k,
-        ss_accuracy: parts[3] * k,
-        stars,
-        max_combo,
+    Some(Prepared {
+        play: *p,
+        bonus,
+        sheet,
+        kept,
+        played_combo,
     })
+}
+
+impl Prepared {
+    /// Whether `p` is a play this was prepared for (everything but its counts).
+    pub fn is_for(&self, p: &Play) -> bool {
+        let q = &self.play;
+        (q.mods, q.rate, q.scroll_speed, q.seed, q.half)
+            == (p.mods, p.rate, p.scroll_speed, p.seed, p.half)
+    }
+
+    /// The breakdown of `p`, which must be one it `is_for`.
+    pub fn breakdown(&self, p: &Play) -> Option<Breakdown> {
+        debug_assert!(self.is_for(p));
+        let play = match self.kept {
+            Some(kept) => rules::scaled(*p, kept),
+            None => *p,
+        };
+        let hits = Hits::Counts {
+            great: play.great,
+            ok: play.ok,
+            miss: play.miss,
+            combo: play.max_combo,
+        };
+        let full_combo = Hits::FullCombo {
+            great: play.great,
+            ok: play.ok,
+            miss: play.miss,
+        };
+        let both = self.sheet.parts(&[hits, full_combo])?;
+        let (parts, stars, combo) = both[0];
+        let fc = both[1].0;
+        let max_combo = self.played_combo.unwrap_or(combo);
+        let k = self.bonus.factor;
+        Some(Breakdown {
+            pp: (parts[0] + parts[1]) * k,
+            difficulty: parts[0] * k,
+            accuracy: parts[1] * k,
+            if_fc: (fc[0] + fc[1]) * k,
+            if_ss: (parts[2] + parts[3]) * k,
+            ss_difficulty: parts[2] * k,
+            ss_accuracy: parts[3] * k,
+            stars,
+            max_combo,
+        })
+    }
 }
 
 /// The accuracies song select tells the pp of, full combo, before a play.
@@ -200,8 +250,8 @@ pub fn potential(map: &[u8], rate: f64, mods: Mods, scroll_speed: f64) -> Option
     let merged = rules::unstacked(map);
     let bytes = merged.as_ref().map_or(map, |m| &m.0[..]);
     let mut out = [0.0; 3];
-    for (pp, acc) in out.iter_mut().zip(POTENTIAL) {
-        let (parts, ..) = rules::parts(bytes, &play, &b, Hits::Accuracy(acc))?;
+    let asked = POTENTIAL.map(Hits::Accuracy);
+    for (pp, (parts, ..)) in out.iter_mut().zip(rules::parts(bytes, &play, &b, &asked)?) {
         *pp = (parts[0] + parts[1]) * b.factor;
     }
     Some(out)
@@ -632,6 +682,54 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_prepared_map_gives_any_counts_what_a_fresh_one_would() {
+        let mut text = String::from(
+            "osu file format v14\n\n[General]\nMode: 1\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:5\nOverallDifficulty:6\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,300,4,1,0,100,1,0\n\n[HitObjects]\n",
+        );
+        for k in 0..300 {
+            let sound = if k % 3 == 0 { 2 } else { 0 };
+            text += &format!("256,192,{},1,{sound},0:0:0:0:\n", 1000 + k * 140);
+            // A note on top of the last one: merged away as a stack.
+            if k % 7 == 0 {
+                text += &format!("256,192,{},1,0,0:0:0:0:\n", 1000 + k * 140 + 5);
+            }
+        }
+        for (mods, rate) in [("", 1.0), ("DT", 1.5), ("SL,MZ", 1.0), ("HD,FL,HR", 1.2)] {
+            let play = |great, ok, miss, max_combo| Play {
+                great,
+                ok,
+                miss,
+                max_combo,
+                rate,
+                mods: Mods::parse(mods),
+                scroll_speed: 1.1,
+                seed: 3,
+                half: Default::default(),
+            };
+            let ready = prepare(text.as_bytes(), &play(0, 0, 0, 0)).expect(mods);
+            for q in [
+                play(340, 0, 0, 340),
+                play(300, 25, 15, 90),
+                play(0, 0, 340, 0),
+            ] {
+                assert!(ready.is_for(&q));
+                assert_eq!(
+                    ready.breakdown(&q),
+                    breakdown(text.as_bytes(), &q),
+                    "{mods} {}/{}/{}",
+                    q.great,
+                    q.ok,
+                    q.miss
+                );
+            }
+            assert!(!ready.is_for(&Play {
+                rate: rate + 0.1,
+                ..play(1, 0, 0, 1)
+            }));
+        }
     }
 
     #[test]

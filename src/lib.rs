@@ -98,6 +98,8 @@ mod offline;
 use taiko_proto::online;
 mod card_pictures;
 mod clears;
+#[cfg(all(test, feature = "gpu-tests"))]
+mod frames_gpu;
 mod osudb;
 #[cfg(test)]
 mod perf_audit;
@@ -417,6 +419,15 @@ type HostTransfer = (
 /// What the pp simulator's answer is for: the map, accuracy and misses, speed, mods, scroll speed.
 type SimKey = (std::path::PathBuf, u64, u32, u64, mods::Mods, u64);
 
+/// Empty picture maps the canvas holds while `build_frame` updates the real ones in place: a
+/// shared handle, where `Arc::default()` allocated four of them every frame.
+#[derive(Default)]
+struct EmptySlots {
+    ids: Arc<std::collections::HashMap<String, u32>>,
+    pictures: Arc<std::collections::HashMap<String, (u32, f32)>>,
+    colours: Arc<std::collections::HashMap<String, [f32; 3]>>,
+}
+
 /// Everything the input and render threads share. The render thread holds the lock only while
 /// building a frame (well under a millisecond) and never across a GPU wait, so key presses are
 /// handled — and timestamped — immediately no matter how the swapchain paces frames.
@@ -565,6 +576,9 @@ struct State {
     play_marks: bool,
     /// The answer to `Request::PlayMark` for the solo play going on.
     play_mark: Option<Receiver<Option<String>>>,
+    /// The map of the solo play going on, read for its pp while it's played so that the play's
+    /// end only has its counts left to put through the formula.
+    pp_prepared: Job<Option<pp::Prepared>>,
     /// The server lists `online::TJA_LOBBY_FILES_FEATURE`: as a lobby host we send our TJA
     /// charts to the players without them.
     pub(crate) tja_lobby_files: bool,
@@ -868,6 +882,7 @@ struct State {
     stream: Option<(usize, usize, Instant)>,
     presence: Option<discord::Activity>,
     presence_at: Option<Instant>,
+    empty_slots: EmptySlots,
     /// Background library scan: result channel and files-read counter.
     scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
     /// The list is up from the cache, and the scan is checking it against the disk.
@@ -5381,11 +5396,11 @@ impl State {
         let dir = entry
             .and_then(|e| self.library.get(e))
             .and_then(|e| e.path.parent())
-            .filter(|dir| self.cfg.map_skins && !self.select.map_skin_off(dir))
-            .map(Path::to_path_buf);
-        if dir == self.skin_map_seen {
+            .filter(|dir| self.cfg.map_skins && !self.select.map_skin_off(dir));
+        if dir == self.skin_map_seen.as_deref() {
             return;
         }
+        let dir = dir.map(Path::to_path_buf);
         self.skin_map_seen = dir.clone();
         self.skin_map = dir;
         self.request_skin(false);
@@ -5742,12 +5757,15 @@ impl State {
         canvas.text_centered(w / 2.0, h / 2.0 + 14.0, 9.0, rgba(0x9a9ab0, a), &to);
     }
 
+    /// Whether the Discord status is checked on this frame (`update_presence`).
+    fn presence_due(&self) -> bool {
+        self.presence_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+    }
+
     /// Keeps the Discord status in line with what's on screen (checked about once a second).
     fn update_presence(&mut self) {
-        if self
-            .presence_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
+        if !self.presence_due() {
             return;
         }
         self.presence_at = Some(Instant::now());
@@ -13561,10 +13579,10 @@ impl State {
 
         // The pictures the last frame drew, then the ones the renderer has for this one.
         // Drop the canvas handles first so `Arc::make_mut` updates slot and colour maps in place.
-        canvas.avatar_slots = std::sync::Arc::default();
-        canvas.picture_slots = std::sync::Arc::default();
-        canvas.card_slots = std::sync::Arc::default();
-        canvas.card_colours = std::sync::Arc::default();
+        canvas.avatar_slots = Arc::clone(&self.empty_slots.ids);
+        canvas.picture_slots = Arc::clone(&self.empty_slots.pictures);
+        canvas.card_slots = Arc::clone(&self.empty_slots.ids);
+        canvas.card_colours = Arc::clone(&self.empty_slots.colours);
         self.avatars.update(&canvas.avatars_wanted);
         let picture_dir = self.picture_dir();
         // The banner first, then the cards' strips, within one frame's budget for the GPU.
@@ -13855,7 +13873,12 @@ impl State {
         let preview_target = self.preview_target();
         let lobby_download = self.lobby_download_status();
         let lobby_host = self.mp.as_ref().is_some_and(|s| s.is_host() && !s.in_match);
-        let size_label = format!("Playfield {}", self.playfield_label());
+        // Only the fullscreen preview reads it.
+        let size_label = if self.scene.screen_is::<Preview>() {
+            format!("Playfield {}", self.playfield_label())
+        } else {
+            String::new()
+        };
         // A test play that couldn't load (or ended up in song select) goes back to its editor.
         if self.editor_back.is_some() && self.scene.is_select() {
             let why = std::mem::take(&mut self.status);

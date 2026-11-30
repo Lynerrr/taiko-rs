@@ -182,6 +182,48 @@ fn a_play_on_a_downloaded_custom_map_reports_nothing_of_its_own() {
 }
 
 #[test]
+fn the_pp_of_a_play_comes_from_the_map_read_while_it_was_played() {
+    // Saving the play is where its pp shows; tests have no data folder of their own.
+    let data = std::env::temp_dir().join(format!("taiko-rs-pp-prepared-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    config::set_data_folder(Some(data.clone()));
+    let (mut s, _songs, mut now) = client("pp-prepared", vec![maps::basics()]);
+    start_selected(&mut s, &mut now);
+    assert!(s.pp_prepared.is_busy(), "the map is read for its pp");
+    let map = harness::game(&s).unwrap().map().clone();
+    play_out(&mut s, &mut now, &maps::presses(&map, Player::Jitter(30.0)));
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Results"));
+    assert!(s.pp_prepared.is_idle(), "the end of the play took it");
+    let st = results_stats(&s);
+    let fresh = pp::play_pp(
+        &s.library[0].path,
+        &pp::Play {
+            great: st.great,
+            ok: st.ok,
+            miss: st.miss,
+            max_combo: st.max_combo,
+            rate: 1.0,
+            mods: Mods::NONE,
+            scroll_speed: s.cfg.scroll_speed,
+            seed: 0,
+            half: Default::default(),
+        },
+    );
+    assert!(fresh.is_some());
+    assert_eq!(s.scores.last().unwrap().pp, fresh, "the saved play's pp");
+    config::set_data_folder(None);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn a_play_that_gets_no_pp_reads_no_map_for_it() {
+    let (mut s, _songs, mut now) = client("pp-not-prepared", vec![maps::basics()]);
+    s.cfg.mods = Mods::parse("AT");
+    start_selected(&mut s, &mut now);
+    assert!(s.pp_prepared.is_idle());
+}
+
+#[test]
 fn keyboard_play_judges_like_the_replay_of_it() {
     // The same presses, live on the keyboard and played back as a replay: the same results.
     for (chart, player) in [

@@ -88,18 +88,18 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let cards = card_texture(&device);
-        let group = Renderer::shape_bind_group(
+        let cards = card_texture(&device, CARD_SIDE[1]);
+        let skin = Renderer::skin_view(&device, &queue, &rects, &Atlas::default());
+        let group = Renderer::shape_group(
             &device,
-            &queue,
             &pipeline.get_bind_group_layout(0),
             &globals,
             &rects,
             &sampler,
+            &skin,
             &view,
             &view,
             &cards.create_view(&Default::default()),
-            &Atlas::default(),
         );
         Self {
             device,
@@ -176,7 +176,7 @@ impl Gpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
             pass.set_vertex_buffer(0, instances.slice(..));
-            pass.draw(0..4, 0..shapes.len() as u32);
+            pass.draw(0..SHAPE_VERTICES, 0..shapes.len() as u32);
         }
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),

@@ -759,7 +759,16 @@ impl Screen for PlayScreen {
                     seed: game.seed(),
                     timeline: game.take_timeline(),
                 };
-                let pp = pp::play_pp(&e.path, &replay.pp_play());
+                let finished = replay.pp_play();
+                let prepared = state
+                    .pp_prepared
+                    .wait()
+                    .flatten()
+                    .filter(|ready| ready.is_for(&finished));
+                let pp = match prepared {
+                    Some(ready) => ready.breakdown(&finished).map(|b| b.pp),
+                    None => pp::play_pp(&e.path, &finished),
+                };
                 results.pp = pp.filter(|_| results.no_pp.is_none());
                 if pp.is_none() && results.no_pp.is_none() {
                     results.no_pp = Some("the map couldn't be rated");

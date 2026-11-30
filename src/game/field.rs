@@ -7,6 +7,46 @@ use crate::medals::{SPLIT_CYAN, SPLIT_RED, TEAR_CYAN, TEAR_RED};
 use crate::net::ItemText;
 use crate::render::{Font, Shape, Sprite, VIRTUAL_HEIGHT, rgba};
 
+thread_local! {
+    static DRAW_ORDER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The frame's note order, kept between frames so it is not allocated again: the draw thread's
+/// list is taken out for the frame and put back when the frame is done with it.
+pub(super) struct DrawOrder(pub(super) Vec<usize>);
+
+impl DrawOrder {
+    pub(super) fn take() -> Self {
+        DrawOrder(DRAW_ORDER.take())
+    }
+}
+
+impl Drop for DrawOrder {
+    fn drop(&mut self) {
+        DRAW_ORDER.set(std::mem::take(&mut self.0));
+    }
+}
+
+/// `visible` (note indices) in drawing order, into `out`: latest first, so earlier notes sit on
+/// top; at one time a fake slider (`over`) after the note under it. Index breaks the last ties,
+/// so the order is total and an unstable sort gives the one a stable sort would.
+pub(super) fn back_to_front(
+    visible: &[usize],
+    notes: &[beatmap::Note],
+    over: impl Fn(&beatmap::Note) -> bool,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    out.extend_from_slice(visible);
+    out.sort_unstable_by(|&a, &b| {
+        let (na, nb) = (&notes[a], &notes[b]);
+        nb.time
+            .total_cmp(&na.time)
+            .then(over(na).cmp(&over(nb)))
+            .then(b.cmp(&a))
+    });
+}
+
 /// What only drawing a play needs, apart from the play itself (`Game`): the HUD's layout and
 /// what it hides, the playfield's boxes and path as last drawn, the notes on screen, and what the
 /// visual mods worked out from the map. A headless play (a replay simulated for its results)
@@ -1455,15 +1495,14 @@ impl Play {
                 }
             }
         }
-        let mut order = self.view.visible.clone();
-        order.sort_by(|&a, &b| {
-            let (na, nb) = (&self.game.map().notes[a], &self.game.map().notes[b]);
-            nb.time
-                .total_cmp(&na.time)
-                .then(over(na).cmp(&over(nb)))
-                .then(b.cmp(&a))
-        });
-        for i in order {
+        let mut order = DrawOrder::take();
+        back_to_front(
+            &self.view.visible,
+            &self.game.map().notes,
+            over,
+            &mut order.0,
+        );
+        for &i in &order.0 {
             let n = &self.game.map().notes[i];
             let st = &self.game.state()[i];
             let r = if n.big { BIG_R } else { NOTE_R };

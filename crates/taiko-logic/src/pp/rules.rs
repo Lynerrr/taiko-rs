@@ -14,7 +14,8 @@
 
 use rosu_pp::Beatmap;
 use rosu_pp::model::mode::GameMode;
-use rosu_pp::taiko::TaikoPerformance;
+use rosu_pp::model::mods::GameMods;
+use rosu_pp::taiko::{TaikoDifficultyAttributes, TaikoPerformance};
 
 use super::{Play, custom_factor, formula_mods};
 use crate::mods::{Mod, Mods, REMOVED};
@@ -358,86 +359,299 @@ pub(super) enum Hits {
     },
     /// A full combo at this accuracy (percent).
     Accuracy(f64),
+    /// These counts with every miss a GREAT, at the map's own combo.
+    FullCombo { great: u32, ok: u32, miss: u32 },
 }
 
 /// The difficulty and accuracy parts of `hits`, and of an SS, with the star rating and the
 /// map's combo, on `bytes` worked out without the mods `out` and with the `sv` mods' speeds.
 pub(super) type Parts = ([f64; 4], f64, u32);
 
-fn parts_on(
-    bytes: &[u8],
-    p: &Play,
-    b: &Bonus,
-    sv: &[Mod],
-    out: &[Mod],
-    hits: Hits,
-) -> Option<Parts> {
-    let mods = formula_of(p.mods, out, b.memory);
-    let map = formula_map(bytes, p, mods, sv)?;
-    let base = TaikoPerformance::new(&map)
-        .mods(formula_mods(mods, p.scroll_speed))
-        .clock_rate(p.rate);
-    let attrs = match hits {
+fn counted(base: TaikoPerformance<'_>, hits: Hits) -> TaikoPerformance<'_> {
+    match hits {
         Hits::Counts {
             great,
             ok,
             miss,
             combo,
-        } => base
-            .clone()
-            .n300(great)
-            .n100(ok)
-            .misses(miss)
-            .combo(combo)
-            .calculate(),
-        Hits::Accuracy(acc) => base.clone().accuracy(acc).misses(0).calculate(),
+        } => base.n300(great).n100(ok).misses(miss).combo(combo),
+        Hits::Accuracy(acc) => base.accuracy(acc).misses(0),
+        Hits::FullCombo { .. } => unreachable!("resolved against the map's combo first"),
     }
-    .ok()?;
-    let max_combo = attrs.difficulty.max_combo;
-    let ss = base
-        .n300(max_combo)
-        .n100(0)
-        .misses(0)
-        .combo(max_combo)
-        .calculate()
-        .ok()?;
-    Some((
-        [
-            attrs.pp_difficulty,
-            attrs.pp_acc,
-            ss.pp_difficulty,
-            ss.pp_acc,
-        ],
-        attrs.difficulty.stars,
-        max_combo,
-    ))
 }
 
-/// `hits` on the map at `bytes` as these rules have them (before the mods' multiplier): its
-/// parts worked out with the note speeds, and with only `Bonus::keep` of what they add.
-pub(super) fn parts(bytes: &[u8], p: &Play, b: &Bonus, hits: Hits) -> Option<Parts> {
-    let with = parts_on(bytes, p, b, &b.sv, &b.cancelled, hits)?;
-    if !b.cut() {
-        return Some(with);
+/// A map read one way (which mods osu!'s formula gets, which note speeds): parsed, and its
+/// difficulty worked out once. That is the expensive part of a pp, and none of it depends on
+/// how the play went.
+struct Variant {
+    difficulty: TaikoDifficultyAttributes,
+    formula: GameMods,
+    rate: f64,
+}
+
+impl Variant {
+    fn new(bytes: &[u8], p: &Play, b: &Bonus, (sv, out): (&[Mod], &[Mod])) -> Option<Variant> {
+        let mods = formula_of(p.mods, out, b.memory);
+        let map = formula_map(bytes, p, mods, sv)?;
+        let formula = formula_mods(mods, p.scroll_speed);
+        let attrs = TaikoPerformance::new(&map)
+            .mods(formula.clone())
+            .clock_rate(p.rate)
+            .accuracy(100.0)
+            .misses(0)
+            .calculate()
+            .ok()?;
+        Some(Variant {
+            difficulty: attrs.difficulty,
+            formula,
+            rate: p.rate,
+        })
     }
-    let out: Vec<Mod> = [&b.cancelled[..], &b.speed_formula[..]].concat();
-    let Some(bare) = parts_on(bytes, p, b, &[], &out, hits) else {
-        return Some(with);
-    };
-    let keep = |with: f64, without: f64| {
-        let gain = with - without;
-        without + if gain > 0.0 { b.keep * gain } else { gain }
-    };
-    Some((
-        std::array::from_fn(|i| keep(with.0[i], bare.0[i])),
-        keep(with.1, bare.1),
-        with.2,
-    ))
+
+    fn performance(&self) -> TaikoPerformance<'static> {
+        TaikoPerformance::new(self.difficulty.clone())
+            .mods(self.formula.clone())
+            .clock_rate(self.rate)
+    }
+
+    fn parts(&self, hits: Hits) -> Option<Parts> {
+        let attrs = counted(self.performance(), hits).calculate().ok()?;
+        let max_combo = attrs.difficulty.max_combo;
+        let ss = self
+            .performance()
+            .n300(max_combo)
+            .n100(0)
+            .misses(0)
+            .combo(max_combo)
+            .calculate()
+            .ok()?;
+        Some((
+            [
+                attrs.pp_difficulty,
+                attrs.pp_acc,
+                ss.pp_difficulty,
+                ss.pp_acc,
+            ],
+            attrs.difficulty.stars,
+            max_combo,
+        ))
+    }
+}
+
+/// A map prepared for any number of counts: with the note speeds, and with only
+/// `Bonus::keep` of what they add.
+pub(super) struct Sheet {
+    with: Variant,
+    bare: Option<Variant>,
+    keep: f64,
+}
+
+impl Sheet {
+    pub(super) fn new(bytes: &[u8], p: &Play, b: &Bonus) -> Option<Sheet> {
+        let with = Variant::new(bytes, p, b, (&b.sv, &b.cancelled))?;
+        let bare = b.cut().then(|| {
+            let out: Vec<Mod> = [&b.cancelled[..], &b.speed_formula[..]].concat();
+            Variant::new(bytes, p, b, (&[], &out))
+        });
+        Some(Sheet {
+            with,
+            bare: bare.flatten(),
+            keep: b.keep,
+        })
+    }
+
+    /// `hits` as these rules have them (before the mods' multiplier): the parts worked out with
+    /// the note speeds, and with only `Bonus::keep` of what they add.
+    pub(super) fn parts(&self, hits: &[Hits]) -> Option<Vec<Parts>> {
+        let combo = self.with.difficulty.max_combo;
+        let hits: Vec<Hits> = hits
+            .iter()
+            .map(|&h| match h {
+                Hits::FullCombo { great, ok, miss } => Hits::Counts {
+                    great: great + miss,
+                    ok,
+                    miss: 0,
+                    combo,
+                },
+                other => other,
+            })
+            .collect();
+        let with = hits
+            .iter()
+            .map(|&h| self.with.parts(h))
+            .collect::<Option<Vec<_>>>()?;
+        let Some(bare) = self
+            .bare
+            .as_ref()
+            .and_then(|v| hits.iter().map(|&h| v.parts(h)).collect::<Option<Vec<_>>>())
+        else {
+            return Some(with);
+        };
+        let keep = |with: f64, without: f64| {
+            let gain = with - without;
+            without + if gain > 0.0 { self.keep * gain } else { gain }
+        };
+        Some(
+            with.iter()
+                .zip(&bare)
+                .map(|(with, bare)| {
+                    (
+                        std::array::from_fn(|i| keep(with.0[i], bare.0[i])),
+                        keep(with.1, bare.1),
+                        with.2,
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+/// `hits` on the map at `bytes` as these rules have them (before the mods' multiplier).
+pub(super) fn parts(bytes: &[u8], p: &Play, b: &Bonus, hits: &[Hits]) -> Option<Vec<Parts>> {
+    Sheet::new(bytes, p, b)?.parts(hits)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The calculation as it was before one difficulty serviced every count asked about: each
+    /// count worked the map out again.
+    fn reference_parts(bytes: &[u8], p: &Play, b: &Bonus, hits: Hits) -> Option<Parts> {
+        let on = |sv: &[Mod], out: &[Mod]| -> Option<Parts> {
+            let mods = formula_of(p.mods, out, b.memory);
+            let map = formula_map(bytes, p, mods, sv)?;
+            let base = TaikoPerformance::new(&map)
+                .mods(formula_mods(mods, p.scroll_speed))
+                .clock_rate(p.rate);
+            let attrs = match hits {
+                Hits::Counts {
+                    great,
+                    ok,
+                    miss,
+                    combo,
+                } => base
+                    .clone()
+                    .n300(great)
+                    .n100(ok)
+                    .misses(miss)
+                    .combo(combo)
+                    .calculate(),
+                Hits::Accuracy(acc) => base.clone().accuracy(acc).misses(0).calculate(),
+                Hits::FullCombo { .. } => unreachable!(),
+            }
+            .ok()?;
+            let max_combo = attrs.difficulty.max_combo;
+            let ss = base
+                .n300(max_combo)
+                .n100(0)
+                .misses(0)
+                .combo(max_combo)
+                .calculate()
+                .ok()?;
+            Some((
+                [
+                    attrs.pp_difficulty,
+                    attrs.pp_acc,
+                    ss.pp_difficulty,
+                    ss.pp_acc,
+                ],
+                attrs.difficulty.stars,
+                max_combo,
+            ))
+        };
+        let with = on(&b.sv, &b.cancelled)?;
+        if !b.cut() {
+            return Some(with);
+        }
+        let out: Vec<Mod> = [&b.cancelled[..], &b.speed_formula[..]].concat();
+        let Some(bare) = on(&[], &out) else {
+            return Some(with);
+        };
+        let keep = |with: f64, without: f64| {
+            let gain = with - without;
+            without + if gain > 0.0 { b.keep * gain } else { gain }
+        };
+        Some((
+            std::array::from_fn(|i| keep(with.0[i], bare.0[i])),
+            keep(with.1, bare.1),
+            with.2,
+        ))
+    }
+
+    #[test]
+    fn one_difficulty_for_every_count_gives_the_same_parts_as_one_each() {
+        let mut text = String::from(
+            "osu file format v14\n\n[General]\nMode: 1\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:5\nOverallDifficulty:6\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,300,4,1,0,100,1,0\n200,-80,4,1,0,100,0,0\n\n[HitObjects]\n",
+        );
+        for k in 0..300 {
+            let sound = [0, 2, 8, 0, 4][k % 5];
+            text += &format!("256,192,{},1,{sound},0:0:0:0:\n", 1000 + k * 140);
+        }
+        text += "256,192,60000,2,0,L|356:192,1,100\n";
+        for (mods, rate) in [
+            ("", 1.0),
+            ("HR", 1.0),
+            ("DT", 1.5),
+            ("HD,FL", 1.0),
+            ("EZ", 0.75),
+            ("SL,MZ", 1.0),
+            ("SL,HR,ZZ", 1.2),
+            ("AC,BR", 1.0),
+        ] {
+            let p = Play {
+                great: 280,
+                ok: 14,
+                miss: 7,
+                max_combo: 120,
+                rate,
+                mods: Mods::parse(mods),
+                scroll_speed: 1.3,
+                seed: 7,
+                half: Default::default(),
+            };
+            let b = bonus(p.mods);
+            let counts = Hits::Counts {
+                great: p.great,
+                ok: p.ok,
+                miss: p.miss,
+                combo: p.max_combo,
+            };
+            let asked = [
+                counts,
+                Hits::FullCombo {
+                    great: p.great,
+                    ok: p.ok,
+                    miss: p.miss,
+                },
+                Hits::Accuracy(100.0),
+                Hits::Accuracy(98.0),
+            ];
+            let got = parts(text.as_bytes(), &p, &b, &asked);
+            let first = reference_parts(text.as_bytes(), &p, &b, counts);
+            let combo = first.map(|f| f.2);
+            let want: Option<Vec<Parts>> = (|| {
+                Some(vec![
+                    first?,
+                    reference_parts(
+                        text.as_bytes(),
+                        &p,
+                        &b,
+                        Hits::Counts {
+                            great: p.great + p.miss,
+                            ok: p.ok,
+                            miss: 0,
+                            combo: combo?,
+                        },
+                    )?,
+                    reference_parts(text.as_bytes(), &p, &b, Hits::Accuracy(100.0))?,
+                    reference_parts(text.as_bytes(), &p, &b, Hits::Accuracy(98.0))?,
+                ])
+            })();
+            assert!(want.is_some(), "{mods}: the map works out");
+            assert_eq!(got, want, "{mods}");
+        }
+    }
 
     #[test]
     fn every_acronym_in_the_rules_is_a_mod() {
