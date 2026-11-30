@@ -11,6 +11,7 @@ Linux (Wayland) · Windows · macOS · Android
 [![Download](https://img.shields.io/badge/download-latest-EB452C?style=flat-square)](https://github.com/Lynerrr/taiko-rs/releases/tag/latest)
 [![Website](https://img.shields.io/badge/website-rstaiko.auneu.space-2B2D42?style=flat-square)](https://rstaiko.auneu.space)
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?style=flat-square)](https://discord.gg/6JUm46p9Zz)
+[![Boosty](https://img.shields.io/badge/boosty-support-F15F2C?style=flat-square)](https://boosty.to/taiko.rs)
 [![Build](https://img.shields.io/github/actions/workflow/status/Lynerrr/taiko-rs/release.yml?branch=worktree-taiko-client&style=flat-square&label=build)](https://github.com/Lynerrr/taiko-rs/actions/workflows/release.yml)
 [![Downloads](https://img.shields.io/github/downloads/Lynerrr/taiko-rs/total?style=flat-square&color=438EAD)](https://github.com/Lynerrr/taiko-rs/releases)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-FCB806?style=flat-square)
@@ -84,6 +85,12 @@ You'll need `clang` and the PipeWire headers (or build with `--no-default-featur
 only). The APK is built with `android/build-apk.sh`. The online server is developed separately.
 
 Pull requests build the app, run lint and tests before merging; see [CI checks](docs/ci.md).
+
+## Support
+
+taiko.rs is free and stays free, with nothing locked behind payment. Its servers are paid for out of
+pocket; if you'd like to chip in, it's on [Boosty](https://boosty.to/taiko.rs). Playing, reporting
+bugs and sharing maps help just as much.
 
 ## License
 
