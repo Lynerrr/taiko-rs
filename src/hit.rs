@@ -44,8 +44,9 @@ pub enum Hit {
     Guide(crate::guide::Action),
     /// A button or field of the editor's front door.
     EditorHome(crate::editor::home::Act),
-    /// The main menu's button to our Discord server.
+    /// The main menu's buttons to our Discord server and to supporting the game.
     DiscordServer,
+    Support,
     /// A music button of the main menu or the player, and the player's timeline.
     Music(crate::player::Control),
     MusicBar,

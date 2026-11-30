@@ -1497,6 +1497,7 @@ impl State {
             exit_when_done: std::env::var_os("TAIKO_EXIT_AFTER").is_some(),
             quit: false,
             quit_asked: false,
+            support: None,
             quit_asked_at: None,
             screenshot_due: false,
             smooth: std::env::var_os("TAIKO_STATS")

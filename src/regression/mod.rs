@@ -45,6 +45,7 @@ mod select_look;
 mod select_motion;
 mod song_menu;
 mod store;
+mod support_note;
 mod text_fields;
 mod tja_library;
 mod ui_space;
