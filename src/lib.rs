@@ -135,6 +135,7 @@ mod stars;
 mod store;
 mod stream;
 mod style;
+mod support;
 mod system_font;
 mod tact;
 mod terms;
@@ -817,6 +818,8 @@ struct State {
     quit: bool,
     /// "Exit taiko.rs?" is up (Ctrl+Q, Esc in song select, the window's close button).
     quit_asked: bool,
+    /// The main menu's heart was clicked: what supporting the game means, before Boosty opens.
+    support: Option<support::Note>,
     /// When the exit question came up, for its slide in.
     quit_asked_at: Option<Instant>,
     /// The game crashed last time: its report, offered to copy (`draw_crash`).
@@ -13109,6 +13112,12 @@ impl State {
             }
             return;
         }
+        if self.support_shown() {
+            if !repeat {
+                self.support_key(code);
+            }
+            return;
+        }
         if self
             .pending_restart
             .as_ref()
@@ -16035,6 +16044,9 @@ impl State {
         if self.crash_shown() && !matches!(hit, Hit::Key(KeyCode::KeyC | KeyCode::Escape)) {
             return;
         }
+        if self.support_shown() && !matches!(hit, Hit::Key(KeyCode::Enter | KeyCode::Escape)) {
+            return;
+        }
         // Any click but the chat line itself puts the chat line away.
         if hit != Hit::LobbyChat
             && let Some(s) = self.mp.as_mut()
@@ -16109,11 +16121,7 @@ impl State {
                     self.toast(menu::DISCORD_INVITE.into());
                 }
             }
-            Hit::Support => {
-                if !open_url(menu::SUPPORT_URL) {
-                    self.toast(menu::SUPPORT_URL.into());
-                }
-            }
+            Hit::Support => self.support = Some(support::Note::open(Instant::now())),
             Hit::Music(control) => self.music_control(control),
             Hit::MusicBar => {
                 if let Some(p) = &mut self.player {

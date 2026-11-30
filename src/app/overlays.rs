@@ -14,6 +14,8 @@ pub(crate) enum Layer {
     Quit,
     /// The crash report from the last run.
     Crash,
+    /// What the main menu's heart says before it opens Boosty.
+    Support,
     /// The splash: any key skips it.
     Splash,
     /// The guide's page asking for a drum key.
@@ -49,7 +51,8 @@ pub(crate) enum Layer {
 
 /// Over everything: before a key counts for the play (its offset is brought up to date after
 /// these).
-pub(crate) const OVER_EVERYTHING: [Layer; 3] = [Layer::Shot, Layer::Quit, Layer::Crash];
+pub(crate) const OVER_EVERYTHING: [Layer; 4] =
+    [Layer::Shot, Layer::Quit, Layer::Crash, Layer::Support];
 
 /// Over the screens, top first.
 pub(crate) const OVER_SCREENS: [Layer; 15] = [
@@ -105,7 +108,7 @@ pub(crate) const DRAW_UNDER_TOASTS: [Layer; 8] = [
 ];
 
 /// The layers drawn over everything but the splash, bottom first.
-pub(crate) const DRAW_ON_TOP: [Layer; 2] = [Layer::Crash, Layer::Quit];
+pub(crate) const DRAW_ON_TOP: [Layer; 3] = [Layer::Support, Layer::Crash, Layer::Quit];
 
 impl State {
     /// Draws `layers`, bottom first.
@@ -210,6 +213,12 @@ impl State {
                 }
             }
             Layer::Crash => self.draw_crash(canvas),
+            Layer::Support => {
+                if let Some(note) = &mut self.support {
+                    note.poll();
+                }
+                self.draw_support(canvas, now);
+            }
             Layer::Quit => self.draw_quit(canvas, now),
             _ => {}
         }
@@ -471,6 +480,14 @@ impl State {
                 }
                 if !repeat {
                     self.crash_key(code);
+                }
+            }
+            Layer::Support => {
+                if !self.support_shown() {
+                    return false;
+                }
+                if !repeat {
+                    self.support_key(code);
                 }
             }
             Layer::Splash => {
@@ -978,6 +995,110 @@ impl State {
             false,
         );
     }
+    /// Behind the crash report and the exit question, like any other window over the menu.
+    pub(crate) fn support_shown(&self) -> bool {
+        self.support.is_some() && !self.crash_shown() && !self.quit_asked
+    }
+    /// A key while the support note is up: on to Boosty, or back.
+    pub(crate) fn support_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Digit1 | KeyCode::Numpad1 => {
+                self.support = None;
+                if !open_url(support::URL) {
+                    self.toast(support::URL.into());
+                }
+            }
+            KeyCode::Escape | KeyCode::Backspace | KeyCode::Digit2 | KeyCode::Numpad2 => {
+                self.support = None;
+            }
+            _ => {}
+        }
+    }
+    pub(crate) fn draw_support(&self, c: &mut Canvas, now: Instant) {
+        let Some(note) = self.support.as_ref().filter(|_| self.support_shown()) else {
+            return;
+        };
+        let w = c.width;
+        c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
+        let (bw, bh) = (400.0f32.min(w - 32.0), 182.0);
+        let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
+        c.round_rect(
+            [x, y],
+            [bw, bh],
+            10.0,
+            rgba(0x1d1d27, 1.0),
+            rgba(accent(), 1.0),
+            1.5,
+        );
+        c.text_centered(
+            w / 2.0,
+            y + 18.0,
+            12.0,
+            rgba(0xffffff, 1.0),
+            tr!("Support taiko.rs", "taiko.rs を支援", "Поддержать taiko.rs"),
+        );
+        let room = bw - 32.0;
+        let lines = [
+            tr!(
+                "taiko.rs is free and stays free: no ads, no pay-to-win.",
+                "taiko.rsは無料のまま: 広告なし、課金で有利にもなりません。",
+                "taiko.rs бесплатный и таким останется: без рекламы и pay-to-win."
+            ),
+            tr!(
+                "Server and development: about $35 a month, plus Boosty's fee.",
+                "サーバーと開発: 月に約35ドル + Boostyの手数料。",
+                "Сервер и разработка: около $35 в месяц плюс комиссия Boosty."
+            ),
+            tr!(
+                "If you'd like to help with that, it's on Boosty.",
+                "手伝ってくれる方はBoostyからどうぞ。",
+                "Если хотите помочь с этим, это можно сделать на Boosty."
+            ),
+            tr!(
+                "Supporters get a Discord role. If not, just play!",
+                "支援者にはDiscordのロールを。もちろん遊ぶだけでも大歓迎!",
+                "Поддержавшим роль в Discord. А если нет, просто играйте!"
+            ),
+        ];
+        for (k, line) in lines.iter().enumerate() {
+            let size = Canvas::fit_size(8.0, 6.5, room, line);
+            c.text_centered(
+                w / 2.0,
+                y + 40.0 + 13.0 * k as f32,
+                size,
+                rgba(0xc8c8d8, 1.0),
+                &Canvas::fit(size, room, line),
+            );
+        }
+        let t = now.saturating_duration_since(note.opened).as_secs_f32();
+        support::draw_gauge(c, note, x + 24.0, y + 102.0, bw - 48.0, t);
+        let gap = 10.0;
+        let button = (bw - 36.0 - gap) / 2.0;
+        c.button(
+            x + 18.0,
+            y + 138.0,
+            button,
+            26.0,
+            tr!(
+                "Open Boosty (Enter)",
+                "Boostyを開く (Enter)",
+                "Открыть Boosty (Enter)"
+            ),
+            9.0,
+            hit::Hit::Key(KeyCode::Enter),
+            true,
+        );
+        c.button(
+            x + 18.0 + button + gap,
+            y + 138.0,
+            button,
+            26.0,
+            tr!("Close (Esc)", "閉じる (Esc)", "Закрыть (Esc)"),
+            9.0,
+            hit::Hit::Key(KeyCode::Escape),
+            false,
+        );
+    }
     /// The exit question over everything, sliding down from above the screen.
     pub(crate) fn draw_quit(&self, c: &mut Canvas, now: Instant) {
         if !self.quit_asked {
@@ -1111,6 +1232,7 @@ mod tests {
             Layer::Shot
             | Layer::Quit
             | Layer::Crash
+            | Layer::Support
             | Layer::Splash
             | Layer::GuideBinding
             | Layer::Guide
@@ -1127,7 +1249,7 @@ mod tests {
             | Layer::PresetNaming
             | Layer::ModSelect => 1,
         };
-        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 18);
+        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 19);
     }
 
     /// The overlays don't know which screen is under them: what differs by screen is asked of

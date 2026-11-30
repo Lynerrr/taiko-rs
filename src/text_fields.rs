@@ -7,6 +7,7 @@ impl State {
         if self.shot_view.is_some()
             || self.quit_asked
             || self.crash_shown()
+            || self.support_shown()
             || self.profile.is_some()
             || self.terms.is_some()
             || self.splash.is_some()

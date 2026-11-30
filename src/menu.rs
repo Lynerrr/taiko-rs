@@ -133,7 +133,6 @@ const GOLD: u32 = 0xFFD34D;
 /// Our Discord server.
 pub const DISCORD_INVITE: &str = "https://discord.gg/6JUm46p9Zz";
 const DISCORD_BLURPLE: u32 = 0x5865F2;
-pub const SUPPORT_URL: &str = "https://boosty.to/taiko.rs";
 const SUPPORT_RED: u32 = 0xE0475F;
 /// The face on its button, 16 by 12: `#` white, the rest the button's colour.
 const DISCORD_FACE: [&str; 12] = [
@@ -2308,6 +2307,5 @@ mod tests {
         assert!(DISCORD_FACE.iter().all(|row| row.len() == 16));
         assert!(HEART.iter().all(|row| row.len() == 16));
         assert!(DISCORD_INVITE.starts_with("https://discord.gg/"));
-        assert!(SUPPORT_URL.starts_with("https://"));
     }
 }
