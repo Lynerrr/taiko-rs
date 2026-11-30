@@ -44,6 +44,51 @@ fn menu_icons_share_whole_pixel_edges_without_rounding_text() {
     }
 }
 
+/// The left-to-right extent of everything drawn, in screen pixels.
+fn width(c: &Canvas, scale: f32) -> f32 {
+    let (left, right) = c.shapes.iter().fold((f32::MAX, f32::MIN), |(l, r), shape| {
+        (
+            l.min(shape.center[0] - shape.half[0]),
+            r.max(shape.center[0] + shape.half[0]),
+        )
+    });
+    (right - left) * scale
+}
+
+#[test]
+fn art_growing_in_small_steps_grows_a_screen_pixel_or_two_at_a_time() {
+    let _reset = ResetGrid;
+    render::set_text_grid(None);
+    let scale = 2.25;
+    render::set_art_grid(Some(scale));
+    let widths = |draw: &dyn Fn(&mut Canvas, f32)| -> Vec<f32> {
+        (0..=200)
+            .map(|step| {
+                let mut c = Canvas::default();
+                draw(&mut c, 20.0 + step as f32 * 0.05);
+                assert_aligned(&c, scale);
+                width(&c, scale).round()
+            })
+            .collect()
+    };
+    for item in menu::ITEMS {
+        let note = widths(&|c, r| menu::note(c, item, 90.3, 61.7, r));
+        let icon =
+            widths(&|c, size| style::icon(c, item.icon_art(), [45.3, 35.7], size, 0xffffff, 1.0));
+        for (what, grown) in [("note", note), ("icon", icon)] {
+            for pair in grown.windows(2) {
+                let jump = pair[1] - pair[0];
+                assert!(
+                    (0.0..=2.0).contains(&jump),
+                    "{item:?} {what} went from {} to {} screen pixels wide",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn art_in_a_centred_or_nested_space_lands_on_the_screens_pixel_grid() {
     let _reset = ResetGrid;
