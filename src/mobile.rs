@@ -691,19 +691,23 @@ impl State {
         };
         let speed = format!("{:.2}x", self.cfg.rate);
         let changed = (self.cfg.rate - 1.0).abs() > 1e-6;
-        let buttons: [(&str, Hit, bool, f32); 6] = [
+        let mut buttons: Vec<(&str, Hit, bool, f32)> = vec![
             (&label, Hit::ModsButton, !mods.is_empty(), 1.0),
             ("Random", Hit::Key(KeyCode::F2), false, 1.0),
-            (
+        ];
+        if self.cfg.clear_lamps {
+            buttons.push((
                 tr!("Progress", "進捗", "Прогресс"),
                 Hit::ClearProgress,
                 self.select.clears_open,
                 1.0,
-            ),
-            (&speed, Hit::RateOpen, changed, 0.8),
+            ));
+        }
+        buttons.extend([
+            (speed.as_str(), Hit::RateOpen, changed, 0.8),
             (page, Hit::BoardPage, self.mob.board_open, 1.3),
             (play, Hit::Key(KeyCode::Enter), true, 1.3),
-        ];
+        ]);
         let total: f32 = buttons.iter().map(|b| b.3).sum();
         let unit = (w - 8.0 * (buttons.len() as f32 - 1.0)) / total;
         let mut bx = 0.0;
@@ -1162,8 +1166,10 @@ impl State {
             }
             let is_open = open == Some(g);
             let lead = &self.library[rows[range.start]];
-            for &i in &rows[range.clone()] {
-                self.hasher.want(&self.library, i);
+            if self.cfg.clear_lamps {
+                for &i in &rows[range.clone()] {
+                    self.hasher.want(&self.library, i);
+                }
             }
             if is_open {
                 c.round_rect(
@@ -1183,11 +1189,13 @@ impl State {
                     rgba(0x2a2a38, 1.0),
                 );
             }
-            let lamp = self
-                .select
-                .clears
-                .group(rows[range.clone()].iter().map(|&i| &self.library[i]));
-            crate::clears::draw_lamp(c, lamp, [x + 2.0, sy + 7.0, 6.0, SONG_H - 16.0], 1.0);
+            if self.cfg.clear_lamps {
+                let lamp = self
+                    .select
+                    .clears
+                    .group(rows[range.clone()].iter().map(|&i| &self.library[i]));
+                crate::clears::draw_lamp(c, lamp, [x + 2.0, sy + 7.0, 6.0, SONG_H - 16.0], 1.0);
+            }
             crate::style::note(
                 c,
                 x + 24.0,
@@ -1245,15 +1253,25 @@ impl State {
                 let py = dy + (DIFF_H - SMALL - 6.0) / 2.0;
                 let level = self.library[i].meta.level;
                 let pill = crate::style::map_pill(c, dx + dw - 10.0, py, SMALL, level, found);
-                let lamp = self.library[i]
-                    .known_hash()
-                    .and_then(|hash| self.select.clears.get(hash));
-                crate::clears::draw_lamp(c, lamp, [dx + 2.0, dy + 6.0, 7.0, DIFF_H - 14.0], 1.0);
+                let lamp_room = if self.cfg.clear_lamps {
+                    let lamp = self.library[i]
+                        .known_hash()
+                        .and_then(|hash| self.select.clears.get(hash));
+                    crate::clears::draw_lamp(
+                        c,
+                        lamp,
+                        [dx + 2.0, dy + 6.0, 7.0, DIFF_H - 14.0],
+                        1.0,
+                    );
+                    8.0
+                } else {
+                    0.0
+                };
                 let name = &self.library[i].meta.version;
-                let name = Canvas::fit(MEDIUM, dw - pill - 42.0, name);
+                let name = Canvas::fit(MEDIUM, dw - pill - 34.0 - lamp_room, name);
                 let ny = dy + (DIFF_H - MEDIUM) / 2.0;
                 let col = if on { 0xffffff } else { 0xc8c8d8 };
-                c.text(dx + 20.0, ny, MEDIUM, rgba(col, 1.0), &name);
+                c.text(dx + 12.0 + lamp_room, ny, MEDIUM, rgba(col, 1.0), &name);
                 let top = dy.max(y);
                 let bottom = (dy + DIFF_H).min(y + h);
                 if bottom > top {

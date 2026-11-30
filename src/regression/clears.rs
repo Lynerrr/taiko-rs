@@ -126,7 +126,11 @@ fn existing_scores_fill_lamps_without_accepting_assisted_plays() {
 
 fn client(tag: &str) -> (State, Songs, Instant) {
     let songs = Songs::new(tag, &[maps::basics(), maps::stream(), maps::big_notes()]);
-    let mut state = state_with(harness::config(), songs.entries());
+    let cfg = Config {
+        clear_lamps: true,
+        ..harness::config()
+    };
+    let mut state = state_with(cfg, songs.entries());
     let mut now = Instant::now();
     ready(&mut state, &mut now);
     (state, songs, now)
@@ -376,6 +380,7 @@ fn lamps_and_progress_are_visible_in_every_song_select_layout() {
         let cfg = Config {
             main_menu,
             legacy_menu,
+            clear_lamps: true,
             ..harness::config()
         };
         let mut state = state_with(cfg, songs.entries());
@@ -454,4 +459,52 @@ fn lamps_and_progress_are_visible_in_every_song_select_layout() {
         }
     }
     mobile::phone_for_tests::set(false);
+}
+
+#[test]
+fn lamps_and_progress_stay_hidden_until_turned_on_in_settings() {
+    let songs = Songs::new(
+        "clear-off",
+        &[maps::basics(), maps::stream(), maps::big_notes()],
+    );
+    let mut state = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut state, &mut now);
+    assert!(!state.cfg.clear_lamps);
+    let rows = state.select.rows().to_vec();
+    for &i in &rows[..2] {
+        let hash = state.library[i].hash();
+        state.select.clears.record(hash, Lamp::Perfect);
+    }
+    let failed = rows[2];
+    let hash = state.library[failed].hash();
+    state.select.clears.record(hash, Lamp::Failed);
+    let perfect = render::rgba(Lamp::Perfect.colour(), 1.0);
+    let lamp_shapes = |c: &hit::Canvas| c.shapes.iter().filter(|s| s.fill == perfect).count();
+    let progress_button = |state: &State| {
+        state
+            .hits
+            .iter()
+            .any(|hit| hit.hit == hit::Hit::ClearProgress)
+    };
+
+    let c = frame(&mut state, now);
+    assert_eq!(lamp_shapes(&c), 0);
+    assert!(!progress_button(&state));
+    state.dice_roll = None;
+    state.modifiers_ctrl = true;
+    press(&mut state, KeyCode::F2, now);
+    assert!(
+        state.dice_roll.is_some(),
+        "with lamps off, Ctrl+F2 is the plain random"
+    );
+    state.modifiers_shift = true;
+
+    state.cfg.clear_lamps = true;
+    now += Duration::from_millis(16);
+    let c = frame(&mut state, now);
+    assert!(lamp_shapes(&c) > 0);
+    assert!(progress_button(&state));
+    press(&mut state, KeyCode::F2, now);
+    assert_eq!(state.select.selected(), Some(failed));
 }

@@ -16,7 +16,6 @@ text  150,29   s
 text  125,35   .
 text  116,61   search...
 text   35,63   not played
-text  244,63   Progress
 text  318,63   Sort: artist +1
 text  434,63   Mods
 text   99,64   x
@@ -79,8 +78,7 @@ hit   344,20    105x22   Tab(2)
 hit   457,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
 hit   308,56    110x20   SortList
-hit   234,56     68x20   ClearProgress
-hit    24,54    204x24   TextField
+hit    24,54    278x24   TextField
 hit    30,58     78x16   LensToken(Unplayed)
 hit    24,86    444x34   SongHeader(0)
 hit    44,120   424x22   SongRow(0)

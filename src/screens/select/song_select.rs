@@ -181,12 +181,12 @@ impl Screen for SongSelect {
             }
             // `Hotkey::RefreshSongs`, on whatever key the player gave it.
             () if code == KeyCode::F13 => state.refresh_library(true),
-            () if code == KeyCode::F4 => {
+            () if code == KeyCode::F4 && state.cfg.clear_lamps => {
                 state.select.clears_open = true;
                 state.select.searching = false;
             }
             () if code == KeyCode::F2 => {
-                if state.modifiers_ctrl {
+                if state.modifiers_ctrl && state.cfg.clear_lamps {
                     state.random_clear(state.modifiers_shift);
                 } else if state.modifiers_shift {
                     state.select.random_back();
@@ -870,6 +870,7 @@ fn draw_songs(
     // hashes known: the ones not known yet are worked out off the frame.
     state.grades.refresh(&state.scores);
     state.select.clears.refresh(&state.scores);
+    state.select.clear_lamps = state.cfg.clear_lamps;
     let (stars, rate) = (&state.stars, state.play_speed().0);
     let unknown = std::cell::RefCell::new(Vec::new());
     state.select.scrubbing =

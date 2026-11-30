@@ -710,6 +710,9 @@ pub struct Config {
     /// Song select in the main menu's look shows the library's counts by the search row and the
     /// device line at the bottom (as the classic look always does).
     pub select_info: bool,
+    /// Song select draws a clear lamp by each chart and song and offers the Progress panel.
+    /// Clears are recorded either way.
+    pub clear_lamps: bool,
     /// Song select's cards: their picture's colour fading to grey towards a side.
     pub card_fade: CardFade,
     /// Whether moving taiko.rs's maps out of osu!'s Songs folder was offered already (it's
@@ -1018,6 +1021,7 @@ impl Default for Config {
             song_headings: false,
             original_names: false,
             select_info: false,
+            clear_lamps: false,
             card_fade: CardFade::Off,
             custom_move_asked: false,
             bg_dim_black: true,
@@ -1962,6 +1966,7 @@ impl Config {
                 "song_headings" => cfg.song_headings = v == "true",
                 "original_names" => cfg.original_names = v == "true",
                 "select_info" => cfg.select_info = v == "true",
+                "clear_lamps" => cfg.clear_lamps = v == "true",
                 "card_fade" => cfg.card_fade = CardFade::parse(v).unwrap_or(cfg.card_fade),
                 "bg_dim_black" => cfg.bg_dim_black = v == "true",
                 "interface_hidden" => cfg.interface_hidden = v == "true",
@@ -2518,6 +2523,10 @@ impl Config {
             self.original_names
         ));
         out.push_str(&format!("# song select (main menu look) shows the library's counts and the device line\nselect_info = {}\n", self.select_info));
+        out.push_str(&format!(
+            "# song select shows clear lamps and the Progress panel\nclear_lamps = {}\n",
+            self.clear_lamps
+        ));
         out.push_str(&format!(
             "# song select's cards: their picture's colour fades to grey: off, right (towards the right) or left\ncard_fade = {}\n",
             self.card_fade.key()

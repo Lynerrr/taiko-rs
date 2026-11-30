@@ -175,6 +175,8 @@ song_headings = true
 original_names = false
 # song select (main menu look) shows the library's counts and the device line
 select_info = true
+# song select shows clear lamps and the Progress panel
+clear_lamps = true
 # song select's cards: their picture's colour fades to grey: off, right (towards the right) or left
 card_fade = off
 # song select's order under each heading (sort, title, artist, stars, length, bpm, added, played; desc after it: the other way round)

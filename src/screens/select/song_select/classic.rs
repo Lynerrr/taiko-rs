@@ -24,6 +24,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
     // hashes known: the ones not known yet are worked out off the frame.
     state.grades.refresh(&state.scores);
     state.select.clears.refresh(&state.scores);
+    state.select.clear_lamps = state.cfg.clear_lamps;
     let (stars, rate) = (&state.stars, state.play_speed().0);
     let unknown = std::cell::RefCell::new(Vec::new());
     // 1.0's song select is laid out in the screen's units.
