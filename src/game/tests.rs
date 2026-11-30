@@ -1737,6 +1737,31 @@ fn a_skins_overtime_frames_play_through_the_scare_instead_of_the_bear() {
     assert!((pic.half[0] / pic.half[1] - 4.0 / 3.0).abs() < 1e-3);
 }
 
+#[test]
+fn a_skins_health_bar_is_only_its_own_images() {
+    let mut g = Play::new(Game::new(
+        beatmap::calibration_map(480.0, 0, 16),
+        Arc::new(Track {
+            samples: Vec::new(),
+            rate: 1.0,
+            stream: None,
+        }),
+        None,
+    ));
+    g.set_time(-1000.0);
+    let mut c = Canvas::default();
+    c.sprites[Sprite::HealthBg as usize] = Some([6.0, 0.6]);
+    c.sprites[Sprite::HealthFill as usize] = Some([5.8, 0.5]);
+    g.draw_health(&mut c, 0.0);
+    assert!(!c.shapes.is_empty());
+    assert!(
+        c.shapes
+            .iter()
+            .all(|sh| is_sprite(sh, Sprite::HealthBg) || is_sprite(sh, Sprite::HealthFill)),
+        "a shape of ours over the skin's bar"
+    );
+}
+
 /// 1/4s from 0 ms, triplets from 2880 ms and 1/6s from 6720 ms, at 125 BPM.
 fn rhythm_game(mods: &str) -> Play {
     let mut map = beatmap::calibration_map(480.0, 0, 64);
