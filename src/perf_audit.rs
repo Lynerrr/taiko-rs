@@ -928,7 +928,6 @@ fn a_play_frame_allocates_little() {
     assert!(per_frame <= 26, "{per_frame} allocations per play frame");
 }
 
-
 fn frame_cost_report(name: &str, rows: &[(&'static str, f64)]) {
     let mut scenes: Vec<&'static str> = Vec::new();
     for (scene, _) in rows {
@@ -1177,7 +1176,6 @@ fn song_memory() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
-
 
 /// What a frame's quads ask of the fragment stage on a 1080p target, in screens: the part of each
 /// quad inside its scissor and the screen (`quads`), and of that what a plain shape's outline

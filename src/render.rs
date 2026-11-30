@@ -297,9 +297,11 @@ fn flip_x(sh: &mut Shape) {
     }
 }
 
-/// How far past its box a shape's quad reaches, in pixels, apart from a glow: coverage and the
+/// How far past its box a shape's quad reaches, in pixels, apart from a glow. Coverage and the
 /// images' `inside` test are zero from half a pixel out, so the pixels beyond would only run the
-/// shader to be discarded.
+/// shader to be discarded. Moving the quad's corners changes how the GPU rounds the interpolated
+/// shape coordinates: against a 1.5 px margin some edge pixels come out one or two levels (of 255)
+/// apart (`frames_gpu`, RX 6650 XT), which is accepted for the fill it saves on weak GPUs.
 const QUAD_EDGE_PAD: f32 = 0.5;
 /// The same for a map's, card's or profile picture: one without rounded corners draws its
 /// clamped edge into the margin, so it keeps the pixel and a half it always had.
@@ -1365,13 +1367,11 @@ fn grown_media_height(current: u32, row: u32) -> u32 {
 }
 
 /// The cards' texture's height once strip row `row` must fit: unchanged when it already does,
-/// else doubled (or as tall as that row needs), up to `CARD_SIDE`.
+/// else the next power of two tall enough for that row, up to `CARD_SIDE`.
 fn grown_card_height(current: u32, row: u32) -> u32 {
-    let needed = (row + 1) * CARD_CELL[1];
-    if needed <= current {
-        return current;
-    }
-    (current * 2).max(needed).min(CARD_SIDE[1])
+    ((row + 1) * CARD_CELL[1])
+        .next_power_of_two()
+        .clamp(current, CARD_SIDE[1])
 }
 
 /// What the media and cards' textures take in bytes once `pictures` map picture slots and
@@ -6784,31 +6784,48 @@ mod quad_pad_tests {
     }
 
     #[test]
-    fn a_quads_margin_is_half_a_pixel_except_for_pictures_and_glows() {
+    fn a_quads_margin_adds_a_glows_width_to_the_edge_margin() {
         let ppu = 2.25;
-        assert_eq!(quad_pad_px([8.0, 1.0, 0.0, 0.0], ppu), 0.5);
-        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, GLYPH_BASE + 4.0], ppu), 0.5);
-        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, 12.0], ppu), 0.5);
-        assert_eq!(quad_pad_px([8.0, 0.0, 4.0, 0.0], ppu), 0.5 + 4.0 * ppu);
-        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, -0.0 - 1.0], ppu), 1.5);
-        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, -PICTURE_BASE - 3.0], ppu), 1.5);
-        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, -CARD_BASE - 3.0], ppu), 1.5);
+        assert_eq!(quad_pad_px([8.0, 1.0, 0.0, 0.0], ppu), QUAD_EDGE_PAD);
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, GLYPH_BASE + 4.0], ppu),
+            QUAD_EDGE_PAD
+        );
+        assert_eq!(quad_pad_px([0.0, 0.0, 0.0, 12.0], ppu), QUAD_EDGE_PAD);
+        assert_eq!(
+            quad_pad_px([8.0, 0.0, 4.0, 0.0], ppu),
+            QUAD_EDGE_PAD + 4.0 * ppu
+        );
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, -0.0 - 1.0], ppu),
+            QUAD_PICTURE_PAD
+        );
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, -PICTURE_BASE - 3.0], ppu),
+            QUAD_PICTURE_PAD
+        );
+        assert_eq!(
+            quad_pad_px([0.0, 0.0, 0.0, -CARD_BASE - 3.0], ppu),
+            QUAD_PICTURE_PAD
+        );
     }
 
     #[test]
     fn the_shader_pads_its_quads_by_the_same_rule() {
         let src = shape_shader(crate::system_font::HEIGHT as u32);
         assert!(
-            src.contains("select(1.5, 0.5, inst.params.w >= -0.5)"),
+            src.contains(&format!(
+                "select({QUAD_PICTURE_PAD:?}, {QUAD_EDGE_PAD:?}, inst.params.w >= -0.5)"
+            )),
             "vertex shader and `quad_pad_px` must agree"
         );
         assert!(!src.contains("QUAD_"));
     }
 
-    /// The shader's coverage is `clamp(0.5 - d, 0, 1)`: the pixels the trimmed margin no longer
-    /// reaches are the ones where it is zero, so the picture is the same pixel for pixel.
+    /// The shader's coverage is `clamp(0.5 - d, 0, 1)`: zero from half a pixel out, so the margin
+    /// never cuts off a pixel that is drawn (it could be 0.5, `QUAD_EDGE_PAD`).
     #[test]
-    fn nothing_is_drawn_past_a_plain_shapes_trimmed_quad() {
+    fn a_plain_shapes_quad_reaches_past_everything_it_draws() {
         let ppu = 1.5;
         for half in [[1.0, 1.0], [2.0, 30.0], [48.0, 48.0], [300.0, 4.0]] {
             for radius in [0.0, 1.0, 7.0, 48.0] {
