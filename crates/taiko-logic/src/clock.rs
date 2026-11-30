@@ -265,12 +265,25 @@ pub struct FrameRate {
     /// The screen the queue was last tried on (when it came up): one try a screen, as each
     /// rebuilds the swapchain.
     tried_on: Option<Instant>,
+    /// The frame cap of the last frame. A change of it (the focus lost or back, the pause menu)
+    /// earns a new try: the rate under a cap turns the queue off without saying it doesn't pay.
+    cap: u32,
 }
 
 impl FrameRate {
-    /// Counts a frame of the screen that came up at `screen`; returns the new answer when it
-    /// changes.
-    pub fn frame(&mut self, now: Instant, uncapped: bool, screen: Instant) -> Option<bool> {
+    /// Counts a frame of the screen that came up at `screen`, drawn under frame cap `cap`
+    /// (0 = none); returns the new answer when it changes.
+    pub fn frame(
+        &mut self,
+        now: Instant,
+        uncapped: bool,
+        screen: Instant,
+        cap: u32,
+    ) -> Option<bool> {
+        if cap != self.cap {
+            self.cap = cap;
+            self.tried_on = None;
+        }
         if !uncapped {
             self.window = None;
             self.trying = false;
@@ -538,7 +551,7 @@ mod tests {
         (0..(fps * secs) as u32)
             .filter_map(|_| {
                 *t += step;
-                r.frame(*t, uncapped, screen)
+                r.frame(*t, uncapped, screen, 0)
             })
             .collect()
     }
@@ -570,6 +583,22 @@ mod tests {
             on_screen(&mut r, &mut t, 1900.0, 1.2, true, results),
             [true, false]
         );
+    }
+
+    #[test]
+    fn a_cap_for_a_while_gives_the_queue_a_new_try() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, song), [true]);
+        let step = Duration::from_secs_f64(1.0 / 30.0);
+        let unfocused: Vec<bool> = (0..60)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 30)
+            })
+            .collect();
+        assert_eq!(unfocused, [false]);
+        assert_eq!(on_screen(&mut r, &mut t, 4000.0, 1.2, true, song), [true]);
     }
 
     #[test]
