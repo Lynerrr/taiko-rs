@@ -133,6 +133,8 @@ const GOLD: u32 = 0xFFD34D;
 /// Our Discord server.
 pub const DISCORD_INVITE: &str = "https://discord.gg/6JUm46p9Zz";
 const DISCORD_BLURPLE: u32 = 0x5865F2;
+pub const SUPPORT_URL: &str = "https://boosty.to/taiko.rs";
+const SUPPORT_RED: u32 = 0xE0475F;
 /// The face on its button, 16 by 12: `#` white, the rest the button's colour.
 const DISCORD_FACE: [&str; 12] = [
     "...##......##...",
@@ -147,6 +149,21 @@ const DISCORD_FACE: [&str; 12] = [
     ".######..######.",
     "..###......###..",
     "...#........#...",
+];
+
+const HEART: [&str; 12] = [
+    "..####....####..",
+    ".######..######.",
+    "################",
+    "################",
+    "################",
+    ".##############.",
+    "..############..",
+    "...##########...",
+    "....########....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
 ];
 
 /// A note as pixel art, like the logo: `ART` x `ART` pixels, 0 = none.
@@ -1606,16 +1623,24 @@ pub fn note(c: &mut Canvas, item: Item, x: f32, y: f32, r: f32) {
     draw_note(c, &item.art(), x, y, r, 1.0);
 }
 
-/// The way to our Discord server, in pixels like the notes.
-fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
+/// A small button in pixels like the notes, its right bottom corner at `right`, `bottom`:
+/// where it is, and whether the pointer is on it.
+fn pixel_button(
+    c: &mut Canvas,
+    right: f32,
+    bottom: f32,
+    face: &[&str; 12],
+    colour: u32,
+    hit: Hit,
+) -> ([f32; 4], bool) {
     let px = pixel_size(crate::mobile::pick(1.5, 2.5));
     let (w, h) = (16.0 * px + 12.0, 12.0 * px + 10.0);
     let (x, y) = (right - w, bottom - h);
     let hover = c.hovered(x, y, w, h);
     let fill = if hover {
-        tint(DISCORD_BLURPLE, 0xffffff, 0.15)
+        tint(colour, 0xffffff, 0.15)
     } else {
-        DISCORD_BLURPLE
+        colour
     };
     c.round_rect(
         [x, y],
@@ -1626,14 +1651,14 @@ fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
             if hover {
                 0xffffff
             } else {
-                tint(DISCORD_BLURPLE, 0x000000, 0.3)
+                tint(colour, 0x000000, 0.3)
             },
             1.0,
         ),
         1.0,
     );
     let (left, top) = (x + 6.0, y + 5.0);
-    for (row, line) in DISCORD_FACE.iter().enumerate() {
+    for (row, line) in face.iter().enumerate() {
         for (col, b) in line.bytes().enumerate() {
             if b == b'#' {
                 c.art_rect(
@@ -1646,23 +1671,58 @@ fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
             }
         }
     }
-    c.hit(x, y, w, h, Hit::DiscordServer);
-    if hover {
+    c.hit(x, y, w, h, hit);
+    ([x, y, w, h], hover)
+}
+
+/// The ways to our Discord server and to supporting the game, side by side in the corner:
+/// how much width they take.
+fn draw_corner_buttons(c: &mut Canvas, right: f32, bottom: f32) -> f32 {
+    let gap = 4.0;
+    let (discord, on_discord) = pixel_button(
+        c,
+        right,
+        bottom,
+        &DISCORD_FACE,
+        DISCORD_BLURPLE,
+        Hit::DiscordServer,
+    );
+    let (support, on_support) = pixel_button(
+        c,
+        discord[0] - gap,
+        bottom,
+        &HEART,
+        SUPPORT_RED,
+        Hit::Support,
+    );
+    let label = if on_discord {
+        Some("Discord")
+    } else if on_support {
+        Some(tr!(
+            "Support taiko.rs",
+            "taiko.rs を支援",
+            "Поддержать taiko.rs"
+        ))
+    } else {
+        None
+    };
+    if let Some(label) = label {
         c.text_right(
-            x - 6.0,
-            y + (h - 7.0) / 2.0,
+            support[0] - 6.0,
+            support[1] + (support[3] - 7.0) / 2.0,
             7.0,
             rgba(0xffffff, 1.0),
-            "Discord",
+            label,
         );
     }
+    right - support[0]
 }
 
 fn draw_footer(c: &mut Canvas, f: &Frame) {
     let phone = crate::mobile::active();
     let y0 = crate::mobile::pick(436.0, 424.0);
     let side = crate::mobile::pick(14.0, 0.0);
-    draw_discord(c, c.width - side, crate::mobile::pick(y0 + 32.0, 480.0));
+    let corner = draw_corner_buttons(c, c.width - side, crate::mobile::pick(y0 + 32.0, 480.0));
     let Some(song) = f.song else { return };
     let button_w = crate::mobile::pick(26.0, 50.0);
     let button_h = crate::mobile::pick(24.0, 50.0);
@@ -1670,7 +1730,7 @@ fn draw_footer(c: &mut Canvas, f: &Frame) {
     let song_w = crate::mobile::pick(240.0, 320.0);
     let box_h = crate::mobile::pick(38.0, 56.0);
     // The same size whatever plays: a long name is cut, and the buttons stay put.
-    let w = song_w.min((c.width - 100.0 - (button_w + button_gap) * 4.0).max(120.0));
+    let w = song_w.min((c.width - corner - 64.0 - (button_w + button_gap) * 4.0).max(120.0));
     let song = Canvas::fit(8.0, w - 22.0, song);
     {
         use crate::style::{radius, tone};
@@ -2244,8 +2304,10 @@ mod tests {
     }
 
     #[test]
-    fn the_discord_face_is_16_by_12() {
+    fn the_corner_faces_are_16_by_12() {
         assert!(DISCORD_FACE.iter().all(|row| row.len() == 16));
+        assert!(HEART.iter().all(|row| row.len() == 16));
         assert!(DISCORD_INVITE.starts_with("https://discord.gg/"));
+        assert!(SUPPORT_URL.starts_with("https://"));
     }
 }

@@ -16109,6 +16109,11 @@ impl State {
                     self.toast(menu::DISCORD_INVITE.into());
                 }
             }
+            Hit::Support => {
+                if !open_url(menu::SUPPORT_URL) {
+                    self.toast(menu::SUPPORT_URL.into());
+                }
+            }
             Hit::Music(control) => self.music_control(control),
             Hit::MusicBar => {
                 if let Some(p) = &mut self.player {
