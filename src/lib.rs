@@ -97,6 +97,9 @@ mod od_override;
 mod offline;
 use taiko_proto::online;
 mod card_pictures;
+mod clears;
+#[cfg(all(test, feature = "gpu-tests"))]
+mod frames_gpu;
 mod osudb;
 #[cfg(test)]
 mod perf_audit;
@@ -132,6 +135,7 @@ mod stars;
 mod store;
 mod stream;
 mod style;
+mod support;
 mod system_font;
 mod tact;
 mod terms;
@@ -416,6 +420,15 @@ type HostTransfer = (
 /// What the pp simulator's answer is for: the map, accuracy and misses, speed, mods, scroll speed.
 type SimKey = (std::path::PathBuf, u64, u32, u64, mods::Mods, u64);
 
+/// Empty picture maps the canvas holds while `build_frame` updates the real ones in place: a
+/// shared handle, where `Arc::default()` allocated four of them every frame.
+#[derive(Default)]
+struct EmptySlots {
+    ids: Arc<std::collections::HashMap<String, u32>>,
+    pictures: Arc<std::collections::HashMap<String, (u32, f32)>>,
+    colours: Arc<std::collections::HashMap<String, [f32; 3]>>,
+}
+
 /// Everything the input and render threads share. The render thread holds the lock only while
 /// building a frame (well under a millisecond) and never across a GPU wait, so key presses are
 /// handled — and timestamped — immediately no matter how the swapchain paces frames.
@@ -564,6 +577,9 @@ struct State {
     play_marks: bool,
     /// The answer to `Request::PlayMark` for the solo play going on.
     play_mark: Option<Receiver<Option<String>>>,
+    /// The map of the solo play going on, read for its pp while it's played so that the play's
+    /// end only has its counts left to put through the formula.
+    pp_prepared: Job<Option<pp::Prepared>>,
     /// The server lists `online::TJA_LOBBY_FILES_FEATURE`: as a lobby host we send our TJA
     /// charts to the players without them.
     pub(crate) tja_lobby_files: bool,
@@ -802,6 +818,8 @@ struct State {
     quit: bool,
     /// "Exit taiko.rs?" is up (Ctrl+Q, Esc in song select, the window's close button).
     quit_asked: bool,
+    /// The main menu's heart was clicked: what supporting the game means, before Boosty opens.
+    support: Option<support::Note>,
     /// When the exit question came up, for its slide in.
     quit_asked_at: Option<Instant>,
     /// The game crashed last time: its report, offered to copy (`draw_crash`).
@@ -867,6 +885,7 @@ struct State {
     stream: Option<(usize, usize, Instant)>,
     presence: Option<discord::Activity>,
     presence_at: Option<Instant>,
+    empty_slots: EmptySlots,
     /// Background library scan: result channel and files-read counter.
     scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
     /// The list is up from the cache, and the scan is checking it against the disk.
@@ -1013,12 +1032,25 @@ struct ScoreLink {
 /// How long a score link waits for its map's download.
 const SCORE_LINK_WAIT: Duration = Duration::from_secs(300);
 
-/// A set a `taiko-rs://` map link asked for: being fetched from the website or the mirrors,
-/// then waiting for the player to be in song select to show it.
 struct SetLink {
-    fetch: Job<Result<Option<download::SetInfo>, String>>,
-    /// The set, once the fetch came back (None: nothing knows it).
-    set: Option<download::SetInfo>,
+    custom: bool,
+    id: u32,
+    stage: SetLinkStage,
+}
+
+enum SetLinkStage {
+    Local,
+    Remote(Job<Result<Option<download::SetInfo>, String>>),
+}
+
+#[cfg(test)]
+impl SetLink {
+    fn is_busy(&self) -> bool {
+        match &self.stage {
+            SetLinkStage::Local => false,
+            SetLinkStage::Remote(job) => job.is_busy(),
+        }
+    }
 }
 
 const AUDIO_BUFFERS: [u32; 6] = [64, 128, 256, 512, 1024, 2048];
@@ -1685,30 +1717,19 @@ impl State {
                 self.toast(tr!("opening a score{later}...", "スコアを開いています{later}...", "открываем рекорд{later}..."; [] [later]));
             }
             link::Link::OsuSet(id) => {
-                if self.installed_sets().contains(&id) {
-                    self.play_set(false, id, &id.to_string());
-                    return;
-                }
-                self.open_set_link(move || download::set_by_id(id));
+                self.open_set_link(false, id);
             }
             link::Link::CustomSet(id) => {
-                if self.select.custom_folder.values().any(|&v| v == id) {
-                    self.play_set(true, id, &id.to_string());
-                    return;
-                }
-                self.open_set_link(move || custom::set_by_id(id));
+                self.open_set_link(true, id);
             }
         }
     }
 
-    /// Starts fetching the set a map link asked for, saying so.
-    fn open_set_link(
-        &mut self,
-        fetch: impl FnOnce() -> Result<Option<download::SetInfo>, String> + Send + 'static,
-    ) {
+    fn open_set_link(&mut self, custom: bool, id: u32) {
         self.set_link = Some(SetLink {
-            fetch: Job::spawn(fetch),
-            set: None,
+            custom,
+            id,
+            stage: SetLinkStage::Local,
         });
         let later = if self.in_song() || self.mp.is_some() {
             tr!(
@@ -1823,36 +1844,22 @@ impl State {
         }
     }
 
-    /// Opens a linked set once it's fetched and the player is in song select: the download tab
-    /// shows just that set (song select plays it right away if it's here by then).
+    fn linked_set_here(&self, custom: bool, id: u32) -> bool {
+        self.library.iter().any(|entry| {
+            !self.select.gone.contains(&entry.path)
+                && if custom {
+                    entry
+                        .path
+                        .parent()
+                        .and_then(|dir| self.select.custom_folder.get(dir))
+                        == Some(&id)
+                } else {
+                    entry.set_id() == Some(id)
+                }
+        })
+    }
+
     fn poll_set_link(&mut self) {
-        let Some(l) = &mut self.set_link else {
-            return;
-        };
-        if l.fetch.is_busy() {
-            match l.fetch.poll_ended() {
-                Some(Some(Ok(Some(set)))) => l.set = Some(set),
-                Some(Some(Ok(None))) => {
-                    self.set_link = None;
-                    self.toast(tr!(
-                        "that map isn't there",
-                        "そのマップはありません",
-                        "этой карты нет"; [] []
-                    ));
-                    return;
-                }
-                Some(Some(Err(e))) => {
-                    self.set_link = None;
-                    self.toast(tr!("can't open that map: {e}", "そのマップを開けません: {e}", "не удаётся открыть карту: {e}"; [] [e]));
-                    return;
-                }
-                Some(None) => {
-                    self.set_link = None;
-                    return;
-                }
-                None => return,
-            }
-        }
         let free = (self.scene.is_select()
             || self
                 .scene
@@ -1862,23 +1869,49 @@ impl State {
         if self.scan.is_some() || !free {
             return;
         }
-        let Some(set) = self.set_link.as_ref().and_then(|l| l.set.clone()) else {
+        let Some(mut pending) = self.set_link.take() else {
             return;
         };
-        self.set_link = None;
-        let (custom, id) = (set.custom.is_some(), set.id);
-        let here = if custom {
-            self.select.custom_folder.values().any(|&v| v == id)
-        } else {
-            self.installed_sets().contains(&id)
-        };
-        if here {
-            self.play_set(custom, id, &format!("{} - {}", set.artist, set.title));
-        } else {
-            let title = format!("{} - {}", set.artist, set.title);
-            self.browse.show_opened(set);
-            self.open_download();
-            self.toast(tr!("opening {title}...", "{title}を開いています...", "открываем {title}..."; [] [title]));
+        let (custom, id) = (pending.custom, pending.id);
+        if self.linked_set_here(custom, id) {
+            self.play_set(custom, id, &id.to_string());
+            return;
+        }
+        match &mut pending.stage {
+            SetLinkStage::Local => {
+                // The existing library lookup also resolves website IDs from local manifests.
+                if custom
+                    && !self.library.is_empty()
+                    && (self.custom_asked.is_none() || self.custom_call.is_busy())
+                {
+                    self.set_link = Some(pending);
+                    return;
+                }
+                pending.stage = SetLinkStage::Remote(Job::spawn(move || {
+                    if custom {
+                        custom::set_by_id(id)
+                    } else {
+                        download::set_by_id(id)
+                    }
+                }));
+                self.set_link = Some(pending);
+            }
+            SetLinkStage::Remote(fetch) => match fetch.poll_ended() {
+                None => self.set_link = Some(pending),
+                Some(None) => {}
+                Some(Some(Ok(Some(set)))) => {
+                    let title = format!("{} - {}", set.artist, set.title);
+                    self.browse.show_opened(set);
+                    self.open_download();
+                    self.toast(tr!("opening {title}...", "{title}を開いています...", "открываем {title}..."; [] [title]));
+                }
+                Some(Some(Ok(None))) => {
+                    self.toast(tr!("that map isn't there", "そのマップはありません", "этой карты нет"; [] []));
+                }
+                Some(Some(Err(e))) => {
+                    self.toast(tr!("can't open that map: {e}", "そのマップを開けません: {e}", "не удаётся открыть карту: {e}"; [] [e]));
+                }
+            },
         }
     }
 
@@ -3474,6 +3507,7 @@ impl State {
             }
             Item::ShowFps => c.show_fps.name().into(),
             Item::SelectInfo => on(c.select_info),
+            Item::ClearLamps => on(c.clear_lamps),
             Item::OriginalNames => on(c.original_names),
             Item::Animations => on(c.animations),
             Item::Splash => on(c.splash),
@@ -3829,6 +3863,10 @@ impl State {
             }
             Item::ShowFps => self.cfg.show_fps = self.cfg.show_fps.step(dir),
             Item::SelectInfo => self.cfg.select_info = !self.cfg.select_info,
+            Item::ClearLamps => {
+                self.cfg.clear_lamps = !self.cfg.clear_lamps;
+                self.select.clears_open = false;
+            }
             Item::OriginalNames => self.cfg.original_names = !self.cfg.original_names,
             Item::Animations => self.cfg.animations = !self.cfg.animations,
             Item::Splash => self.cfg.splash = !self.cfg.splash,
@@ -5361,11 +5399,11 @@ impl State {
         let dir = entry
             .and_then(|e| self.library.get(e))
             .and_then(|e| e.path.parent())
-            .filter(|dir| self.cfg.map_skins && !self.select.map_skin_off(dir))
-            .map(Path::to_path_buf);
-        if dir == self.skin_map_seen {
+            .filter(|dir| self.cfg.map_skins && !self.select.map_skin_off(dir));
+        if dir == self.skin_map_seen.as_deref() {
             return;
         }
+        let dir = dir.map(Path::to_path_buf);
         self.skin_map_seen = dir.clone();
         self.skin_map = dir;
         self.request_skin(false);
@@ -5722,12 +5760,15 @@ impl State {
         canvas.text_centered(w / 2.0, h / 2.0 + 14.0, 9.0, rgba(0x9a9ab0, a), &to);
     }
 
+    /// Whether the Discord status is checked on this frame (`update_presence`).
+    fn presence_due(&self) -> bool {
+        self.presence_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+    }
+
     /// Keeps the Discord status in line with what's on screen (checked about once a second).
     fn update_presence(&mut self) {
-        if self
-            .presence_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
+        if !self.presence_due() {
             return;
         }
         self.presence_at = Some(Instant::now());
@@ -7158,6 +7199,9 @@ impl State {
             dd.wheel(notches);
             return;
         }
+        if self.scene.is_select() && self.select.clears_open {
+            return;
+        }
         // The wheel over the sort and filter panel doesn't scroll the list under it (beside it,
         // it does: to see what the filters left).
         if self.scene.is_select() && self.select.lens_ui.is_some() {
@@ -7675,6 +7719,9 @@ impl State {
     /// osu!'s right-click scrolling. The selection stays. Released without moving, it opens the
     /// row's menu; on the scrollbar, it goes there.
     fn right_button(&mut self, pressed: bool) {
+        if self.scene.is_select() && self.select.clears_open {
+            return;
+        }
         // A click that wakes the idle screen does nothing else, its release neither.
         if pressed {
             if self.idle.input(Instant::now()) {
@@ -8608,6 +8655,7 @@ impl State {
                                     password,
                                     email: Some(email),
                                     code,
+                                    device: online::install_id(),
                                 },
                             );
                         }
@@ -8639,6 +8687,7 @@ impl State {
                                 online::Request::Login {
                                     name: user,
                                     password,
+                                    device: online::install_id(),
                                 },
                             );
                         }
@@ -9363,7 +9412,13 @@ impl State {
                 menu.account = Some(self.cfg.online_user.clone());
                 menu.user = self.cfg.online_user.clone();
                 let token = self.cfg.online_token.clone();
-                menu.account_call(&self.cfg.online_server, online::Request::WhoAmI { token });
+                menu.account_call(
+                    &self.cfg.online_server,
+                    online::Request::WhoAmI {
+                        token,
+                        device: online::install_id(),
+                    },
+                );
             }
         }
         if let Some(rx) = &menu.account_request {
@@ -9546,15 +9601,20 @@ impl State {
         }
         let token = self.cfg.online_token.clone();
         let name = self.cfg.online_user.clone();
-        self.server_move =
-            Job::spawn(
-                move || match online::call(&server, online::Request::WhoAmI { token }) {
-                    Ok(online::Reply::Account { name: answered, .. }) if answered == name => {
-                        Some((from, server))
-                    }
-                    _ => None,
+        self.server_move = Job::spawn(move || {
+            match online::call(
+                &server,
+                online::Request::WhoAmI {
+                    token,
+                    device: online::install_id(),
                 },
-            );
+            ) {
+                Ok(online::Reply::Account { name: answered, .. }) if answered == name => {
+                    Some((from, server))
+                }
+                _ => None,
+            }
+        });
     }
 
     /// Goes to the address the server moved to, once it answered: saved as the game's server,
@@ -9615,6 +9675,7 @@ impl State {
     /// Indexes the library by set and by folder, and lists its folders (all and taiko.rs's own),
     /// so per-message and periodic lookups don't walk 40k entries.
     fn rebuild_library_indices(&mut self) {
+        self.installed_sets = None;
         self.library_by_set.clear();
         self.library_by_folder.clear();
         let mut folders = Vec::new();
@@ -9649,6 +9710,7 @@ impl State {
     }
 
     fn extend_library_indices(&mut self, start: usize) {
+        self.installed_sets = None;
         if self.library_indexed_len != start || start > self.library.len() {
             self.rebuild_library_indices();
             return;
@@ -9685,6 +9747,7 @@ impl State {
     /// Marks the library indices out of date after an entry was replaced or moved in place
     /// (its set or folder may differ): the next `ensure_library_indices` rebuilds them.
     fn invalidate_library_indices(&mut self) {
+        self.installed_sets = None;
         self.library_indexed_len = usize::MAX;
         self.journey.invalidate_library_index();
     }
@@ -11392,6 +11455,7 @@ impl State {
             || self.random_setup.is_some()
             || self.universe_setup.is_some()
             || self.select.menu.is_some()
+            || self.select.clears_open
             || self.in_settings()
             || self.scene.screen().is_some_and(|s| s.covers_social_tab());
         let middle = if self.on_menu() {
@@ -11407,6 +11471,9 @@ impl State {
     /// cards and the banner (they show it sharp). On the way between the menu and song select it
     /// blurs and clears with the camera. Legacy and the phone layout keep it sharp.
     pub(crate) fn background_blur(&self) -> f32 {
+        if self.shot_view.is_some() {
+            return 0.0;
+        }
         let look = !self.select.legacy
             && !self.select.classic
             && !mobile::active()
@@ -13012,6 +13079,40 @@ impl State {
         1.0 - (1.0 - (ms / QUIT_SLIDE_MS).min(1.0)).powi(3)
     }
 
+    pub(crate) fn focus_gained(&mut self, now: Instant) {
+        self.focused = true;
+        self.focus_seen = true;
+        self.apply_volume();
+        self.focus_back(now);
+    }
+
+    /// A real (not synthetic) key press from the window.
+    pub(crate) fn press_from_window(
+        &mut self,
+        code: KeyCode,
+        logical: &winit::keyboard::Key,
+        repeat: bool,
+        text: Option<&str>,
+        at: Instant,
+        window: Option<&Window>,
+    ) {
+        // Only the window with the keyboard focus gets real presses. On Windows winit reports
+        // the focus lost when an overlay or a notification only greys the title bar
+        // (WM_NCACTIVATE) and never reports it back: dropping presses while "unfocused" lost
+        // every key until the next Alt+Tab.
+        if !self.focused {
+            self.focus_gained(at);
+        }
+        // Alt+Tab (switching windows) isn't a Tab press for the game.
+        if self.modifiers_alt && code == KeyCode::Tab {
+            return;
+        }
+        if ime_has_key(logical, &self.ime_preedit) {
+            return;
+        }
+        self.key(code, repeat, text, at, window);
+    }
+
     /// A key press: the player's own hotkeys (`keys::Bindings`) turned into the keys the game
     /// knows them by, then `key_inner`.
     fn key(
@@ -13042,6 +13143,12 @@ impl State {
         if self.crash_shown() {
             if !repeat {
                 self.crash_key(code);
+            }
+            return;
+        }
+        if self.support_shown() {
+            if !repeat {
+                self.support_key(code);
             }
             return;
         }
@@ -13515,10 +13622,10 @@ impl State {
 
         // The pictures the last frame drew, then the ones the renderer has for this one.
         // Drop the canvas handles first so `Arc::make_mut` updates slot and colour maps in place.
-        canvas.avatar_slots = std::sync::Arc::default();
-        canvas.picture_slots = std::sync::Arc::default();
-        canvas.card_slots = std::sync::Arc::default();
-        canvas.card_colours = std::sync::Arc::default();
+        canvas.avatar_slots = Arc::clone(&self.empty_slots.ids);
+        canvas.picture_slots = Arc::clone(&self.empty_slots.pictures);
+        canvas.card_slots = Arc::clone(&self.empty_slots.ids);
+        canvas.card_colours = Arc::clone(&self.empty_slots.colours);
         self.avatars.update(&canvas.avatars_wanted);
         let picture_dir = self.picture_dir();
         // The banner first, then the cards' strips, within one frame's budget for the GPU.
@@ -13809,7 +13916,12 @@ impl State {
         let preview_target = self.preview_target();
         let lobby_download = self.lobby_download_status();
         let lobby_host = self.mp.as_ref().is_some_and(|s| s.is_host() && !s.in_match);
-        let size_label = format!("Playfield {}", self.playfield_label());
+        // Only the fullscreen preview reads it.
+        let size_label = if self.scene.screen_is::<Preview>() {
+            format!("Playfield {}", self.playfield_label())
+        } else {
+            String::new()
+        };
         // A test play that couldn't load (or ended up in song select) goes back to its editor.
         if self.editor_back.is_some() && self.scene.is_select() {
             let why = std::mem::take(&mut self.status);
@@ -14650,11 +14762,12 @@ impl State {
             Vec::new()
         };
         let maps = main_maps(self.library.iter().filter(|e| {
-            if custom {
-                e.path.parent().is_some_and(|d| custom_folders.contains(&d))
-            } else {
-                e.set_id() == Some(id)
-            }
+            !self.select.gone.contains(&e.path)
+                && if custom {
+                    e.path.parent().is_some_and(|d| custom_folders.contains(&d))
+                } else {
+                    e.set_id() == Some(id)
+                }
         }));
         if maps.is_empty() {
             self.toast(format!("{name} isn't in your songs"));
@@ -15041,6 +15154,10 @@ impl State {
                 "a screenshot",
                 self.shot_upload.is_some()
                     || self.shot_view.as_ref().is_some_and(|v| v.rx.is_busy()),
+            ),
+            (
+                "a map link",
+                self.set_link.as_ref().is_some_and(SetLink::is_busy),
             ),
             (
                 "a score link",
@@ -15961,6 +16078,9 @@ impl State {
         if self.crash_shown() && !matches!(hit, Hit::Key(KeyCode::KeyC | KeyCode::Escape)) {
             return;
         }
+        if self.support_shown() && !matches!(hit, Hit::Key(KeyCode::Enter | KeyCode::Escape)) {
+            return;
+        }
         // Any click but the chat line itself puts the chat line away.
         if hit != Hit::LobbyChat
             && let Some(s) = self.mp.as_mut()
@@ -15988,6 +16108,17 @@ impl State {
                 }
             }
             Hit::Key(code) => self.button_key(code, window),
+            Hit::RandomClear(failed) => self.random_clear(failed),
+            Hit::ClearProgress => {
+                self.select.clears_open = !self.select.clears_open;
+                if self.select.clears_open {
+                    self.select.searching = false;
+                }
+                self.select.menu = None;
+                self.select.lens_ui = None;
+                self.select.picker = None;
+            }
+            Hit::ClearPanel => {}
             Hit::Tab(i) => self.goto_tab(i),
             Hit::MenuItem(i) => self.menu_click(i),
             Hit::MedalTab(tab) => {
@@ -16024,6 +16155,7 @@ impl State {
                     self.toast(menu::DISCORD_INVITE.into());
                 }
             }
+            Hit::Support => self.support = Some(support::Note::open(Instant::now())),
             Hit::Music(control) => self.music_control(control),
             Hit::MusicBar => {
                 if let Some(p) = &mut self.player {

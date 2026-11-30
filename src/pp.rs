@@ -11,6 +11,11 @@ pub fn play_pp(path: &Path, p: &Play) -> Option<f64> {
     logic::play_pp(&read(path)?, p)
 }
 
+/// `logic::prepare` on the map at `path`.
+pub fn prepare(path: &Path, p: &Play) -> Option<Prepared> {
+    logic::prepare(&read(path)?, p)
+}
+
 pub fn breakdown(path: &Path, p: &Play) -> Option<Breakdown> {
     logic::breakdown(&read(path)?, p)
 }

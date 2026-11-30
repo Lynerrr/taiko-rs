@@ -230,6 +230,10 @@ impl<'a> ListLayout<'a> {
 }
 
 pub struct Select {
+    pub(crate) clears: crate::clears::Progress,
+    pub(crate) clears_open: bool,
+    /// `Config::clear_lamps`, copied in each frame.
+    pub(crate) clear_lamps: bool,
     pub filter: String,
     /// The search box has the keys (clicked, or Ctrl+F): everything typed goes into it.
     pub searching: bool,
@@ -672,6 +676,9 @@ impl Select {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9e37_79b9_7f4a_7c15);
         Select {
+            clears: Default::default(),
+            clears_open: false,
+            clear_lamps: false,
             list_share: LIST_SHARE.2,
             height: crate::render::VIRTUAL_HEIGHT,
             banner: false,
@@ -2040,6 +2047,37 @@ impl Select {
         self.enter_song(start, library);
     }
 
+    pub(crate) fn random_clear(&mut self, library: &[Entry], failed: bool) -> bool {
+        let mut choices: Vec<usize> = self
+            .visible
+            .iter()
+            .enumerate()
+            .filter_map(|(row, &i)| {
+                let lamp = self.clears.get(library[i].hash());
+                (lamp == failed.then_some(crate::clears::Lamp::Failed)).then_some(row)
+            })
+            .collect();
+        if choices.is_empty() {
+            return false;
+        }
+        if choices.len() > 1 {
+            choices.retain(|&row| row != self.cursor);
+        }
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        let pick = (self.rng.wrapping_mul(0x2545_f491_4f6c_dd1d) % choices.len() as u64) as usize;
+        if let Some(&here) = self.visible.get(self.cursor) {
+            self.random_history.push(here);
+        }
+        self.hardest_pending = None;
+        self.set_cursor(choices[pick]);
+        self.open_cursor_section();
+        self.remember_selection(library);
+        self.follow_selection();
+        true
+    }
+
     /// Selects the song containing row `row`: the difficulty last picked there this session,
     /// else its hardest.
     pub fn enter_song(&mut self, row: usize, library: &[Entry]) {
@@ -2624,6 +2662,14 @@ impl Select {
                     &crate::style::FOLDER,
                     tr!("COLLECTION", "コレクション", "КОЛЛЕКЦИЯ"),
                 ),
+            ));
+        }
+        if self.clear_lamps {
+            buttons.push((
+                vec![tr!("Progress", "進捗", "Прогресс").to_string()],
+                Hit::ClearProgress,
+                self.clears_open,
+                (&crate::style::SORT, ""),
             ));
         }
         let width = |label: &str, caption: &str| {
@@ -3418,6 +3464,22 @@ impl Select {
                         self.draw_set_card(c, e, card, open, light, &mut covers);
                     }
                     c.hit(x0, y, rw, *rh, Hit::SongHeader(g.start));
+                    if self.clear_lamps {
+                        // The grade closure queues unknown hashes, which the set's lamp needs.
+                        for &i in &self.visible[g.clone()] {
+                            let _ = grade(&library[i]);
+                        }
+                        let lamp = self
+                            .clears
+                            .group(self.visible[g.clone()].iter().map(|&i| &library[i]));
+                        let lamp_x = if legacy { 21.0 } else { x0 + 2.0 };
+                        crate::clears::draw_lamp(
+                            c,
+                            lamp,
+                            [lamp_x, y + 6.0, if legacy { 4.0 } else { 5.0 }, rh - 16.0],
+                            1.0,
+                        );
+                    }
                     // Legacy: a note for the song, as on the main menu: a don for taiko maps, a
                     // kat for converts; the open song's bigger and lit. A card has its picture.
                     if legacy {
@@ -3668,6 +3730,11 @@ impl Select {
                         let bar = crate::style::role::rating_mark(rating);
                         let lit = if selected { 1.0 } else { DIFF_BAR_DIM };
                         c.rect(dl, y + 3.0, 3.0, rh - 9.0, rgba(bar, lit * a));
+                    }
+                    if self.clear_lamps {
+                        let lamp = e.known_hash().and_then(|hash| self.clears.get(hash));
+                        let lamp_x = if legacy { dl + 1.0 } else { dl - 8.0 };
+                        crate::clears::draw_lamp(c, lamp, [lamp_x, y + 3.0, 5.0, rh - 9.0], a);
                     }
                     if legacy {
                         c.rect(52.0, y + rh - 2.0, lw - 36.0, 1.0, rgba(0x1d1d27, a));

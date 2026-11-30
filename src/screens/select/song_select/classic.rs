@@ -23,6 +23,8 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
     // Each row's letter from the plays (worked out again only when they change), by the map
     // hashes known: the ones not known yet are worked out off the frame.
     state.grades.refresh(&state.scores);
+    state.select.clears.refresh(&state.scores);
+    state.select.clear_lamps = state.cfg.clear_lamps;
     let (stars, rate) = (&state.stars, state.play_speed().0);
     let unknown = std::cell::RefCell::new(Vec::new());
     // 1.0's song select is laid out in the screen's units.
@@ -36,7 +38,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
     // Under the open sort and filter panel nothing lights up for the pointer: it's on the
     // panel, drawn over all this.
     let pointer = canvas.mouse;
-    if state.select.lens_ui.is_some() {
+    if state.select.lens_ui.is_some() || state.select.clears_open {
         canvas.mouse = (f32::MIN, f32::MIN);
     }
     if phone {
@@ -350,6 +352,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
     if let Some(ask) = &state.select.moving {
         super::super::move_custom::draw_move_ask(canvas, ask);
     }
+    state.draw_clear_progress(canvas);
     if state.cfg.drum_menus {
         state.select_rows = drum_nav::Rows::of(canvas);
         state.select_zone = state.select_zone.within(&state.select_rows);

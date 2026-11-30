@@ -10,6 +10,9 @@ pub type HitBox = crate::render::HitBox<Hit>;
 /// Something clickable drawn this frame, for mouse navigation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
+    RandomClear(bool),
+    ClearProgress,
+    ClearPanel,
     /// A button that does what this key does.
     Key(winit::keyboard::KeyCode),
     /// The interface editor: its panel (which only stops clicks), a part's row and its show /
@@ -41,8 +44,9 @@ pub enum Hit {
     Guide(crate::guide::Action),
     /// A button or field of the editor's front door.
     EditorHome(crate::editor::home::Act),
-    /// The main menu's button to our Discord server.
+    /// The main menu's buttons to our Discord server and to supporting the game.
     DiscordServer,
+    Support,
     /// A music button of the main menu or the player, and the player's timeline.
     Music(crate::player::Control),
     MusicBar,

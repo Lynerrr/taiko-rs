@@ -22,6 +22,20 @@ pub const DEFAULT_SERVER: &str = "tls://130.78.31.127:17801";
 pub const TLS_SCHEME: &str = "tls://";
 /// The website (profiles at /u/<name>).
 pub const WEBSITE: &str = "https://rstaiko.auneu.space";
+static INSTALL_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the random ID of this install (`Config::install_id`) that logins, session checks and
+/// the social connection send as `device`, so the server can tell which accounts are played on
+/// one install. Only the first call counts.
+pub fn set_install_id(id: String) {
+    let _ = INSTALL_ID.set(id);
+}
+
+/// None until `set_install_id`: tests and tools send no install ID.
+pub fn install_id() -> Option<String> {
+    INSTALL_ID.get().cloned()
+}
+
 /// Longest request or reply line (a lobby list of a few hundred rooms fits easily).
 const MAX_LINE: u64 = 1 << 20;
 
@@ -42,10 +56,14 @@ pub enum Request {
         email: Option<String>,
         #[serde(default)]
         code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
     },
     Login {
         name: String,
         password: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
     },
     /// A forgotten password: `who` is the name or the email. Without `code` one is mailed to the
     /// account's email (`Reply::CodeSent`); with it and the new `password`, the password is
@@ -68,6 +86,8 @@ pub enum Request {
     /// Checks a saved session token.
     WhoAmI {
         token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
     },
     Logout {
         token: String,
@@ -98,6 +118,8 @@ pub enum Request {
     /// stays open, the game sending `Up` lines and the server `Down` lines.
     Connect {
         token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
     },
     /// A solo play of `map` at `rate` starting, to a server listing `PLAY_MARK_FEATURE`
     /// (`Reply::PlayMark`).
@@ -1880,6 +1902,7 @@ impl Social {
                     &server,
                     Request::Connect {
                         token: token.clone(),
+                        device: install_id(),
                     },
                 ) {
                     Ok(r) => r,

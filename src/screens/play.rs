@@ -615,6 +615,25 @@ impl Screen for PlayScreen {
             let t = plan.times.pop().unwrap();
             self.out.capture = Some(format!("play-{t:.0}.png"));
         }
+        if done
+            && game.record()
+            && self.from.is_none()
+            && !state.auto
+            && game.replay().is_none()
+            && state.editor_back.is_none()
+            && crate::clears::eligible(game.mods())
+            && let Some(lamp) = crate::clears::Lamp::of(
+                game.failed(),
+                game.stats().great,
+                game.stats().ok,
+                game.stats().miss,
+            )
+        {
+            state
+                .select
+                .clears
+                .record(state.library[self.entry].hash(), lamp);
+        }
         if done && state.editor_back.is_some() {
             // A test play has no results: back to the editor.
             self.out.test_over = true;
@@ -740,7 +759,16 @@ impl Screen for PlayScreen {
                     seed: game.seed(),
                     timeline: game.take_timeline(),
                 };
-                let pp = pp::play_pp(&e.path, &replay.pp_play());
+                let finished = replay.pp_play();
+                let prepared = state
+                    .pp_prepared
+                    .wait()
+                    .flatten()
+                    .filter(|ready| ready.is_for(&finished));
+                let pp = match prepared {
+                    Some(ready) => ready.breakdown(&finished).map(|b| b.pp),
+                    None => pp::play_pp(&e.path, &finished),
+                };
                 results.pp = pp.filter(|_| results.no_pp.is_none());
                 if pp.is_none() && results.no_pp.is_none() {
                     results.no_pp = Some("the map couldn't be rated");

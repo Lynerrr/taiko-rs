@@ -54,6 +54,17 @@ impl Screen for SongSelect {
             window,
             at,
         } = key;
+        if state.select.clears_open {
+            if repeat {
+                return;
+            }
+            if matches!(code, KeyCode::Escape | KeyCode::F4) {
+                state.select.clears_open = false;
+            } else if code == KeyCode::F2 && state.modifiers_ctrl {
+                state.random_clear(state.modifiers_shift);
+            }
+            return;
+        }
         // Any key closes the row menu; Esc does nothing else.
         if state.select.menu.take().is_some() && code == KeyCode::Escape {
             return;
@@ -170,8 +181,14 @@ impl Screen for SongSelect {
             }
             // `Hotkey::RefreshSongs`, on whatever key the player gave it.
             () if code == KeyCode::F13 => state.refresh_library(true),
+            () if code == KeyCode::F4 && state.cfg.clear_lamps => {
+                state.select.clears_open = true;
+                state.select.searching = false;
+            }
             () if code == KeyCode::F2 => {
-                if state.modifiers_shift {
+                if state.modifiers_ctrl && state.cfg.clear_lamps {
+                    state.random_clear(state.modifiers_shift);
+                } else if state.modifiers_shift {
                     state.select.random_back();
                 } else {
                     state.select.random(&state.library);
@@ -411,7 +428,7 @@ fn draw_menu(state: &mut State, canvas: &mut Canvas, frame: &Frame, layer: Layer
     }
     // The camera has moved on: the menu goes the other way.
     if let Layer::Front { cam, .. } = layer {
-        let dx = -cam * canvas.width;
+        let dx = render::snap_art_delta(-cam * canvas.width);
         canvas.transform_since(start, [0.0, 0.0], 1.0, dx, 0.0);
     }
 }
@@ -852,6 +869,8 @@ fn draw_songs(
     // Each row's letter from the plays (worked out again only when they change), by the map
     // hashes known: the ones not known yet are worked out off the frame.
     state.grades.refresh(&state.scores);
+    state.select.clears.refresh(&state.scores);
+    state.select.clear_lamps = state.cfg.clear_lamps;
     let (stars, rate) = (&state.stars, state.play_speed().0);
     let unknown = std::cell::RefCell::new(Vec::new());
     state.select.scrubbing =
@@ -862,7 +881,7 @@ fn draw_songs(
     // Under the open sort and filter panel nothing lights up for the pointer: it's on the
     // panel, drawn over all this.
     let pointer = canvas.mouse;
-    if state.select.lens_ui.is_some() {
+    if state.select.lens_ui.is_some() || state.select.clears_open {
         canvas.mouse = (f32::MIN, f32::MIN);
     }
     let left_start = canvas.shapes.len();
@@ -1339,6 +1358,7 @@ fn draw_songs(
     if let Some(ask) = &state.select.moving {
         super::move_custom::draw_move_ask(canvas, ask);
     }
+    state.draw_clear_progress(canvas);
     if state.cfg.drum_menus {
         state.select_rows = drum_nav::Rows::of(canvas);
         state.select_zone = state.select_zone.within(&state.select_rows);
@@ -1374,7 +1394,8 @@ pub(crate) const BG_FADE_MS: f32 = 400.0;
 /// Song select in the main menu's look on a computer, animations on: its picture behind
 /// leans and arrives (`background_lean`, `background_arrive`).
 fn moving_backdrop(state: &State) -> bool {
-    !state.select.legacy
+    state.shot_view.is_none()
+        && !state.select.legacy
         && !state.select.classic
         && !mobile::active()
         && state.scene.is_select()

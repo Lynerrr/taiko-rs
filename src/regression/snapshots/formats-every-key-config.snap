@@ -151,12 +151,13 @@ notify_requests = false
 mp_name = tester
 mp_port = 7788
 mp_address = 10.0.0.2:7777
-# online server (accounts, lobbies) and your saved login there
+# online server (accounts, lobbies) and the account logged in there
 online_server = example.org:7800
 online_user = someone
-online_token = abc123
 # the version of the terms you agreed to (0: none yet)
 terms_version = 3
+# a random ID of this install, sent with logins (made again if removed)
+install_id = 0123456789abcdef0123456789abcdef
 # with vsync, draw notes where they'll be once the frame is on screen; ms added to that
 vsync_compensation = false
 vsync_tune_ms = -12
@@ -181,6 +182,8 @@ song_headings = true
 original_names = true
 # song select (main menu look) shows the library's counts and the device line
 select_info = true
+# song select shows clear lamps and the Progress panel
+clear_lamps = true
 # song select's cards: their picture's colour fades to grey: off, right (towards the right) or left
 card_fade = left
 # song select's order under each heading (sort, title, artist, stars, length, bpm, added, played; desc after it: the other way round)

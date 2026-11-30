@@ -609,7 +609,7 @@ thread_local! {
     static ARTS: RefCell<HashMap<u32, Rects>> = RefCell::new(HashMap::new());
 }
 
-/// A pixel note `r` in radius in `col` at (`x`, `y`), its pixels whole screen pixels. `lit`: the
+/// A pixel note `r` in radius in `col` at (`x`, `y`), its pixels' edges on whole screen pixels. `lit`: the
 /// chosen one, with a soft glow of its colour close round it; otherwise it's dimmed to
 /// `brightness`.
 pub fn note(c: &mut Canvas, x: f32, y: f32, r: f32, col: u32, lit: bool, brightness: f32) {
@@ -617,9 +617,9 @@ pub fn note(c: &mut Canvas, x: f32, y: f32, r: f32, col: u32, lit: bool, brightn
         c.glow(x, y, r * 1.7, r * 0.6, rgba(col, 0.35));
     }
     let start = c.shapes.len();
-    let px = pixel_size(r / SMALL_R);
+    let px = render::art_pixel_size(r / SMALL_R);
     let half = SMALL as f32 * px / 2.0;
-    let (left, top) = (snap_to_grid(x - half), snap_to_grid(y - half));
+    let (left, top) = (x - half, y - half);
     // A disc of the note's own colour under the pixels: where two rectangles meet, any seam shows
     // the same colour.
     let mid = [left + SMALL_MID * px, top + SMALL_MID * px];
@@ -635,7 +635,7 @@ pub fn note(c: &mut Canvas, x: f32, y: f32, r: f32, col: u32, lit: bool, brightn
         let mut arts = arts.borrow_mut();
         let rects = arts.entry(col).or_insert_with(|| merged(&small_art(col)));
         for &(rx, ry, rw, rh, colour) in rects.iter() {
-            c.rect(
+            c.art_rect(
                 left + rx as f32 * px,
                 top + ry as f32 * px,
                 rw as f32 * px,
@@ -969,8 +969,8 @@ pub fn icon(
     if alpha <= 0.0 || size <= 0.0 {
         return;
     }
-    let px = pixel_size(size / 16.0);
-    let (left, top) = (snap_to_grid(cx - 8.0 * px), snap_to_grid(cy - 8.0 * px));
+    let px = render::art_pixel_size(size / 16.0);
+    let (left, top) = (cx - 8.0 * px, cy - 8.0 * px);
     ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
         let rects = icons
@@ -978,7 +978,7 @@ pub fn icon(
             .or_insert_with(|| icon_rects(icon));
         for (fill, by) in [(rgba(0x000000, 0.55 * alpha), px), (rgba(col, alpha), 0.0)] {
             for &(x, y, w, h) in rects.iter() {
-                c.rect(
+                c.art_rect(
                     left + x as f32 * px + by,
                     top + y as f32 * px + by,
                     w as f32 * px,

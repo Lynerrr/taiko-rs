@@ -1,0 +1,83 @@
+text  723,7    log in
+text  778,7    what's new
+text   32,33   click to search...
+text  215,33   ctrl+f
+text  272,33   Progress
+text  340,33   SORT
+text  361,33   artist
+text   34,54   low-od
+text   33,66   Regression  |  mapped by tests
+text  367,82   1.21
+text   45,83   low-od
+text   43,100  big-notes
+text  367,100  1.93
+text   41,117  high-od
+text  366,117  2.72
+text  366,134  3.08
+text   40,135  basics
+text  420,143  basics
+text   39,152  stream
+text  366,152  4.90
+text  420,157  Regression
+text  791,172  3.08
+text  425,173  basics
+text  473,173  by
+text  491,173  tests
+text  701,174  NOT SUBMITTED
+text  433,197  5.0
+text  539,197  200
+text  656,197  0:09
+text  752,197  64
+text  420,198  OD
+text  521,198  BPM
+text  623,198  LENGTH
+text  724,198  NOTES
+text  420,215  32 DON
+text  794,215  32 KAT
+text  425,235  SS
+text  438,235  93pp
+text  560,235  99%
+text  579,235  82pp
+text  696,235  98%
+text  714,235  69pp
+text  427,259  Preview
+text  484,259  Local
+text  531,259  Online
+text  784,259  Website
+text  420,406  0:00 / 0:10
+text  692,406  peak 7.0 notes/s at 0:01
+text  726,444  Play
+text   31,445  Menu
+text   80,445  Journey
+text  431,445  Mods
+text  479,445  Random
+text  542,445  1.00x
+text  578,446  +
+text  528,448  -
+hit    16,437    43x23   ToMenu
+hit    65,437    61x23   JourneyButton
+hit   324,28     74x16   SortList
+hit   254,28     67x16   ClearProgress
+hit    16,28    234x16   TextField
+hit    25,49    378x29   SongHeader(0)
+hit    36,79    367x17   SongRow(0)
+hit    35,96    368x17   SongRow(1)
+hit    33,113   369x17   SongRow(2)
+hit    32,131   370x17   SongRow(3)
+hit    31,148   371x17   SongRow(4)
+hit   681,172    11x9    SelectLike
+hit   420,234   405x11   PpSim
+hit   420,277   399x88   Preview
+hit   419,369   408x37   Preview
+hit   420,256    52x12   PreviewTab
+hit   478,256    41x12   BoardTab(false)
+hit   524,256    47x12   BoardTab(true)
+hit   779,256    47x12   BoardWebsite
+hit   416,437    43x23   ModsButton
+hit   463,437    55x23   Key(F2)
+hit   525,442    12x13   Key(BracketLeft)
+hit   575,442    12x13   Key(BracketRight)
+hit   696,437   133x23   Key(Enter)
+hit   404,231     5x32   SplitList
+hit   771,2      74x14   Changelog
+hit   715,2      50x14   Account

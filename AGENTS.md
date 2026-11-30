@@ -89,7 +89,9 @@
 - Before finishing any task, run lint and formatting checks for the affected crates.
 - Fix all lint errors, warnings, and formatting failures, then rerun the checks.
 - For any change to the client, run the client tests,
-  regression suite included: `cargo test --locked --all-targets`.
+  regression suite included: `cargo nextest run --locked --all-targets`, as CI runs them
+  (`cargo install cargo-nextest --locked`). Each test runs in its own process there; plain
+  `cargo test` runs them as threads of one process and can trip over process-wide state.
 - The work is not complete until lint, formatting and the client tests all pass. A task
   can't be reported as done while a regression test fails, is skipped or is disabled to get
   it through. The same goes for golden files updated without reviewing their diff.

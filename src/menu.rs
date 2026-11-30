@@ -5,7 +5,7 @@
 use crate::game::{DON, KAT};
 use crate::hit::{Canvas, Hit};
 use crate::player::Control;
-use crate::render::{self, Sprite, approach, pixel_size, rgba, snap_to_grid};
+use crate::render::{self, Sprite, approach, art_pixel_size as pixel_size, rgba};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Item {
@@ -133,6 +133,7 @@ const GOLD: u32 = 0xFFD34D;
 /// Our Discord server.
 pub const DISCORD_INVITE: &str = "https://discord.gg/6JUm46p9Zz";
 const DISCORD_BLURPLE: u32 = 0x5865F2;
+const SUPPORT_RED: u32 = 0xE0475F;
 /// The face on its button, 16 by 12: `#` white, the rest the button's colour.
 const DISCORD_FACE: [&str; 12] = [
     "...##......##...",
@@ -147,6 +148,21 @@ const DISCORD_FACE: [&str; 12] = [
     ".######..######.",
     "..###......###..",
     "...#........#...",
+];
+
+const HEART: [&str; 12] = [
+    "..####....####..",
+    ".######..######.",
+    "################",
+    "################",
+    "################",
+    ".##############.",
+    "..############..",
+    "...##########...",
+    "....########....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
 ];
 
 /// A note as pixel art, like the logo: `ART` x `ART` pixels, 0 = none.
@@ -938,13 +954,7 @@ impl Menu {
         for s in &self.sparks {
             let a = 1.0 - (self.clock - s.born) / SPARK_MS;
             let size = px * if a > 0.5 { 3.0 } else { 2.0 };
-            c.rect(
-                snap_to_grid(s.at[0]),
-                snap_to_grid(s.at[1]),
-                size,
-                size,
-                rgba(s.col, a),
-            );
+            c.art_rect(s.at[0], s.at[1], size, size, rgba(s.col, a));
         }
     }
 
@@ -1098,8 +1108,8 @@ impl Menu {
         let px = pixel_size(LANE_PIXEL);
         // Small marks between the notes.
         for k in 1..ITEMS.len() {
-            let x = snap_to_grid(left + k as f32 * slot - px);
-            c.rect(x, note_y() - px, px * 2.0, px * 2.0, rgba(0x6a6a88, 0.8));
+            let x = left + k as f32 * slot - px;
+            c.art_rect(x, note_y() - px, px * 2.0, px * 2.0, rgba(0x6a6a88, 0.8));
         }
         for (i, item) in ITEMS.iter().enumerate() {
             let x = left + (i as f32 + 0.5) * slot;
@@ -1293,9 +1303,8 @@ impl Menu {
                 if k % 2 == 0 { 0xFFD34D } else { 0xffffff },
                 0.35 + 0.6 * twinkle,
             );
-            let (cx, cy) = (snap_to_grid(sx), snap_to_grid(sy));
-            c.rect(cx - px, cy - px * 0.5, px * 3.0, px, col);
-            c.rect(cx, cy - px * 1.5, px, px * 3.0, col);
+            c.art_rect(sx - px, sy - px * 0.5, px * 3.0, px, col);
+            c.art_rect(sx, sy - px * 1.5, px, px * 3.0, col);
         }
     }
 
@@ -1519,7 +1528,7 @@ fn draw_spin(
 fn draw_art(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {
     let px = pixel_size(r / NOTE_R);
     let half = ART as f32 * px / 2.0;
-    let (left, top) = (snap_to_grid(x - half), snap_to_grid(y - half));
+    let (left, top) = (x - half, y - half);
     for (row, line) in art.iter().enumerate() {
         let mut col = 0;
         while col < ART {
@@ -1528,7 +1537,7 @@ fn draw_art(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {
                 .position(|&p| p != line[col])
                 .map_or(ART, |n| col + n);
             if line[col] != 0 {
-                c.rect(
+                c.art_rect(
                     left + col as f32 * px,
                     top + row as f32 * px,
                     (end - col) as f32 * px,
@@ -1538,6 +1547,24 @@ fn draw_art(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {
             }
             col = end;
         }
+    }
+}
+
+/// Whether the cell centred `(dx, dy)` from the middle is at most `edge` away. Squares decide it
+/// unless the cell is so near the edge that rounding could matter: a hypot per cell was most of
+/// the time the main menu's discs took.
+fn within(dx: f32, dy: f32, edge: f32) -> bool {
+    if edge < 0.0 {
+        return false;
+    }
+    let squared = dx * dx + dy * dy;
+    let (least, most) = (edge * (1.0 - 1e-4), edge * (1.0 + 1e-4));
+    if squared <= least * least {
+        true
+    } else if squared > most * most {
+        false
+    } else {
+        dx.hypot(dy) <= edge
     }
 }
 
@@ -1552,7 +1579,6 @@ pub fn pixel_ring(
     px: f32,
     col: [f32; 4],
 ) {
-    let (x, y) = (snap_to_grid(x), snap_to_grid(y));
     let (outer, inner) = (r / px, (r - width) / px);
     let n = outer.ceil() as i32;
     for row in -n..n {
@@ -1560,13 +1586,14 @@ pub fn pixel_ring(
         let mut start = None;
         for column in -n..=n {
             let dx = column as f32 + 0.5;
-            let d = dx.hypot(dy);
-            let on =
-                column < n && d <= outer && d > inner && (side == 0 || (side < 0) == (dx < 0.0));
+            let on = column < n
+                && within(dx, dy, outer)
+                && !within(dx, dy, inner)
+                && (side == 0 || (side < 0) == (dx < 0.0));
             match (on, start) {
                 (true, None) => start = Some(column),
                 (false, Some(from)) => {
-                    c.rect(
+                    c.art_rect(
                         x + from as f32 * px,
                         y + row as f32 * px,
                         (column - from) as f32 * px,
@@ -1595,16 +1622,24 @@ pub fn note(c: &mut Canvas, item: Item, x: f32, y: f32, r: f32) {
     draw_note(c, &item.art(), x, y, r, 1.0);
 }
 
-/// The way to our Discord server, in pixels like the notes.
-fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
+/// A small button in pixels like the notes, its right bottom corner at `right`, `bottom`:
+/// where it is, and whether the pointer is on it.
+fn pixel_button(
+    c: &mut Canvas,
+    right: f32,
+    bottom: f32,
+    face: &[&str; 12],
+    colour: u32,
+    hit: Hit,
+) -> ([f32; 4], bool) {
     let px = pixel_size(crate::mobile::pick(1.5, 2.5));
     let (w, h) = (16.0 * px + 12.0, 12.0 * px + 10.0);
     let (x, y) = (right - w, bottom - h);
     let hover = c.hovered(x, y, w, h);
     let fill = if hover {
-        tint(DISCORD_BLURPLE, 0xffffff, 0.15)
+        tint(colour, 0xffffff, 0.15)
     } else {
-        DISCORD_BLURPLE
+        colour
     };
     c.round_rect(
         [x, y],
@@ -1615,17 +1650,17 @@ fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
             if hover {
                 0xffffff
             } else {
-                tint(DISCORD_BLURPLE, 0x000000, 0.3)
+                tint(colour, 0x000000, 0.3)
             },
             1.0,
         ),
         1.0,
     );
-    let (left, top) = (snap_to_grid(x + 6.0), snap_to_grid(y + 5.0));
-    for (row, line) in DISCORD_FACE.iter().enumerate() {
+    let (left, top) = (x + 6.0, y + 5.0);
+    for (row, line) in face.iter().enumerate() {
         for (col, b) in line.bytes().enumerate() {
             if b == b'#' {
-                c.rect(
+                c.art_rect(
                     left + col as f32 * px,
                     top + row as f32 * px,
                     px,
@@ -1635,23 +1670,58 @@ fn draw_discord(c: &mut Canvas, right: f32, bottom: f32) {
             }
         }
     }
-    c.hit(x, y, w, h, Hit::DiscordServer);
-    if hover {
+    c.hit(x, y, w, h, hit);
+    ([x, y, w, h], hover)
+}
+
+/// The ways to our Discord server and to supporting the game, side by side in the corner:
+/// how much width they take.
+fn draw_corner_buttons(c: &mut Canvas, right: f32, bottom: f32) -> f32 {
+    let gap = 4.0;
+    let (discord, on_discord) = pixel_button(
+        c,
+        right,
+        bottom,
+        &DISCORD_FACE,
+        DISCORD_BLURPLE,
+        Hit::DiscordServer,
+    );
+    let (support, on_support) = pixel_button(
+        c,
+        discord[0] - gap,
+        bottom,
+        &HEART,
+        SUPPORT_RED,
+        Hit::Support,
+    );
+    let label = if on_discord {
+        Some("Discord")
+    } else if on_support {
+        Some(tr!(
+            "Support taiko.rs",
+            "taiko.rs を支援",
+            "Поддержать taiko.rs"
+        ))
+    } else {
+        None
+    };
+    if let Some(label) = label {
         c.text_right(
-            x - 6.0,
-            y + (h - 7.0) / 2.0,
+            support[0] - 6.0,
+            support[1] + (support[3] - 7.0) / 2.0,
             7.0,
             rgba(0xffffff, 1.0),
-            "Discord",
+            label,
         );
     }
+    right - support[0]
 }
 
 fn draw_footer(c: &mut Canvas, f: &Frame) {
     let phone = crate::mobile::active();
     let y0 = crate::mobile::pick(436.0, 424.0);
     let side = crate::mobile::pick(14.0, 0.0);
-    draw_discord(c, c.width - side, crate::mobile::pick(y0 + 32.0, 480.0));
+    let corner = draw_corner_buttons(c, c.width - side, crate::mobile::pick(y0 + 32.0, 480.0));
     let Some(song) = f.song else { return };
     let button_w = crate::mobile::pick(26.0, 50.0);
     let button_h = crate::mobile::pick(24.0, 50.0);
@@ -1659,7 +1729,7 @@ fn draw_footer(c: &mut Canvas, f: &Frame) {
     let song_w = crate::mobile::pick(240.0, 320.0);
     let box_h = crate::mobile::pick(38.0, 56.0);
     // The same size whatever plays: a long name is cut, and the buttons stay put.
-    let w = song_w.min((c.width - 100.0 - (button_w + button_gap) * 4.0).max(120.0));
+    let w = song_w.min((c.width - corner - 64.0 - (button_w + button_gap) * 4.0).max(120.0));
     let song = Canvas::fit(8.0, w - 22.0, song);
     {
         use crate::style::{radius, tone};
@@ -1715,6 +1785,77 @@ mod tests {
     }
 
     use super::*;
+
+    /// `pixel_ring` as it was drawn when every cell took a hypot to place it.
+    fn pixel_ring_by_hypot(
+        c: &mut Canvas,
+        [x, y]: [f32; 2],
+        r: f32,
+        width: f32,
+        side: i32,
+        px: f32,
+        col: [f32; 4],
+    ) {
+        let (outer, inner) = (r / px, (r - width) / px);
+        let n = outer.ceil() as i32;
+        for row in -n..n {
+            let dy = row as f32 + 0.5;
+            let mut start = None;
+            for column in -n..=n {
+                let dx = column as f32 + 0.5;
+                let d = dx.hypot(dy);
+                let on = column < n
+                    && d <= outer
+                    && d > inner
+                    && (side == 0 || (side < 0) == (dx < 0.0));
+                match (on, start) {
+                    (true, None) => start = Some(column),
+                    (false, Some(from)) => {
+                        c.art_rect(
+                            x + from as f32 * px,
+                            y + row as f32 * px,
+                            (column - from) as f32 * px,
+                            px,
+                            col,
+                        );
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_is_drawn_where_the_hypot_of_each_cell_puts_it() {
+        let bytes = |c: &Canvas| bytemuck::cast_slice::<_, u8>(&c.shapes).to_vec();
+        let mut cells = 0;
+        for px in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0 / 3.0, 0.7] {
+            for r in [
+                1.0,
+                5.0,
+                17.0,
+                31.0,
+                34.0,
+                42.0,
+                44.0,
+                44.0 * 1.45,
+                49.9,
+                63.0,
+            ] {
+                for width in [0.0, px, 2.0 * px, 4.0, 14.0, 28.0, r, r + 3.0] {
+                    for side in [-1, 0, 1] {
+                        let (mut fast, mut slow) = (Canvas::default(), Canvas::default());
+                        pixel_ring(&mut fast, [10.0, 20.0], r, width, side, px, [1.0; 4]);
+                        pixel_ring_by_hypot(&mut slow, [10.0, 20.0], r, width, side, px, [1.0; 4]);
+                        assert_eq!(bytes(&fast), bytes(&slow), "r {r} width {width} px {px}");
+                        cells += fast.shapes.len();
+                    }
+                }
+            }
+        }
+        assert!(cells > 10_000, "the rings were not empty");
+    }
 
     #[test]
     fn the_short_way_round_and_back_to_the_same_note() {
@@ -2162,8 +2303,9 @@ mod tests {
     }
 
     #[test]
-    fn the_discord_face_is_16_by_12() {
+    fn the_corner_faces_are_16_by_12() {
         assert!(DISCORD_FACE.iter().all(|row| row.len() == 16));
+        assert!(HEART.iter().all(|row| row.len() == 16));
         assert!(DISCORD_INVITE.starts_with("https://discord.gg/"));
     }
 }

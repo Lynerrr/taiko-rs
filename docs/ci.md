@@ -18,8 +18,9 @@ New commits cancel the previous run for the same pull request.
 
 Each desktop job uses one runner, target directory, and `ci-test` profile for all
 three steps. `cargo build --all-targets` compiles the application and test binaries once.
-Clippy then analyzes the source, and `cargo test --all-targets` executes the already-built
-test binaries. Clippy still needs its own compiler analysis; it cannot lint an executable.
+Clippy then analyzes the source, and `cargo nextest run --all-targets` executes the
+already-built test binaries, each test in its own process. Clippy still needs its own
+compiler analysis; it cannot lint an executable.
 
 The client is a Cargo workspace: the game (`.`) and the crates split out of it
 (`crates/taiko-logic`, the rules with no window, GPU, sound or network; `crates/taiko-proto`,

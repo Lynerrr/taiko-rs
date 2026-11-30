@@ -522,12 +522,14 @@ impl Play {
     }
 
     pub(super) fn mods_text(&self) -> String {
-        self.game
-            .mods()
-            .iter()
-            .map(|m| m.acronym())
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut text = String::new();
+        for m in self.game.mods().iter() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(m.acronym());
+        }
+        text
     }
 
     /// Everything the player can place.
@@ -757,14 +759,9 @@ impl Play {
                 fill_h / 2.0,
                 rgba(WHITE, 1.0),
             );
+            // No half mark of ours on it: over a clear `scorebar-bg` with the HP at 0 (the intro)
+            // it was a stray white line on its own.
             c.clip_since(start, fx, fy, fill_w * hp, fill_h);
-            c.rect(
-                fx + fill_w / 2.0 - 0.75,
-                fy - 2.0,
-                1.5,
-                fill_h + 4.0,
-                rgba(WHITE, 0.8),
-            );
         } else {
             c.round_rect(
                 [0.0, 0.0],

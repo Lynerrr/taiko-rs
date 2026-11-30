@@ -1737,6 +1737,31 @@ fn a_skins_overtime_frames_play_through_the_scare_instead_of_the_bear() {
     assert!((pic.half[0] / pic.half[1] - 4.0 / 3.0).abs() < 1e-3);
 }
 
+#[test]
+fn a_skins_health_bar_is_only_its_own_images() {
+    let mut g = Play::new(Game::new(
+        beatmap::calibration_map(480.0, 0, 16),
+        Arc::new(Track {
+            samples: Vec::new(),
+            rate: 1.0,
+            stream: None,
+        }),
+        None,
+    ));
+    g.set_time(-1000.0);
+    let mut c = Canvas::default();
+    c.sprites[Sprite::HealthBg as usize] = Some([6.0, 0.6]);
+    c.sprites[Sprite::HealthFill as usize] = Some([5.8, 0.5]);
+    g.draw_health(&mut c, 0.0);
+    assert!(!c.shapes.is_empty());
+    assert!(
+        c.shapes
+            .iter()
+            .all(|sh| is_sprite(sh, Sprite::HealthBg) || is_sprite(sh, Sprite::HealthFill)),
+        "a shape of ours over the skin's bar"
+    );
+}
+
 /// 1/4s from 0 ms, triplets from 2880 ms and 1/6s from 6720 ms, at 125 BPM.
 fn rhythm_game(mods: &str) -> Play {
     let mut map = beatmap::calibration_map(480.0, 0, 64);
@@ -2687,4 +2712,61 @@ fn a_frame_s_note_colours_hold_while_another_thread_sets_them() {
         "without a frame: the configured colours"
     );
     multiverse::set_note_colours(multiverse::Colours::CLASSIC);
+}
+
+#[test]
+fn notes_draw_latest_first_and_a_fake_slider_after_the_note_under_it() {
+    use super::field::{DrawOrder, back_to_front};
+    let mut map = beatmap::calibration_map(500.0, 0, 64);
+    for (i, n) in map.notes.iter_mut().enumerate() {
+        // Three notes to a time, one of them a roll, so most times tie.
+        n.time = (i / 3) as f64 * 10.0;
+        n.kind = if i % 3 == 1 { Kind::Roll } else { Kind::Don };
+    }
+    let over = |n: &beatmap::Note| n.kind == Kind::Roll;
+    let visible: Vec<usize> = (0..map.notes.len()).step_by(2).collect();
+    let mut got = Vec::new();
+    back_to_front(&visible, &map.notes, over, &mut got);
+    let mut want = visible.clone();
+    want.sort_by(|&a, &b| {
+        let (na, nb) = (&map.notes[a], &map.notes[b]);
+        nb.time
+            .total_cmp(&na.time)
+            .then(over(na).cmp(&over(nb)))
+            .then(b.cmp(&a))
+    });
+    assert_eq!(got, want);
+    assert!(
+        got.windows(2)
+            .all(|p| map.notes[p[0]].time >= map.notes[p[1]].time)
+    );
+
+    drop(DrawOrder::take());
+    let mut order = DrawOrder::take();
+    order.0.extend(0..100);
+    drop(order);
+    assert!(
+        DrawOrder::take().0.capacity() >= 100,
+        "kept for the next frame"
+    );
+}
+
+#[test]
+fn the_mods_line_is_the_acronyms_in_order_one_space_apart() {
+    let track = Arc::new(Track {
+        samples: Vec::new(),
+        rate: 1.0,
+        stream: None,
+    });
+    for spec in ["", "HD", "HD,NF", "HR,DT,HD"] {
+        let mods = Mods::parse(spec);
+        let play = Play::new(Game::with_mods(
+            beatmap::calibration_map(500.0, 0, 8),
+            track.clone(),
+            None,
+            mods,
+        ));
+        let want: Vec<&str> = mods.iter().map(|m| m.acronym()).collect();
+        assert_eq!(play.mods_text(), want.join(" "), "{spec:?}");
+    }
 }

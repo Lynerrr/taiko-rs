@@ -59,6 +59,9 @@ fn words(item: Item) -> &'static str {
         }
         Item::FpsCap => "fps framerate limit lag фпс кадры лимит",
         Item::ShowFps => "fps framerate counter фпс кадры счетчик",
+        Item::ClearLamps => {
+            "clear lamp fail pass full combo fc progress random unplayed лампа провал пройдено фулл комбо прогресс несыгранные"
+        }
         Item::SelectInfo => {
             "songs maps count device gpu status info песни карты число видеокарта инфо"
         }

@@ -710,6 +710,9 @@ pub struct Config {
     /// Song select in the main menu's look shows the library's counts by the search row and the
     /// device line at the bottom (as the classic look always does).
     pub select_info: bool,
+    /// Song select draws a clear lamp by each chart and song and offers the Progress panel.
+    /// Clears are recorded either way.
+    pub clear_lamps: bool,
     /// Song select's cards: their picture's colour fading to grey towards a side.
     pub card_fade: CardFade,
     /// Whether moving taiko.rs's maps out of osu!'s Songs folder was offered already (it's
@@ -760,6 +763,8 @@ pub struct Config {
     pub online_token: String,
     /// The version of the terms (`terms::VERSION`) agreed to on this computer: 0 for none.
     pub terms_version: u32,
+    /// This install's random ID (`ensure_install_id`), empty until the game first starts.
+    pub install_id: String,
     /// Scale that suggestion to current UR (off: plain average of the last 40 hits).
     pub offset_hint_ur_scaled: bool,
     pub audio_buffer: u32,
@@ -1016,6 +1021,7 @@ impl Default for Config {
             song_headings: false,
             original_names: false,
             select_info: false,
+            clear_lamps: false,
             card_fade: CardFade::Off,
             custom_move_asked: false,
             bg_dim_black: true,
@@ -1046,6 +1052,7 @@ impl Default for Config {
             online_user: String::new(),
             online_token: String::new(),
             terms_version: 0,
+            install_id: String::new(),
             offset_hint_ur_scaled: true,
             audio_buffer: 256,
             show_fps: FpsOverlay::Simple,
@@ -1469,6 +1476,11 @@ pub fn parse_map_offsets(text: &str) -> std::collections::HashMap<u64, f64> {
         .collect()
 }
 
+/// What the server takes as an install ID (`taiko_identity::device_id`).
+fn valid_install_id(id: &str) -> bool {
+    (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 pub fn load_map_offsets() -> std::collections::HashMap<u64, f64> {
     if let Some(offsets) = crate::store::with(|s| s.map_offsets()) {
         return offsets;
@@ -1555,6 +1567,10 @@ pub fn reset_map_offsets() {
 pub fn config_path() -> Option<PathBuf> {
     Some(user_dir(false)?.join("config.txt"))
 }
+
+/// The saved login's token, beside config.txt and kept out of it: players send their config.txt
+/// with bug reports.
+pub const ONLINE_TOKEN_FILE: &str = "online_token";
 
 const KEY_NAMES: &[KeyCode] = &[
     KeyCode::KeyA,
@@ -1707,14 +1723,35 @@ impl Config {
         )
     }
 
+    /// Gives this install its random ID if it has none yet; true when it was made just now.
+    pub fn ensure_install_id(&mut self) -> bool {
+        if valid_install_id(&self.install_id) {
+            return false;
+        }
+        self.install_id = crate::score_outbox::new_key();
+        true
+    }
+
     pub fn load() -> Config {
         let Some(path) = config_path() else {
             return Config::default();
         };
-        let Ok(text) = read_settled(&path) else {
+        Config::load_from(&path)
+    }
+
+    pub(crate) fn load_from(path: &Path) -> Config {
+        let Ok(text) = read_settled(path) else {
             return Config::default();
         };
-        Config::parse_text(&text)
+        let mut cfg = Config::parse_text(&text);
+        // One still in config.txt is the latest login (an older build wrote it there): it moves to
+        // its own file on the next save.
+        if cfg.online_token.is_empty() {
+            cfg.online_token = std::fs::read_to_string(path.with_file_name(ONLINE_TOKEN_FILE))
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default();
+        }
+        cfg
     }
 
     /// The settings in the config file's `text`.
@@ -1890,6 +1927,7 @@ impl Config {
                 "online_user" => cfg.online_user = v.to_string(),
                 "online_token" => cfg.online_token = v.to_string(),
                 "terms_version" => cfg.terms_version = v.parse().unwrap_or(0),
+                "install_id" if valid_install_id(v) => cfg.install_id = v.to_string(),
                 "offset_hint_ur_scaled" => cfg.offset_hint_ur_scaled = v == "true",
                 "keys" => {
                     let keys: Vec<KeyCode> =
@@ -1944,6 +1982,7 @@ impl Config {
                 "song_headings" => cfg.song_headings = v == "true",
                 "original_names" => cfg.original_names = v == "true",
                 "select_info" => cfg.select_info = v == "true",
+                "clear_lamps" => cfg.clear_lamps = v == "true",
                 "card_fade" => cfg.card_fade = CardFade::parse(v).unwrap_or(cfg.card_fade),
                 "bg_dim_black" => cfg.bg_dim_black = v == "true",
                 "interface_hidden" => cfg.interface_hidden = v == "true",
@@ -2447,12 +2486,16 @@ impl Config {
             self.mp_name, self.mp_port, self.mp_address
         ));
         out.push_str(&format!(
-            "# online server (accounts, lobbies) and your saved login there\nonline_server = {}\nonline_user = {}\nonline_token = {}\n",
-            self.online_server, self.online_user, self.online_token
+            "# online server (accounts, lobbies) and the account logged in there\nonline_server = {}\nonline_user = {}\n",
+            self.online_server, self.online_user
         ));
         out.push_str(&format!(
             "# the version of the terms you agreed to (0: none yet)\nterms_version = {}\n",
             self.terms_version
+        ));
+        out.push_str(&format!(
+            "# a random ID of this install, sent with logins (made again if removed)\ninstall_id = {}\n",
+            self.install_id
         ));
         out.push_str(&format!(
             "# with vsync, draw notes where they'll be once the frame is on screen; ms added to that\nvsync_compensation = {}\nvsync_tune_ms = {:.0}\n",
@@ -2496,6 +2539,10 @@ impl Config {
             self.original_names
         ));
         out.push_str(&format!("# song select (main menu look) shows the library's counts and the device line\nselect_info = {}\n", self.select_info));
+        out.push_str(&format!(
+            "# song select shows clear lamps and the Progress panel\nclear_lamps = {}\n",
+            self.clear_lamps
+        ));
         out.push_str(&format!(
             "# song select's cards: their picture's colour fades to grey: off, right (towards the right) or left\ncard_fade = {}\n",
             self.card_fade.key()
@@ -2642,14 +2689,22 @@ impl Config {
 
     pub fn save(&self) {
         let Some(path) = config_path() else { return };
-        let _ = SAVES
-            .get_or_init(save_worker)
-            .send(Save::Write(path, self.to_text()));
+        self.save_to(&path);
+    }
+
+    pub(crate) fn save_to(&self, path: &Path) {
+        let saves = SAVES.get_or_init(save_worker);
+        let _ = saves.send(Save::Token(
+            path.with_file_name(ONLINE_TOKEN_FILE),
+            self.online_token.clone(),
+        ));
+        let _ = saves.send(Save::Write(path.to_path_buf(), self.to_text()));
     }
 }
 
 enum Save {
     Write(PathBuf, String),
+    Token(PathBuf, String),
     Flush(mpsc::Sender<()>),
 }
 
@@ -2711,23 +2766,63 @@ fn save_worker() -> mpsc::Sender<Save> {
         .name("settings writer".into())
         .spawn(move || {
             let mut pending = std::collections::HashMap::new();
+            let mut tokens = std::collections::HashMap::new();
             while let Ok(first) = rx.recv() {
                 for job in std::iter::once(first).chain(rx.try_iter()) {
                     match job {
                         Save::Write(path, text) => {
                             pending.insert(path, text);
                         }
+                        Save::Token(path, token) => {
+                            tokens.insert(path, token);
+                        }
                         Save::Flush(done) => {
+                            write_tokens(&mut tokens);
                             write_pending(&mut pending);
                             let _ = done.send(());
                         }
                     }
                 }
+                // The token first: a config.txt saved without it and then a crash would log out.
+                write_tokens(&mut tokens);
                 write_pending(&mut pending);
             }
         })
         .expect("settings writer");
     tx
+}
+
+fn write_tokens(tokens: &mut std::collections::HashMap<PathBuf, String>) {
+    for (path, token) in tokens.drain() {
+        write_token(&path, &token);
+    }
+}
+
+/// `token` at `path`, readable by the player alone on Unix; no file when logged out.
+pub(crate) fn write_token(path: &Path, token: &str) {
+    if token.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let text = format!("{token}\n");
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let written = open
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+    if written.is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return;
+    }
+    // Windows refuses the rename while another program has the file open.
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::write(path, text);
 }
 
 /// Waits until the queued saves are on disk: before a restart or shutdown reads or drops them.
@@ -2770,6 +2865,8 @@ fn keep_unknown(out: &mut String, old: &str) {
             )
             || k.strip_prefix("hotkey.")
                 .is_some_and(crate::keys::Hotkey::known)
+            // In its own file now (`ONLINE_TOKEN_FILE`): the old line goes.
+            || k == "online_token"
     };
     let kept: Vec<&str> = old
         .lines()

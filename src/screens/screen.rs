@@ -319,7 +319,11 @@ impl Shadow {
             #[cfg(test)]
             name: screen.name(),
             activity: screen.activity(),
-            presence: screen.presence(state),
+            // Read when the Discord status is checked, which is once a second.
+            presence: state
+                .presence_due()
+                .then(|| screen.presence(state))
+                .flatten(),
             presence_first: screen.presence_first(),
             background_dim: screen.background_dim(),
             top_bar: screen.top_bar(),
@@ -655,6 +659,22 @@ mod tests {
         let own = s.scene.screen().and_then(|h| h.presence(&s));
         assert!(own.is_some(), "the front door is up");
         assert_eq!(s.presence_text(), own);
+    }
+
+    /// A shadow stands in for its screen while that draws; the status it carries is read once a
+    /// second, so it is only worked out on the frames that check it.
+    #[test]
+    fn a_shadow_works_out_its_presence_only_when_the_status_is_checked() {
+        let mut s = layout_tests::state();
+        s.mp = Some(layout_tests::session(false));
+        s.open_editor_home();
+        let own = s.scene.screen().and_then(|h| h.presence(&s));
+        assert!(own.is_some(), "the front door is up");
+        let shadow = |s: &State| super::Shadow::of(s.scene.screen().unwrap(), s);
+        s.presence_at = None;
+        assert_eq!(shadow(&s).presence, own);
+        s.presence_at = Some(std::time::Instant::now());
+        assert_eq!(shadow(&s).presence, None);
     }
 
     /// A `.tko` map's pictures come from the room's map's folder in a match, as they do when

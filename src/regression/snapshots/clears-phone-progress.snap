@@ -1,0 +1,83 @@
+text   17,17   < MENU
+text  116,17   search...
+text  409,17   Sort: artist
+text  910,17   1 songs, 5 maps
+text   55,69   low-od
+text  579,70   basics
+text  469,72   5 diffs
+text  579,89   Regression
+text   52,96   Regression  |  mapped by tests
+text  579,108  mapped by tests
+text  969,108  NOT SUBMITTED
+text  580,127  [basics]
+text 1017,127  3.08
+text  209,132  Clear progress
+text   53,133  low-od
+text  492,133  1.21
+text  839,139  X
+text  579,145  OD
+text  600,145  5.0
+text  630,145  BPM
+text  658,145  200
+text  688,145  Length
+text  736,145  0:09
+text  579,157  Notes
+text  620,157  64
+text  644,157  Don
+text  671,157  32
+text  695,157  Kat
+text  722,157  32
+text  579,169  SS
+text  600,169  93pp
+text  637,169  99%
+text  664,169  82pp
+text  702,169  98%
+text  729,169  69pp
+text  209,170  Cleared 3/5 · FC 2 · 100% 1
+text   50,177  big-notes
+text  492,177  1.93
+text  280,202  Random unplayed
+text  619,202  Random failed
+text   50,221  high-od
+text  490,221  2.72
+text  315,240  FAIL
+text  477,240  CLEAR
+text  639,240  FC
+text  803,240  100%
+text   50,265  basics
+text  490,265  3.08
+text  209,266  Practice and assisted plays do not count
+text   50,309  stream
+text  490,309  4.90
+text  575,320  0:00 / 0:10
+text  913,320  peak 7.0 notes/s at 0:01
+text  762,336  tap or drag to scroll
+text   60,451  Mods
+text  218,451  Random
+text  376,451  Progress
+text  545,451  1.00x
+text  679,451  Leaderboard >
+text  942,451  Play
+hit     0,0      96x46   ToMenu
+hit   104,0     275x46   TextField
+hit   387,0     168x46   SortList
+hit     4,62    547x58   SongRow(0)
+hit    30,120   517x44   SongRow(0)
+hit    30,164   517x44   SongRow(1)
+hit    30,208   517x44   SongRow(2)
+hit    30,252   517x44   SongRow(3)
+hit    30,296   517x44   SongRow(4)
+hit     0,434   160x46   ModsButton
+hit   168,434   160x46   Key(F2)
+hit   337,434   160x46   ClearProgress
+hit   505,434   128x46   RateOpen
+hit   642,434   209x46   BoardPage
+hit   858,434   209x46   Key(Enter)
+hit   939,105    16x13   SelectLike
+hit   575,187   482x80   Preview
+hit   573,273   486x44   Preview
+hit     0,0    1067x480  ClearProgress
+hit   193,118   680x244  ClearPanel
+hit   825,126    40x40   ClearProgress
+hit   209,190   321x38   RandomClear(false)
+hit   536,190   321x38   RandomClear(true)

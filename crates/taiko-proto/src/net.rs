@@ -2882,12 +2882,17 @@ mod tests {
             host_mods: false,
         };
         a.send(ClientMsg::SelectMap(map.clone()));
-        thread::sleep(Duration::from_millis(100));
+        wait_for(&mut a, |m| {
+            matches!(m, ServerMsg::Room { map: Some(_), .. })
+        });
         for c in [&a, &b] {
             c.send(ClientMsg::HasMap(true));
             c.send(ClientMsg::Ready(true));
         }
-        thread::sleep(Duration::from_millis(100));
+        wait_for(
+            &mut a,
+            |m| matches!(m, ServerMsg::Room { players, .. } if players.len() == 2 && players.iter().all(|p| p.has_map && p.ready)),
+        );
         a.send(ClientMsg::StartMatch);
         for c in [&mut a, &mut b] {
             assert!(
@@ -2961,12 +2966,17 @@ mod tests {
             host_mods: false,
         };
         a.send(ClientMsg::SelectMap(map));
-        thread::sleep(Duration::from_millis(100));
+        wait_for(&mut a, |m| {
+            matches!(m, ServerMsg::Room { map: Some(_), .. })
+        });
         for c in [&a, &b] {
             c.send(ClientMsg::HasMap(true));
             c.send(ClientMsg::Ready(true));
         }
-        thread::sleep(Duration::from_millis(100));
+        wait_for(
+            &mut a,
+            |m| matches!(m, ServerMsg::Room { players, .. } if players.len() == 2 && players.iter().all(|p| p.has_map && p.ready)),
+        );
         a.send(ClientMsg::StartMatch);
         for c in [&mut a, &mut b] {
             wait_for(
@@ -3067,12 +3077,17 @@ mod tests {
             host_mods: false,
         };
         a.send(ClientMsg::SelectMap(map));
-        thread::sleep(Duration::from_millis(100));
+        wait_for(&mut a, |m| {
+            matches!(m, ServerMsg::Room { map: Some(_), .. })
+        });
         for c in [&a, &b] {
             c.send(ClientMsg::HasMap(true));
             c.send(ClientMsg::Ready(true));
         }
-        thread::sleep(Duration::from_millis(100));
+        wait_for(
+            &mut a,
+            |m| matches!(m, ServerMsg::Room { players, .. } if players.len() == 2 && players.iter().all(|p| p.has_map && p.ready)),
+        );
         a.send(ClientMsg::StartMatch);
         for c in [&mut a, &mut b] {
             wait_for(c, |m| matches!(m, ServerMsg::Prepare(_)));

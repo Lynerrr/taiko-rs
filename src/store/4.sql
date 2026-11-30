@@ -1,0 +1,4 @@
+CREATE TABLE clears (
+    map_hash INTEGER PRIMARY KEY,
+    lamp INTEGER NOT NULL CHECK (lamp BETWEEN 1 AND 4)
+);

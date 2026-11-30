@@ -283,10 +283,9 @@ impl Pictures {
         if !self.failed.is_empty() && Instant::now() >= self.retry_at {
             self.failed.clear();
         }
-        let covers = crate::download::covers_dir();
         while let Ok((from, name, got)) = self.rx.try_recv() {
             let ours = Some(&from) == self.dir.as_ref()
-                || (name.starts_with(COVER_PREFIX) && from == covers)
+                || (name.starts_with(COVER_PREFIX) && from == crate::download::covers_dir())
                 || name.starts_with(PATH_PREFIX);
             if !ours {
                 continue;
@@ -381,7 +380,7 @@ impl Pictures {
                 continue;
             }
             let (dir, file) = match name.strip_prefix(COVER_PREFIX) {
-                Some(file) => (covers.clone(), file),
+                Some(file) => (crate::download::covers_dir(), file),
                 None => match &self.dir {
                     Some(dir) => (dir.clone(), name.as_str()),
                     None => continue,

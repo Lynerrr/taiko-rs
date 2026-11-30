@@ -1,13 +1,14 @@
-screen main-menu: Select, 16 areas
+screen main-menu: Select, 17 areas
 MenuItem(0) @172,202 -> Select +"+" +"-" +"0:00 / 0:10" +"0:09" +"1.00x" +"200" +35 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -14 more
 MenuItem(1) @261,202 -> Journey +"Continue offline" +"Create account" +"Journey picks maps for you from the whole taiko.rs pool, downloads them as" +"Log in" +"Log in to start your Journey" +"Offline, Journey only picks from maps already in your library: no new map downloads" +2 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -16 more
 MenuItem(2) @350,202 -> EditorHome +"Choose a song file...   [Enter]" +"Drop a song here: mp3, ogg, wav or flac" +"Esc: back to the menu" +"Go on with a map" +"MAP EDITOR" +"Make a new map" +5 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -16 more
 MenuItem(3) @438,202 -> MpMenu +"127.0.0.1:9   no connection" +"< BACK" +"An account plays online: lobbies, friends, leaderboards." +"CREATE ACCOUNT" +"FORGOT PASSWORD?" +"LOG IN" +5 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -13 more
 MenuItem(4) @527,202 -> Download +"< BACK" +"Has leaderboard" +"Relevance" +"SORT" +"STATUS" +"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" +7 more -"." -"1 maps in your library" -"EDITOR" -"EXIT" -"JOURNEY" -"MEDALS" -13 more
 MenuItem(5) @616,202 -> Select +"Back" +"MEDALS" +"Running 1s   In songs 0s" +"What you've earned, and what's next" +"can't reach the server: it's restarting or down. Try again in a minute" -"1 maps in your library" -"PLAY" -"Running 0s   In songs 0s"
-MenuItem(6) @704,202 -> Settings +"<  none found, Enter to pick  >" +"< BACK" +"AUDIO" +"Also list standard maps, converted to taiko like osu! does." +"Card colour fade" +"GAMEPLAY" +35 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -13 more
+MenuItem(6) @704,202 -> Settings +"<  none found, Enter to pick  >" +"< BACK" +"AUDIO" +"Also list standard maps, converted to taiko like osu! does." +"Card colour fade" +"Clear lamps" +34 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"EXIT" -"JOURNEY" -13 more
 MenuItem(7) @793,202 -> Select [quit] +"1 / Enter" +"2 / Esc" +"Close taiko.rs" +"EXIT" +"Exit" +"Exit taiko.rs?" +2 more -"1 maps in your library" -"PLAY" -"Running 0s   In songs 0s"
 DiscordServer @821,454 -> Select [toast "https://discord.gg/6JUm46p9Zz"] +"Discord"
+Support @781,454 -> Select +"Close (Esc)" +"If you'd like to help with that, it's on Boosty." +"Open Boosty (Enter)" +"Server and development: about $35 a month, plus Boosty's fee." +"Support taiko.rs" +"Supporters get a tag here and a Discord role. Or just play!" +1 more
 Music(Prev) @273,449 -> Select
 Music(Toggle) @303,449 -> Select
 Music(Next) @333,449 -> Select

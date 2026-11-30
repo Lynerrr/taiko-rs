@@ -106,6 +106,13 @@ impl Select {
                 self.collection.is_some(),
             ));
         }
+        if self.clear_lamps {
+            buttons.push((
+                vec![tr!("Progress", "進捗", "Прогресс").to_string()],
+                Hit::ClearProgress,
+                self.clears_open,
+            ));
+        }
         let width = |label: &str| Canvas::text_width(7.0, label) + 20.0;
         let budget = lw - (left - 24.0) - SEARCH_MIN - 6.0 * buttons.len() as f32;
         let mut pick = vec![0; buttons.len()];
@@ -593,6 +600,16 @@ impl Select {
                     }
                     c.rect(32.0, y + rh - 3.0, lw - 16.0, 1.0, rgba(0x23232f, 1.0));
                     c.hit(24.0, y, lw, *rh, Hit::SongHeader(g.start));
+                    if self.clear_lamps {
+                        // The grade closure queues unknown hashes, which the set's lamp needs.
+                        for &i in &self.visible[g.clone()] {
+                            let _ = grade(&library[i]);
+                        }
+                        let lamp = self
+                            .clears
+                            .group(self.visible[g.clone()].iter().map(|&i| &library[i]));
+                        crate::clears::draw_lamp(c, lamp, [21.0, y + 6.0, 4.0, rh - 16.0], 1.0);
+                    }
                     // A note for the song, as on the main menu: a don for taiko maps, a kat for
                     // converts; the open song's bigger and lit.
                     let any_taiko = g.clone().any(|i| library[self.visible[i]].meta.mode == 1);
@@ -787,6 +804,10 @@ impl Select {
                             c.text_right(right + 1.0, y + 5.0, 9.0, rgba(0x4fb4ff, a), g);
                         }
                         c.text_right(right, y + 5.0, 9.0, rgba(grade_colour(g), a), g);
+                    }
+                    if self.clear_lamps {
+                        let lamp = e.known_hash().and_then(|hash| self.clears.get(hash));
+                        crate::clears::draw_lamp(c, lamp, [46.0, y + 3.0, 4.0, rh - 9.0], a);
                     }
                     c.text(
                         56.0,

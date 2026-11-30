@@ -205,6 +205,7 @@ pub(super) fn render_loop(
             wanted,
             cap,
             refresh_hz,
+            screen_since,
             surface,
             size,
             atlas,
@@ -242,6 +243,7 @@ pub(super) fn render_loop(
                 s.wanted_present(),
                 s.frame_cap(),
                 s.refresh_hz,
+                s.scene_since,
                 surface,
                 size,
                 s.sprites_upload.take(),
@@ -393,6 +395,7 @@ pub(super) fn render_loop(
                 renderer.game_size().1 as f32 / render::VIRTUAL_HEIGHT,
             );
             render::set_text_grid(renderer.text_grid());
+            render::set_art_grid(Some(renderer.art_grid()));
             render::set_text_bias(renderer.text_bias());
             render::set_frame_time(Some(now));
             s.frame_acquired = Some(acquired);
@@ -408,6 +411,7 @@ pub(super) fn render_loop(
             }
             render::set_frame_time(None);
             render::set_text_grid(None);
+            render::set_art_grid(None);
             if canvas.audit {
                 for p in debug::layout_problems(&canvas) {
                     if layout_seen.insert(p.clone()) {
@@ -550,30 +554,20 @@ pub(super) fn render_loop(
                         .unwrap_or_default();
                     // Overdraw: the pixels this frame's quads cover, in screens (TAIKO_PROFILE=shapes
                     // also lists the biggest).
-                    let ppu = renderer.size().1 as f32 / render::VIRTUAL_HEIGHT;
-                    let area = |sh: &render::Shape| {
-                        if sh.fill[3] <= 0.0 && sh.border[3] <= 0.0 {
-                            return 0.0;
-                        }
-                        let glow = if (-0.5..=9.5).contains(&sh.params[3]) {
-                            sh.params[2].max(0.0) * ppu
-                        } else {
-                            0.0
-                        };
-                        let pad = 1.5 + glow;
-                        (sh.half[0] * ppu + pad) * 2.0 * (sh.half[1] * ppu + pad) * 2.0
-                    };
+                    let target_h = renderer.size().1;
+                    let area = |sh: &render::Shape| render::shape_pixels(sh, target_h);
                     let screen = (renderer.size().0 * renderer.size().1).max(1) as f32;
                     let drawn = renderer.as_drawn(&canvas.shapes);
                     let cover: f32 = drawn.iter().map(area).sum::<f32>() / screen;
                     eprintln!(
-                        "profile: {:.0} fps  acquire {:.2} ms (max {:.2})  build {:.2} ms  submit {:.2} ms  shapes {}{gpu}  cover {cover:.2}",
+                        "profile: {:.0} fps  acquire {:.2} ms (max {:.2})  build {:.2} ms  submit {:.2} ms  shapes {}{gpu}  cover {cover:.2}  pictures {} MB",
                         n / prof_start.elapsed().as_secs_f64(),
                         prof_acquire / n,
                         prof_acquire_max,
                         prof_build / n,
                         prof_submit / n,
-                        prof_shapes
+                        prof_shapes,
+                        renderer.picture_texture_bytes() >> 20
                     );
                     if std::env::var("TAIKO_PROFILE").is_ok_and(|v| v == "shapes") {
                         let mut big: Vec<&render::Shape> = drawn.iter().collect();
@@ -627,7 +621,8 @@ pub(super) fn render_loop(
             h_end = done;
         }
         // After the present: changing the swapchain needs no image held.
-        if let Some(fast) = frame_rate.frame(acquired, present != PresentChoice::Fifo) {
+        if let Some(fast) = frame_rate.frame(acquired, present != PresentChoice::Fifo, screen_since)
+        {
             renderer.set_fast_frames(fast);
         }
 
@@ -719,17 +714,9 @@ impl App {
                     _ if event.logical_key == Key::Named(NamedKey::BrowserBack) => KeyCode::Escape,
                     _ => return,
                 };
-                let mut s = lock(&self.state);
-                // Alt+Tab (switching windows) isn't a Tab press for the game; nor is anything
-                // that arrives while another window has focus.
-                if !s.focused || (s.modifiers_alt && code == KeyCode::Tab) {
-                    return;
-                }
-                if ime_has_key(&event.logical_key, &s.ime_preedit) {
-                    return;
-                }
-                s.key(
+                lock(&self.state).press_from_window(
                     code,
+                    &event.logical_key,
                     event.repeat,
                     event.text.as_deref(),
                     at,
@@ -766,11 +753,7 @@ impl App {
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => self.read_monitor(),
             WindowEvent::Focused(true) => {
                 self.read_monitor();
-                let mut s = lock(&self.state);
-                s.focused = true;
-                s.focus_seen = true;
-                s.apply_volume();
-                s.focus_back(Instant::now());
+                lock(&self.state).focus_gained(Instant::now());
             }
             WindowEvent::ModifiersChanged(m) => {
                 let mut s = lock(&self.state);
@@ -1248,6 +1231,7 @@ impl State {
         lang::set(cfg.language);
         let library = Vec::new();
         let mut select = Select::new(&library);
+        select.clears = crate::clears::Progress::load();
         let (set_status_tx, set_status_rx) = mpsc::channel();
         let (pp_verdict_tx, pp_verdict_rx) = mpsc::channel();
         let status_cache = setstatus::Cache::load();
@@ -1390,6 +1374,7 @@ impl State {
             journey_supported: false,
             play_marks: false,
             play_mark: None,
+            pp_prepared: Job::idle(),
             tja_lobby_files: false,
             session_play_ms: 0.0,
             last_key: (KeyCode::Escape, Instant::now()),
@@ -1503,6 +1488,7 @@ impl State {
             exit_when_done: std::env::var_os("TAIKO_EXIT_AFTER").is_some(),
             quit: false,
             quit_asked: false,
+            support: None,
             quit_asked_at: None,
             screenshot_due: false,
             smooth: std::env::var_os("TAIKO_STATS")
@@ -1540,6 +1526,7 @@ impl State {
             stream: None,
             presence: None,
             presence_at: None,
+            empty_slots: EmptySlots::default(),
             scan,
             scan_checking: false,
             refreshing: None,
