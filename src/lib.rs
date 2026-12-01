@@ -13760,7 +13760,14 @@ impl State {
                 self.preview_remote = use_alt_source;
                 self.preview.forget();
             }
-            let in_select = self.in_song_select() || in_journey;
+            // The lobby's map panel shows the autoplay of its map too (not on a phone).
+            let lobby_preview = !mobile::active()
+                && self.scene.screen().is_some_and(|s| s.room_lobby())
+                && self
+                    .mp
+                    .as_ref()
+                    .is_some_and(|s| !s.mapguessr && s.map_entry.is_some());
+            let in_select = self.in_song_select() || in_journey || lobby_preview;
             let in_menu = in_select
                 || self
                     .scene

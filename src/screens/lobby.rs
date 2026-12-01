@@ -371,7 +371,14 @@ impl Screen for Lobby {
                 }
             }
             Some(s) => {
-                multiplayer::draw_lobby(canvas, s, s.have_map, frame.lobby_download.clone());
+                let shown = s.map_entry.and_then(|i| state.library.get(i)).map(|entry| {
+                    multiplayer::LobbyPreview {
+                        entry,
+                        preview: &mut state.preview,
+                        scroll_speed: state.cfg.scroll_speed,
+                    }
+                });
+                multiplayer::draw_lobby(canvas, s, s.have_map, frame.lobby_download.clone(), shown);
             }
             None => return Some(MpMenu::scene()),
         }

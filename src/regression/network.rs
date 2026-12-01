@@ -4317,3 +4317,70 @@ fn slow_and_rate_limited_mirrors_fail_over_without_promoting_reserve() {
     assert!(crate::download::mirror_cooling("beatconnect.io"));
     let _ = std::fs::remove_dir_all(&songs);
 }
+
+/// The lobby's map panel shows song select's live preview of the map (its timeline under the
+/// autoplay lane), and the Ready button is red until we're ready, then green.
+#[test]
+fn the_lobby_previews_its_map_and_its_ready_button_turns_green_once_ready() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-lobby-look", maps::basics(), &room);
+    let map = lobby_map(&s);
+    let room_with = |ready: bool| {
+        let mut msg = room_msg(Some(map.clone()), false);
+        if let ServerMsg::Room { players, .. } = &mut msg {
+            players[1].ready = ready;
+        }
+        msg
+    };
+    room.send(&room_with(false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry.is_some())
+    }));
+    let mut c = frame(&mut s, now);
+    for _ in 0..600 {
+        if harness::shows(&c, "notes/s") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        now += Duration::from_millis(16);
+        c = frame(&mut s, now);
+    }
+    assert!(
+        harness::shows(&c, "notes/s"),
+        "the lobby shows the map's timeline"
+    );
+    assert!(!harness::shows(&c, "last match"));
+
+    // The Ready button's block: the shape filling its hit area.
+    let ready_fill = |c: &crate::hit::Canvas| {
+        let rect = c
+            .hits
+            .iter()
+            .find(|h| h.hit == crate::hit::Hit::Key(KeyCode::Space))
+            .map(|h| h.rect)
+            .expect("a Ready button");
+        let mid = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
+        c.shapes
+            .iter()
+            .find(|sh| {
+                (sh.center[0] - mid[0]).abs() < 1.0
+                    && (sh.center[1] - mid[1]).abs() < 1.0
+                    && (sh.half[0] * 2.0 - rect[2]).abs() < 1.0
+            })
+            .map(|sh| sh.fill)
+            .expect("the Ready button's block")
+    };
+    let fill = ready_fill(&c);
+    assert!(fill[0] > fill[1] * 1.5, "not ready: red ({fill:?})");
+    assert!(harness::shows(&c, "Ready"));
+
+    room.send(&room_with(true));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().and_then(|m| m.me()).is_some_and(|p| p.ready)
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let fill = ready_fill(&c);
+    assert!(fill[1] > fill[0] * 1.5, "ready: green ({fill:?})");
+    assert!(harness::shows(&c, "Unready"));
+}

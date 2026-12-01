@@ -1054,6 +1054,35 @@ pub fn block_button(
     labelled_button(c, at, icon_art, label, caption, size, lit, hit, Some(h))
 }
 
+/// `block_button` with its label alone. Returns its width.
+#[allow(clippy::too_many_arguments)]
+pub fn word_button(
+    c: &mut Canvas,
+    [x, y]: [f32; 2],
+    label: &str,
+    size: f32,
+    lit: bool,
+    hit: crate::hit::Hit,
+    h: f32,
+) -> f32 {
+    let w = Canvas::text_width(size, label) + 20.0;
+    let rect = [x - 6.0, y - h / 2.0, w, h];
+    let hover = c.hovered(rect[0], rect[1], rect[2], rect[3]);
+    let (fill, edge) = block_tones(hover, lit);
+    c.round_rect(
+        [rect[0], rect[1]],
+        [rect[2], rect[3]],
+        radius::CONTROL,
+        rgba(fill, 1.0),
+        rgba(edge, 1.0),
+        tone::LINE,
+    );
+    let ink = if hover || lit { 0xffffff } else { 0xe8e8f2 };
+    c.text(rect[0] + 10.0, y - size / 2.0, size, rgba(ink, 1.0), label);
+    c.hit(rect[0], rect[1], rect[2], rect[3], hit);
+    w
+}
+
 /// A block button's fill and edge: at rest, under the pointer, or on.
 pub fn block_tones(hover: bool, lit: bool) -> (u32, u32) {
     match (lit, hover) {
@@ -1152,10 +1181,23 @@ pub const LANE_END_HOVER_GROW: f32 = 0.12;
 pub fn lane_end_button(
     c: &mut Canvas,
     key: &'static str,
+    rect: [f32; 4],
+    label: &str,
+    hit: crate::hit::Hit,
+    disc_shown: bool,
+) {
+    lane_end_button_in(c, key, rect, label, hit, disc_shown, role::primary());
+}
+
+/// `lane_end_button` in `col` instead of the accent.
+pub fn lane_end_button_in(
+    c: &mut Canvas,
+    key: &'static str,
     [x, y, w, h]: [f32; 4],
     label: &str,
     hit: crate::hit::Hit,
     disc_shown: bool,
+    col: u32,
 ) {
     use crate::menu::tint;
     let hover = c.hovered(x, y, w, h);
@@ -1166,7 +1208,6 @@ pub fn lane_end_button(
         render::approach(g, if hover { 1.0 } else { 0.0 }, dt, motion::FOLLOW_TAU_MS);
         *g
     });
-    let col = role::primary();
     let fill = rgba(tint(col, 0x000000, 0.45 - 0.2 * g), 1.0);
     let edge = rgba(tint(col, 0xffffff, 0.35 * g), 1.0);
     c.round_rect([x, y], [w, h], radius::CONTROL, fill, edge, tone::LINE);

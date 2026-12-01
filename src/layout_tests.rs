@@ -1349,6 +1349,7 @@ fn assert_every_screen_fits() {
             &room,
             false,
             Some(("downloading the map: 45% of 12.3 MB".into(), Some(0.45))),
+            None,
         )
     });
     check_draw("lobby, asking the host", &mut out, |c| {
@@ -1357,17 +1358,18 @@ fn assert_every_screen_fits() {
             &room,
             false,
             Some(("asking the host for the map...".into(), None)),
+            None,
         )
     });
     // An ordinary match: the host's mods for everyone (a row of badges), then free mods.
     let defense = room.map.as_mut().unwrap().defense.take();
     room.map.as_mut().unwrap().host_mods = true;
     check_draw("lobby, host's mods", &mut out, |c| {
-        multiplayer::draw_lobby(c, &room, true, None)
+        multiplayer::draw_lobby(c, &room, true, None, None)
     });
     room.map.as_mut().unwrap().host_mods = false;
     check_draw("lobby, free mods", &mut out, |c| {
-        multiplayer::draw_lobby(c, &room, true, None)
+        multiplayer::draw_lobby(c, &room, true, None, None)
     });
     room.map.as_mut().unwrap().defense = defense;
     check_draw("match waiting", &mut out, |c| {
