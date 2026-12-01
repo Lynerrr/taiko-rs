@@ -5233,6 +5233,24 @@ impl<H> Canvas<H> {
         true
     }
 
+    /// `sprite`, but no bigger than something of radius `r`: a skin image drawn larger elsewhere
+    /// (osu!'s approach circle, made to shrink onto a note) is fitted to it, keeping its shape.
+    pub fn sprite_within(
+        &mut self,
+        sprite: Sprite,
+        x: f32,
+        y: f32,
+        r: f32,
+        tint: [f32; 4],
+    ) -> bool {
+        let Some([sx, sy]) = self.sprites[sprite as usize] else {
+            return false;
+        };
+        let shrink = sx.max(sy).max(1.0);
+        self.sprite_box(sprite, x, y, r * sx / shrink, r * sy / shrink, tint);
+        true
+    }
+
     /// The skin image's size relative to the radius of what it's drawn for (`sprite`), if the
     /// skin has it.
     pub fn sprite_size(&self, sprite: Sprite) -> Option<[f32; 2]> {

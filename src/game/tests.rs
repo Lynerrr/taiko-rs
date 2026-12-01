@@ -2770,3 +2770,33 @@ fn the_mods_line_is_the_acronyms_in_order_one_space_apart() {
         assert_eq!(play.mods_text(), want.join(" "), "{spec:?}");
     }
 }
+
+#[test]
+fn a_skins_oversized_hit_target_is_shrunk_to_the_notes_and_a_small_one_kept() {
+    use taiko_logic::sim::{BIG_R, NOTE_R};
+    let mut c = Canvas::default();
+    // A 384 px approach circle (made for osu!'s approach) and a 64 x 48 px big circle.
+    c.sprites[Sprite::HitTarget as usize] = Some([3.0, 3.0]);
+    c.sprites[Sprite::HitTargetBig as usize] = Some([0.5, 0.375]);
+    super::field::draw_hit_target(&mut c);
+    let half = |s: Sprite| {
+        c.shapes
+            .iter()
+            .find(|sh| sh.params[3] == crate::render::SPRITE_BASE + s as usize as f32)
+            .map(|sh| sh.half)
+    };
+    assert_eq!(half(Sprite::HitTarget), Some([NOTE_R, NOTE_R]));
+    assert_eq!(
+        half(Sprite::HitTargetBig),
+        Some([BIG_R * 0.5, BIG_R * 0.375])
+    );
+
+    // Wider than tall: fitted by its long side, its shape kept.
+    let mut c = Canvas::default();
+    c.sprites[Sprite::HitTarget as usize] = Some([2.0, 1.0]);
+    super::field::draw_hit_target(&mut c);
+    assert_eq!(
+        c.shapes.last().map(|sh| sh.half),
+        Some([NOTE_R, NOTE_R / 2.0])
+    );
+}

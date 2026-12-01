@@ -1015,14 +1015,14 @@ impl Menu {
         let colours = crate::game::note_colours();
         let (don, kat) = (colours.don(), colours.kat());
         // The target, as in a song: the skin's, or rings.
-        let big = c.sprite(
+        let big = c.sprite_within(
             Sprite::HitTargetBig,
             hit_x,
             lane_mid(),
             big_r,
             rgba(0xffffff, 0.22 * fade),
         );
-        let ring = c.sprite(
+        let ring = c.sprite_within(
             Sprite::HitTarget,
             hit_x,
             lane_mid(),
