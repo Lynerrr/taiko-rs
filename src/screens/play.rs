@@ -729,8 +729,7 @@ impl Screen for PlayScreen {
                 results.job = Some(results_job(e.path.clone(), play, None, None));
                 None
             };
-            // Failed plays aren't kept, like osu!.
-            if game.record() && !failed {
+            if game.record() {
                 let e = &state.library[self.entry];
                 let st = game.stats();
                 let replay = scores::Replay {
@@ -759,120 +758,128 @@ impl Screen for PlayScreen {
                     seed: game.seed(),
                     timeline: game.take_timeline(),
                 };
-                let finished = replay.pp_play();
-                let prepared = state
-                    .pp_prepared
-                    .wait()
-                    .flatten()
-                    .filter(|ready| ready.is_for(&finished));
-                let pp = match prepared {
-                    Some(ready) => ready.breakdown(&finished).map(|b| b.pp),
-                    None => pp::play_pp(&e.path, &finished),
-                };
-                results.pp = pp.filter(|_| results.no_pp.is_none());
-                if pp.is_none() && results.no_pp.is_none() {
-                    results.no_pp = Some("the map couldn't be rated");
-                }
-                // What the secret medals look for in a whole play.
-                if self.from.is_none() && !game.mods().unranked() {
-                    crate::ura::whole_play(&state.cfg, replay.accuracy);
-                }
-                // Whole plays go to the online leaderboards too, when logged in; TJA charts'
-                // only to a server with TJA boards, else they stay on this computer.
-                if self.from.is_none()
-                    && !state.cfg.online_token.is_empty()
-                    && !game.mods().unranked()
-                    && (!e.is_tja() || state.tja_boards)
-                {
-                    let m = &game.map().meta;
-                    let play = online::ScoreSubmit {
-                        map: net::MapInfo {
-                            hash: replay.map_hash,
-                            artist: m.artist.clone(),
-                            title: m.title.clone(),
-                            version: m.version.clone(),
-                            rate: replay.rate,
-                            from: None,
-                            set_id: e.set_id(),
-                            mods: replay.mods.clone(),
-                            multiverse: None,
-                            shapeshift: None,
-                            seed: (replay.seed != 0).then_some(replay.seed),
-                            defense: None,
-
-                            stats: None,
-                            host_mods: false,
-                        },
-                        score: replay.score,
-                        accuracy: replay.accuracy,
-                        max_combo: replay.max_combo,
-                        great: replay.great,
-                        ok: replay.ok,
-                        miss: replay.miss,
-                        pp,
-                        date: replay.date,
-                        replay_version: replay.version,
-                        inputs: replay.inputs.clone(),
-                        rolls: Some(game.stats().roll_ticks),
-                        operation_key: None,
-                        tja: None,
-                        from_journey: state.journey.in_play,
-                        timeline: replay.timeline.clone(),
-                        play_mark: None,
-                        stars: None,
-                        pp_version: online::PP_VERSION,
-                        scroll_speed: Some(replay.scroll_speed),
-                        play_ms: Some(game.played_ms() as u64),
-                        md5: None,
-                        timing: {
-                            let (latency_ms, reported_latency_ms) = state
-                                .audio
-                                .as_ref()
-                                .map(|a| a.latencies_ms())
-                                .unwrap_or_default();
-                            Some(online::PlayTiming {
-                                os: std::env::consts::OS.into(),
-                                present: state.present.name().into(),
-                                offset_ms: state.play_offset,
-                                visual_lead_ms: frame.visual_offset - state.pace_shift_ms,
-                                latency_ms,
-                                reported_latency_ms,
-                            })
-                        },
-                    };
-                    state.submits.push(submit_score(
-                        state.cfg.online_server.clone(),
-                        state.cfg.online_token.clone(),
-                        state.cfg.online_user.clone(),
-                        play.fit(),
-                        e.path.clone(),
-                        replay.pp_play(),
-                        state.play_mark.take(),
-                    ));
-                    // Counted with the play itself.
-                    state.playing = None;
-                    results.total_due = true;
-                    state
-                        .online_boards
-                        .remove(&(replay.map_hash, game.mods().relax()));
-                }
-                match scores::save(&replay, pp) {
-                    Ok(row) => {
-                        results.replay = Some(row.file.clone());
-                        state.scores.push(row);
-                        let all = scores::top(
-                            &state.scores,
-                            replay.map_hash,
-                            usize::MAX,
-                            game.mods().relax(),
-                        );
-                        let rank = all
-                            .iter()
-                            .position(|r| r.date == replay.date && r.score == replay.score)
-                            .map(|p| p + 1);
-                        results.rank = rank.map(|r| (r, all.len()));
+                if failed {
+                    // Kept to watch and export only: a failed play never ranks or goes online.
+                    match scores::save_failed(&replay) {
+                        Ok(file) => results.replay = Some(file),
+                        Err(e) => eprintln!("couldn't save the failed play's replay: {e}"),
                     }
-                    Err(e) => eprintln!("couldn't save the replay: {e}"),
+                } else {
+                    let finished = replay.pp_play();
+                    let prepared = state
+                        .pp_prepared
+                        .wait()
+                        .flatten()
+                        .filter(|ready| ready.is_for(&finished));
+                    let pp = match prepared {
+                        Some(ready) => ready.breakdown(&finished).map(|b| b.pp),
+                        None => pp::play_pp(&e.path, &finished),
+                    };
+                    results.pp = pp.filter(|_| results.no_pp.is_none());
+                    if pp.is_none() && results.no_pp.is_none() {
+                        results.no_pp = Some("the map couldn't be rated");
+                    }
+                    // What the secret medals look for in a whole play.
+                    if self.from.is_none() && !game.mods().unranked() {
+                        crate::ura::whole_play(&state.cfg, replay.accuracy);
+                    }
+                    // Whole plays go to the online leaderboards too, when logged in; TJA charts'
+                    // only to a server with TJA boards, else they stay on this computer.
+                    if self.from.is_none()
+                        && !state.cfg.online_token.is_empty()
+                        && !game.mods().unranked()
+                        && (!e.is_tja() || state.tja_boards)
+                    {
+                        let m = &game.map().meta;
+                        let play = online::ScoreSubmit {
+                            map: net::MapInfo {
+                                hash: replay.map_hash,
+                                artist: m.artist.clone(),
+                                title: m.title.clone(),
+                                version: m.version.clone(),
+                                rate: replay.rate,
+                                from: None,
+                                set_id: e.set_id(),
+                                mods: replay.mods.clone(),
+                                multiverse: None,
+                                shapeshift: None,
+                                seed: (replay.seed != 0).then_some(replay.seed),
+                                defense: None,
+
+                                stats: None,
+                                host_mods: false,
+                            },
+                            score: replay.score,
+                            accuracy: replay.accuracy,
+                            max_combo: replay.max_combo,
+                            great: replay.great,
+                            ok: replay.ok,
+                            miss: replay.miss,
+                            pp,
+                            date: replay.date,
+                            replay_version: replay.version,
+                            inputs: replay.inputs.clone(),
+                            rolls: Some(game.stats().roll_ticks),
+                            operation_key: None,
+                            tja: None,
+                            from_journey: state.journey.in_play,
+                            timeline: replay.timeline.clone(),
+                            play_mark: None,
+                            stars: None,
+                            pp_version: online::PP_VERSION,
+                            scroll_speed: Some(replay.scroll_speed),
+                            play_ms: Some(game.played_ms() as u64),
+                            md5: None,
+                            timing: {
+                                let (latency_ms, reported_latency_ms) = state
+                                    .audio
+                                    .as_ref()
+                                    .map(|a| a.latencies_ms())
+                                    .unwrap_or_default();
+                                Some(online::PlayTiming {
+                                    os: std::env::consts::OS.into(),
+                                    present: state.present.name().into(),
+                                    offset_ms: state.play_offset,
+                                    visual_lead_ms: frame.visual_offset - state.pace_shift_ms,
+                                    latency_ms,
+                                    reported_latency_ms,
+                                })
+                            },
+                        };
+                        state.submits.push(submit_score(
+                            state.cfg.online_server.clone(),
+                            state.cfg.online_token.clone(),
+                            state.cfg.online_user.clone(),
+                            play.fit(),
+                            e.path.clone(),
+                            replay.pp_play(),
+                            state.play_mark.take(),
+                        ));
+                        // Counted with the play itself.
+                        state.playing = None;
+                        results.total_due = true;
+                        state
+                            .online_boards
+                            .remove(&(replay.map_hash, game.mods().relax()));
+                    }
+                    match scores::save(&replay, pp) {
+                        Ok(row) => {
+                            results.replay = Some(row.file.clone());
+                            state.scores.push(row);
+                            let all = scores::top(
+                                &state.scores,
+                                replay.map_hash,
+                                usize::MAX,
+                                game.mods().relax(),
+                            );
+                            let rank = all
+                                .iter()
+                                .position(|r| r.date == replay.date && r.score == replay.score)
+                                .map(|p| p + 1);
+                            results.rank = rank.map(|r| (r, all.len()));
+                        }
+                        Err(e) => eprintln!("couldn't save the replay: {e}"),
+                    }
                 }
             }
             // A marathon has no results: on to the next map.

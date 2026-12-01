@@ -374,6 +374,63 @@ fn a_failed_play_ends_on_the_results_as_failed() {
 }
 
 #[test]
+fn a_failed_play_keeps_its_replay_to_watch_but_not_as_a_score() {
+    let data = std::env::temp_dir().join(format!("taiko-rs-failed-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    config::set_data_folder(Some(data.clone()));
+    let mut cfg = harness::config();
+    cfg.mods = Mods::parse("SD");
+    let songs = Songs::new("failed-replay", &[maps::basics()]);
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let scores_before = s.scores.len();
+    start_selected(&mut s, &mut now);
+    let map = harness::game(&s).unwrap().map().clone();
+    play_out(&mut s, &mut now, &maps::presses(&map, Player::Skips(10)));
+    let _ = wait_for(&mut s, &mut now, |s| scene_name(s) != "Play");
+    let r = s
+        .scene
+        .screen_as::<crate::screens::results::ResultsScreen>()
+        .expect("the failed play ends on the results");
+    assert!(r.results.failed);
+    let file = r
+        .results
+        .replay
+        .clone()
+        .expect("a failed play keeps its replay");
+    assert!(file.is_file(), "{}", file.display());
+    assert_eq!(
+        file.parent().and_then(|d| d.file_name()),
+        Some(std::ffi::OsStr::new(crate::scores::FAILED)),
+        "kept apart from the scores: {}",
+        file.display()
+    );
+    assert_eq!(s.scores.len(), scores_before, "a failed play is no score");
+    assert!(
+        !crate::scores::load_index()
+            .iter()
+            .any(|row| row.file == file),
+        "a failed play stays out of the score index"
+    );
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Watch replay  (R)"));
+    assert!(shows(&c, "Export video  (V)"));
+
+    // Watched, it fails where the play did.
+    press(&mut s, KeyCode::KeyR, now);
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.replay().is_some())
+    }));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.failed_early())
+    }));
+    config::set_data_folder(None);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
 fn settings_open_change_and_close_with_the_keyboard() {
     let (mut s, _songs, mut now) = client("settings", vec![maps::basics()]);
     let mut log = String::new();
