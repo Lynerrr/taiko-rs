@@ -13047,11 +13047,14 @@ impl State {
                     self.toast(text.clone());
                 }
                 if let Some(s) = &mut self.mp {
+                    // Our own lines come back from the room too: they were never unread.
+                    if s.me().is_none_or(|p| p.name != from) {
+                        s.chat_unread += 1;
+                    }
                     s.chat.push((from, text));
                     if s.chat.len() > 200 {
                         s.chat.remove(0);
                     }
-                    s.chat_unread += 1;
                 }
             }
             ServerMsg::Welcome { .. } | ServerMsg::Pong { .. } => {}
