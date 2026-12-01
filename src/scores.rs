@@ -67,43 +67,28 @@ pub fn save(replay: &Replay, pp: Option<f64>) -> Result<ScoreRow, String> {
     Ok(row)
 }
 
-/// Failed plays' replays, in the replays' folder: kept to watch and export, never indexed.
+/// Failed plays' replays the player chose to keep, in the replays' folder: never indexed.
 pub const FAILED: &str = "failed";
-/// How many failed plays' replays are kept, the newest.
-pub const FAILED_KEPT: usize = 50;
 
-/// Saves a failed play's replay apart from the scores (no leaderboard, no pp), keeping only the
-/// newest `FAILED_KEPT`.
-pub fn save_failed(replay: &Replay) -> Result<PathBuf, String> {
-    let dir = dir().ok_or("no data folder")?.join(FAILED);
+/// Writes a failed play's replay over the last one's (in the cache), to watch or export from its
+/// results; `keep_failed` saves it for good.
+pub fn save_last_failed(replay: &Replay) -> Result<PathBuf, String> {
+    let dir = crate::config::cache_dir().ok_or("no data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join(format!("{}-{:016x}.json", replay.date, replay.map_hash));
+    let file = dir.join("last-failed-play.json");
     std::fs::write(&file, replay.to_json()?).map_err(|e| e.to_string())?;
-    prune_failed(&dir, FAILED_KEPT);
     Ok(file)
 }
 
-/// Removes all but the newest `keep` replays in `dir` (named by their date first).
-fn prune_failed(dir: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(u64, PathBuf)> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| {
-            let date = p.file_stem()?.to_str()?.split('-').next()?.parse().ok()?;
-            Some((date, p))
-        })
-        .collect();
-    if files.len() <= keep {
-        return;
-    }
-    files.sort();
-    for (_, old) in &files[..files.len() - keep] {
-        let _ = std::fs::remove_file(old);
-    }
+/// Keeps the failed play's replay at `last` (from `save_last_failed`) with the other kept
+/// failed plays: no leaderboard, no pp.
+pub fn keep_failed(last: &Path) -> Result<PathBuf, String> {
+    let replay = load_replay(last)?;
+    let dir = dir().ok_or("no data folder")?.join(FAILED);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{}-{:016x}.json", replay.date, replay.map_hash));
+    std::fs::copy(last, &file).map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 /// Works out the pp of saved scores from before pp (on a background thread): (replay file, pp)
@@ -334,38 +319,5 @@ mod grade_tests {
         rows.retain(|r| r.map_hash != 3);
         grades.refresh(&rows);
         assert_eq!(grades.get(3), None);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pruning_keeps_the_newest_failed_replays_and_leaves_other_files() {
-        let dir =
-            std::env::temp_dir().join(format!("taiko-rs-prune-failed-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for date in [30u64, 10, 50, 20, 40] {
-            std::fs::write(dir.join(format!("{date}-00000000000000ab.json")), "{}").unwrap();
-        }
-        std::fs::write(dir.join("notes.txt"), "").unwrap();
-        prune_failed(&dir, 3);
-        let mut left: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            [
-                "30-00000000000000ab.json",
-                "40-00000000000000ab.json",
-                "50-00000000000000ab.json",
-                "notes.txt"
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

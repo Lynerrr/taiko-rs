@@ -374,7 +374,7 @@ fn a_failed_play_ends_on_the_results_as_failed() {
 }
 
 #[test]
-fn a_failed_play_keeps_its_replay_to_watch_but_not_as_a_score() {
+fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
     let data = std::env::temp_dir().join(format!("taiko-rs-failed-replay-{}", std::process::id()));
     std::fs::create_dir_all(&data).unwrap();
     config::set_data_folder(Some(data.clone()));
@@ -389,34 +389,48 @@ fn a_failed_play_keeps_its_replay_to_watch_but_not_as_a_score() {
     let map = harness::game(&s).unwrap().map().clone();
     play_out(&mut s, &mut now, &maps::presses(&map, Player::Skips(10)));
     let _ = wait_for(&mut s, &mut now, |s| scene_name(s) != "Play");
-    let r = s
-        .scene
-        .screen_as::<crate::screens::results::ResultsScreen>()
-        .expect("the failed play ends on the results");
-    assert!(r.results.failed);
-    let file = r
-        .results
-        .replay
-        .clone()
-        .expect("a failed play keeps its replay");
-    assert!(file.is_file(), "{}", file.display());
-    assert_eq!(
-        file.parent().and_then(|d| d.file_name()),
-        Some(std::ffi::OsStr::new(crate::scores::FAILED)),
-        "kept apart from the scores: {}",
-        file.display()
-    );
+    let results = |s: &State| {
+        s.scene
+            .screen_as::<crate::screens::results::ResultsScreen>()
+            .map(|r| {
+                (
+                    r.results.failed,
+                    r.results.replay.clone(),
+                    r.results.keep_replay,
+                )
+            })
+    };
+    let (failed, last, keep) = results(&s).expect("the failed play ends on the results");
+    assert!(failed && keep);
+    let last = last.expect("a failed play's replay is there to watch");
+    assert!(last.is_file(), "{}", last.display());
+    let kept_dir = data
+        .join(crate::scores::REPLAYS)
+        .join(crate::scores::FAILED);
+    assert!(!kept_dir.exists(), "nothing kept until the player asks");
     assert_eq!(s.scores.len(), scores_before, "a failed play is no score");
-    assert!(
-        !crate::scores::load_index()
-            .iter()
-            .any(|row| row.file == file),
-        "a failed play stays out of the score index"
-    );
     now += Duration::from_millis(16);
     let c = frame(&mut s, now);
     assert!(shows(&c, "Watch replay  (R)"));
     assert!(shows(&c, "Export video  (V)"));
+    assert!(shows(&c, "Save replay  (K)"));
+
+    press(&mut s, KeyCode::KeyK, now);
+    let (_, kept, keep) = results(&s).unwrap();
+    let kept = kept.unwrap();
+    assert!(!keep, "saved once");
+    assert_eq!(kept.parent(), Some(kept_dir.as_path()));
+    assert!(kept.is_file(), "{}", kept.display());
+    assert_eq!(s.scores.len(), scores_before, "kept, still no score");
+    assert!(
+        !crate::scores::load_index()
+            .iter()
+            .any(|row| row.file == kept),
+        "a kept failed play stays out of the score index"
+    );
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "Save replay  (K)"));
 
     // Watched, it fails where the play did.
     press(&mut s, KeyCode::KeyR, now);

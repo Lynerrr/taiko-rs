@@ -759,9 +759,13 @@ impl Screen for PlayScreen {
                     timeline: game.take_timeline(),
                 };
                 if failed {
-                    // Kept to watch and export only: a failed play never ranks or goes online.
-                    match scores::save_failed(&replay) {
-                        Ok(file) => results.replay = Some(file),
+                    // Only until the next fail, unless the player keeps it: a failed play never
+                    // ranks or goes online.
+                    match scores::save_last_failed(&replay) {
+                        Ok(file) => {
+                            results.replay = Some(file);
+                            results.keep_replay = true;
+                        }
                         Err(e) => eprintln!("couldn't save the failed play's replay: {e}"),
                     }
                 } else {

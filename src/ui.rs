@@ -5308,6 +5308,8 @@ pub struct Results {
     pub watched: Option<String>,
     /// Failed: Sudden Death / Perfect, or the HP bar under half at the end.
     pub failed: bool,
+    /// `replay` is a failed play's, overwritten by the next fail unless the player keeps it.
+    pub keep_replay: bool,
     /// The play's performance points (kept plays only).
     pub pp: Option<f64>,
     /// The pp taken apart, like osu!'s performance breakdown (once worked out).
@@ -5374,6 +5376,7 @@ impl Results {
             rank: None,
             watched: None,
             failed: false,
+            keep_replay: false,
             pp: None,
             breakdown: None,
             no_pp: None,
@@ -5636,6 +5639,9 @@ impl Results {
                 self.opened.is_some(),
             ));
             buttons.push(("Export video  (V)", Hit::Key(KeyCode::KeyV), false));
+        }
+        if self.keep_replay {
+            buttons.push(("Save replay  (K)", Hit::Key(KeyCode::KeyK), false));
         }
         let back = if self.opened.is_some() {
             "Back  (Esc)"

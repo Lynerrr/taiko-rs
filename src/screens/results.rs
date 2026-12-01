@@ -178,6 +178,20 @@ impl Screen for ResultsScreen {
             KeyCode::KeyS if state.playing_journey() => {
                 state.journey_save_current();
             }
+            KeyCode::KeyK if results.keep_replay => {
+                if let Some(last) = results.replay.clone() {
+                    match scores::keep_failed(&last) {
+                        Ok(file) => {
+                            results.replay = Some(file);
+                            results.keep_replay = false;
+                            state.toast(
+                                tr!("replay saved", "リプレイを保存しました", "повтор сохранён").into(),
+                            );
+                        }
+                        Err(e) => state.toast(tr!("can't save the replay: {e}", "リプレイを保存できません: {e}", "не удаётся сохранить повтор: {e}"; [] [e])),
+                    }
+                }
+            }
             KeyCode::KeyV if results.replay.is_some() => {
                 if let Some(file) = results.replay.clone() {
                     state.open_video_editor(&file);
