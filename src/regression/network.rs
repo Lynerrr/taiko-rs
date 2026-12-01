@@ -4220,3 +4220,100 @@ fn leaving_or_disconnecting_aborts_in_progress_host_transfer() {
     assert!(s.host_transfer.is_none());
     assert!(s.downloads.is_empty());
 }
+
+/// Crawling or rate-limited mirrors fail over promptly without leaving a reserve-only mirror
+/// promoted ahead of healthy full mirrors.
+#[test]
+fn slow_and_rate_limited_mirrors_fail_over_without_promoting_reserve() {
+    use std::io::{BufRead, Write};
+
+    let good = mirror_osz(&[("a.osu", b"osu file format v14\n"), ("audio.mp3", b"mp3")]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let good_reply = good.clone();
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let good = good_reply.clone();
+            std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    return;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                match path {
+                    "/limited" => {
+                        let _ = out.write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    "/slow" => {
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 524288\r\nConnection: close\r\n\r\n";
+                        if out.write_all(header.as_bytes()).is_err() {
+                            return;
+                        }
+                        let chunk = [b'x'; 1024];
+                        for _ in 0..512 {
+                            if out.write_all(&chunk).is_err() || out.flush().is_err() {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(30));
+                        }
+                    }
+                    _ => {
+                        let _ = write!(
+                            out,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            good.len()
+                        );
+                        let _ = out.write_all(&good);
+                    }
+                }
+            });
+        }
+    });
+
+    let songs = std::env::temp_dir().join(format!(
+        "taiko-rs-regression-slow-mirror-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&songs);
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let total = std::sync::atomic::AtomicU64::new(0);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let sources = [
+        ("osu.direct", format!("{base}/limited")),
+        ("beatconnect.io", format!("{base}/slow")),
+        ("mirror.nekoha.moe", format!("{base}/fast")),
+    ];
+    let policy = crate::download::SpeedPolicy {
+        grace: std::time::Duration::from_millis(120),
+        min_bytes_per_sec: 128 * 1024,
+        read_timeout: std::time::Duration::from_secs(2),
+    };
+    let dest = crate::download::fetch_with_policy(
+        &sources,
+        "42 Artist - Title",
+        &songs,
+        &done,
+        &total,
+        &cancel,
+        None,
+        Some(policy),
+    )
+    .expect("should skip 429 and slow mirrors and unpack from nekoha");
+    assert!(dest.join("a.osu").is_file());
+    assert!(crate::download::mirror_cooling("osu.direct"));
+    assert!(crate::download::mirror_cooling("beatconnect.io"));
+    let _ = std::fs::remove_dir_all(&songs);
+}
