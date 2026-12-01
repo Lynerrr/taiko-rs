@@ -1578,3 +1578,169 @@ fn the_speed_steps_from_song_select_and_the_preview() {
     click(&mut s, KeyCode::BracketRight);
     assert!((s.cfg.rate - 1.0).abs() < 1e-9, "its + : {}", s.cfg.rate);
 }
+
+#[test]
+fn autoplay_shows_seek_bar_seeks_pauses_and_keeps_normal_play_untouched() {
+    let mut chart = maps::basics();
+    chart.objects = (0..40)
+        .map(|i| {
+            let t = 1_000 + i * 500;
+            if i % 2 == 0 {
+                maps::Obj::Don(t)
+            } else {
+                maps::Obj::Kat(t)
+            }
+        })
+        .collect();
+    let (mut s, _songs, mut now) = client("autoplay-seek-bar", vec![chart]);
+
+    // Normal gameplay (no Autoplay, no replay): no seek bar, Space/arrows do not hold/seek/change speed.
+    start_selected(&mut s, &mut now);
+    now += FRAME;
+    frame(&mut s, now);
+    assert!(
+        s.replay_bar.is_none(),
+        "normal gameplay has no seek/scrub bar"
+    );
+    assert!(s.touch_drums(), "normal gameplay uses touch drums");
+    let normal_t = harness::game(&s).unwrap().time();
+    press(&mut s, KeyCode::Space, now);
+    assert!(
+        !harness::game(&s).unwrap().held(),
+        "Space does not hold normal gameplay"
+    );
+    press(&mut s, KeyCode::ArrowRight, now);
+    assert!(
+        (harness::game(&s).unwrap().time() - normal_t).abs() < 50.0,
+        "ArrowRight does not seek normal gameplay"
+    );
+    press(&mut s, KeyCode::ArrowUp, now);
+    assert_eq!(
+        s.replay_speed_wanted, 1.0,
+        "ArrowUp does not change speed in normal gameplay"
+    );
+    // Quit normal play via pause menu (Esc, Up -> Quit, Enter).
+    press(&mut s, KeyCode::Escape, now);
+    press(&mut s, KeyCode::ArrowUp, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(scene_name(&s), "Select");
+
+    // Autoplay: seek bar is shown, Space and Pause button hold/resume, arrows and bar seek cleanly.
+    s.cfg.mods.toggle(mods::Mod::Autoplay);
+    start_selected(&mut s, &mut now);
+    now += FRAME;
+    frame(&mut s, now);
+    let bar = s
+        .replay_bar
+        .expect("autoplay draws the seek/scrub bar on PlayScreen");
+    assert!(
+        !s.touch_drums(),
+        "autoplay routes touch to the seek bar and controls"
+    );
+    assert!(
+        !harness::game(&s).unwrap().record(),
+        "autoplay never records or submits scores"
+    );
+    assert!(
+        !s.play.as_deref().unwrap().view.show_offset_hint,
+        "offset hint is hidden over the autoplay seek bar"
+    );
+
+    // Space pauses (holds) in place; advancing frames does not move time.
+    press(&mut s, KeyCode::Space, now);
+    assert!(harness::game(&s).unwrap().held(), "Space pauses autoplay");
+    let held_t = harness::game(&s).unwrap().time();
+    for _ in 0..10 {
+        now += FRAME;
+        frame(&mut s, now);
+    }
+    assert!(
+        (harness::game(&s).unwrap().time() - held_t).abs() < 1e-6,
+        "time stays frozen while autoplay is held"
+    );
+
+    // Space again resumes; advancing frames moves time forward.
+    press(&mut s, KeyCode::Space, now);
+    assert!(!harness::game(&s).unwrap().held(), "Space resumes autoplay");
+    for _ in 0..10 {
+        now += FRAME;
+        frame(&mut s, now);
+    }
+    assert!(
+        harness::game(&s).unwrap().time() > held_t,
+        "time advances again after resuming autoplay"
+    );
+
+    // Clicking the Pause button on the bar holds autoplay too.
+    let click_rect = |s: &mut State, r: [f32; 4], frac_x: f32| {
+        let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+        s.mouse = (
+            f64::from((r[0] + r[2] * frac_x) * k),
+            f64::from((r[1] + r[3] / 2.0) * k),
+        );
+        s.mouse_button(true, None);
+        s.mouse_button(false, None);
+    };
+    let pause_btn = s
+        .hits
+        .iter()
+        .find(|h| h.hit == hit::Hit::Key(KeyCode::Space))
+        .expect("autoplay bar draws a Pause/Play button")
+        .rect;
+    click_rect(&mut s, pause_btn, 0.5);
+    assert!(
+        harness::game(&s).unwrap().held(),
+        "clicking the Pause button holds autoplay"
+    );
+
+    // ArrowRight seeks forward 5s with zero misses and autoplayed greats.
+    let before_right = harness::game(&s).unwrap().time();
+    press(&mut s, KeyCode::ArrowRight, now);
+    let after_right = harness::game(&s).unwrap().time();
+    assert!(
+        after_right >= before_right + 4_900.0,
+        "ArrowRight seeks forward in autoplay ({before_right} -> {after_right})"
+    );
+    assert_eq!(
+        harness::game(&s).unwrap().stats().miss,
+        0,
+        "seeking forward in autoplay produces no misses"
+    );
+    assert!(
+        harness::game(&s).unwrap().stats().great > 0,
+        "seeking forward in autoplay scores skipped notes"
+    );
+
+    // ArrowLeft seeks backward 5s cleanly.
+    press(&mut s, KeyCode::ArrowLeft, now);
+    let after_left = harness::game(&s).unwrap().time();
+    assert!(
+        after_left <= after_right - 4_900.0,
+        "ArrowLeft seeks backward in autoplay ({after_right} -> {after_left})"
+    );
+    assert_eq!(harness::game(&s).unwrap().stats().miss, 0);
+
+    // Clicking 75% along the scrub bar jumps there with zero misses.
+    let (start, end) = harness::game(&s).unwrap().span();
+    let expected = start + 0.75 * (end - start);
+    click_rect(&mut s, bar, 0.75);
+    let after_click = harness::game(&s).unwrap().time();
+    assert!(
+        (after_click - expected).abs() < 250.0,
+        "clicking scrub bar at 75% jumps near {expected}, got {after_click}"
+    );
+    assert_eq!(harness::game(&s).unwrap().stats().miss, 0);
+    assert!(harness::game(&s).unwrap().stats().great > 0);
+
+    // ArrowUp / ArrowDown step playback speed in autoplay.
+    press(&mut s, KeyCode::ArrowUp, now);
+    assert!(
+        s.replay_speed_wanted > 1.0,
+        "ArrowUp increases autoplay playback speed"
+    );
+    press(&mut s, KeyCode::ArrowDown, now);
+    assert_eq!(
+        s.replay_speed_wanted, 1.0,
+        "ArrowDown decreases autoplay playback speed back to 1.0x"
+    );
+}
