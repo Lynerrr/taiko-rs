@@ -10913,19 +10913,23 @@ impl State {
                 let label = self.library[i].label();
                 self.toast(format!("you have it: {label}"));
             }
-            None => self.start_download(download::SetInfo {
-                id: set,
-                artist: String::new(),
-                title: format!("set {set}"),
-                creator: String::new(),
-                status: String::new(),
-                diffs: Vec::new(),
-                play_count: 0,
-                favourite_count: 0,
-                rating: 0.0,
-                ranked_date: String::new(),
-                custom: None,
-            }),
+            None => {
+                self.start_download(download::SetInfo {
+                    id: set,
+                    artist: String::new(),
+                    title: format!("set {set}"),
+                    creator: String::new(),
+                    status: String::new(),
+                    diffs: Vec::new(),
+                    play_count: 0,
+                    favourite_count: 0,
+                    rating: 0.0,
+                    ranked_date: String::new(),
+                    custom: None,
+                });
+                // The chat may be closed by the time it's done: say it's coming right away.
+                self.toast(download::download_text(None));
+            }
         }
     }
 
@@ -15550,6 +15554,12 @@ impl State {
                 }
             }
         }
+        self.social.fetching = self
+            .downloads
+            .iter()
+            .filter(|j| j.set.custom.is_none())
+            .map(|j| (j.set.id, j.fraction()))
+            .collect();
     }
 
     /// Song select: once the selection has rested on a song for a moment, asks a mirror whether
