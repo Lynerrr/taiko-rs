@@ -4543,3 +4543,60 @@ fn the_host_turns_freestyle_on_with_v_and_defense_turns_it_off() {
         ClientMsg::SelectMap(m) if m.defense.is_some() && !m.freestyle
     )));
 }
+
+/// A player's card keeps its width for their name and difficulty: the host's kick and host
+/// buttons only come up over it while it's under the pointer.
+#[test]
+fn the_host_sees_each_players_whole_difficulty_and_their_buttons_on_hover() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-freestyle-cards", maps::basics(), &room);
+    let mut map = lobby_map(&s);
+    map.freestyle = true;
+    let mut other = player(1, "guest", false);
+    other.difficulty = Some("Muzukashii".into());
+    other.mods = vec!["HD".into()];
+    room.send(&ServerMsg::Room {
+        players: vec![player(2, "me", true), other],
+        map: Some(map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.players.len() == 2)
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let difficulty = c
+        .texts
+        .iter()
+        .find(|(_, t)| t == "Muzukashii")
+        .and_then(|(r, _)| c.shapes.get(r.start))
+        .map(|sh| sh.center)
+        .expect("the guest's whole difficulty on their card");
+    assert!(
+        !c.hits
+            .iter()
+            .any(|h| matches!(h.hit, crate::hit::Hit::Kick(1))),
+        "no kick button while the card isn't hovered"
+    );
+
+    let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+    s.mouse = (f64::from(difficulty[0] * k), f64::from(difficulty[1] * k));
+    // A frame hands back the hits of the one before it.
+    for _ in 0..2 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let c = frame(&mut s, now);
+    for hit in [crate::hit::Hit::Kick(1), crate::hit::Hit::GiveHost(1)] {
+        assert!(
+            c.hits.iter().any(|h| h.hit == hit),
+            "{hit:?} over the hovered card"
+        );
+    }
+}

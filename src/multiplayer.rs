@@ -1639,6 +1639,15 @@ fn chat_rows(
     out
 }
 
+fn host_button_width(label: &str) -> f32 {
+    Canvas::text_width(6.5, label) + crate::mobile::pick(10.0, 16.0)
+}
+
+/// How much of a player's card the host's kick and host buttons take, with their gap.
+fn host_buttons_width() -> f32 {
+    host_button_width("kick") + host_button_width("host") + 12.0
+}
+
 /// The lobby map as we have it, for its picture and the live preview under it.
 pub struct LobbyPreview<'a> {
     /// The difficulty we play (`playing` in the library).
@@ -2003,25 +2012,15 @@ pub fn draw_lobby(
             rgba(0, 0.0),
             0.0,
         );
-        // Right: the host's buttons (hand the role over, take them out), or the status.
-        let mut name_end = x + cell_w - 8.0;
-        if host && !me {
-            for (label, hit) in [("kick", Hit::Kick(p.id)), ("host", Hit::GiveHost(p.id))] {
-                let bw = Canvas::text_width(6.5, label) + crate::mobile::pick(10.0, 16.0);
-                let bh = crate::mobile::pick(14.0, 34.0);
-                name_end -= bw;
-                c.button(
-                    name_end,
-                    y + (cell_h - bh) / 2.0,
-                    bw,
-                    bh,
-                    label,
-                    6.5,
-                    hit,
-                    false,
-                );
-                name_end -= 6.0;
-            }
+        // Right: the status. The host's buttons (hand the role over, take them out) take its
+        // place on a phone, and on a desktop come up over the card's right end while it's
+        // hovered, so the name and the difficulty keep the card's width.
+        let line_end = x + cell_w - 8.0;
+        let mut name_end = line_end;
+        let host_buttons = host && !me;
+        let show_buttons = host_buttons && (phone || c.hovered(x, y, cell_w, cell_h));
+        if host_buttons && phone {
+            name_end -= host_buttons_width();
         } else {
             let (st, colour) = status_text(p, s.map.is_some());
             // A phone has the height: the name keeps the row's width.
@@ -2043,13 +2042,11 @@ pub fn draw_lobby(
         let room = name_end - nx - 4.0;
         let white = rgba(0xffffff, 1.0);
         let nw = crate::social::styled_name(c, nx, ny, 8.0, &p.name, white, room);
-        let mut after_name = nx + nw + 5.0;
         if p.host {
             let tag = tr!("HOST", "ホスト", "ХОСТ");
             let tw = Canvas::text_width(6.0, tag) + 8.0;
-            let hx = after_name;
+            let hx = nx + nw + 5.0;
             if hx + tw <= name_end - 4.0 {
-                after_name += tw + 5.0;
                 c.round_rect(
                     [hx, ny - 1.0],
                     [tw, 10.0],
@@ -2061,30 +2058,56 @@ pub fn draw_lobby(
                 c.text_centered(hx + tw / 2.0, ny + 1.0, 6.0, rgba(0xffffff, 1.0), tag);
             }
         }
-        // Freestyle: the difficulty they play, after their name.
-        if let Some(m) = s.map.as_ref().filter(|m| m.freestyle) {
-            let name = p.difficulty.as_deref().unwrap_or(&m.version);
-            let room = name_end - 4.0 - after_name;
-            if room > Canvas::text_width(7.0, "...") {
-                let name = Canvas::fit(7.0, room, name);
-                c.text(after_name, ny + 0.5, 7.0, rgba(0xc8c8d8, 1.0), &name);
-            }
-        }
-        // The host's buttons take the status's place: it goes here, in its colour (ready in
-        // green) as everyone else sees it on the right.
+        // Under the name: the difficulty they play in freestyle, then their mods. On a phone the
+        // host's buttons take the status's place, so it goes first here.
         let (mut ux, uy) = (nx, y + crate::mobile::pick(18.0, 25.0));
-        if host && !me {
+        let line_end = if phone { name_end } else { line_end };
+        if host_buttons && phone {
             let (st, colour) = status_text(p, s.map.is_some());
             c.text(ux, uy, 6.0, rgba(colour, 1.0), st);
             ux += Canvas::text_width(6.0, st) + 10.0;
+        }
+        if let Some(m) = s.map.as_ref().filter(|m| m.freestyle) {
+            let name = p.difficulty.as_deref().unwrap_or(&m.version);
+            // Cards cut short for a full room take it a size smaller to stay inside.
+            let (size, dy) = if cell_h >= 29.0 {
+                (7.0, -0.5)
+            } else {
+                (6.0, 0.0)
+            };
+            let name = Canvas::fit(size, (line_end - ux - 4.0).max(0.0), name);
+            c.text(ux, uy + dy, size, rgba(0xc8c8d8, 1.0), &name);
+            ux += Canvas::text_width(size, &name) + 8.0;
         }
         mod_badges(
             c,
             ux,
             uy - 2.5,
             Mods::from_list(&p.mods),
-            (name_end - ux - 4.0).max(0.0),
+            (line_end - ux - 4.0).max(0.0),
         );
+        if show_buttons {
+            let mut bx = x + cell_w - 8.0;
+            let bh = crate::mobile::pick(14.0, 34.0);
+            if !phone {
+                // Over the status and whatever runs under it.
+                let cover = host_buttons_width() + 6.0;
+                c.round_rect(
+                    [x + cell_w - cover - 6.0, y + 1.0],
+                    [cover + 5.0, cell_h - 2.0],
+                    5.0,
+                    rgba(if me { 0x2b2b3d } else { 0x1d1d27 }, 1.0),
+                    rgba(0, 0.0),
+                    0.0,
+                );
+            }
+            for (label, hit) in [("kick", Hit::Kick(p.id)), ("host", Hit::GiveHost(p.id))] {
+                let bw = host_button_width(label);
+                bx -= bw;
+                c.button(bx, y + (cell_h - bh) / 2.0, bw, bh, label, 6.5, hit, false);
+                bx -= 6.0;
+            }
+        }
     }
 
     // The room's settings.
