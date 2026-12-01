@@ -820,6 +820,8 @@ pub struct Config {
     pub chat_filter: bool,
     /// A chime when a friend messages you.
     pub message_sound: bool,
+    /// The multiplayer lobby calls you back: a sound, and the taskbar while in the background.
+    pub lobby_alerts: bool,
     /// Pop-ups when a friend starts a map (off by default: busy friend lists spam them).
     pub notify_playing: bool,
     /// Pop-ups when a friend comes online.
@@ -1108,6 +1110,7 @@ impl Default for Config {
             discord_app_id: String::new(),
             chat_filter: true,
             message_sound: true,
+            lobby_alerts: true,
             notify_playing: false,
             notify_online: true,
             notify_messages: true,
@@ -1907,6 +1910,7 @@ impl Config {
                 }
                 "chat_filter" => cfg.chat_filter = v != "false",
                 "message_sound" => cfg.message_sound = v != "false",
+                "lobby_alerts" => cfg.lobby_alerts = v != "false",
                 "notify_playing" => cfg.notify_playing = v == "true",
                 "notify_online" => cfg.notify_online = v != "false",
                 "notify_messages" => cfg.notify_messages = v != "false",
@@ -2486,8 +2490,8 @@ impl Config {
             }
         }
         out.push_str(&format!(
-            "# chats: star out swear words; a chime when a friend messages you\nchat_filter = {}\nmessage_sound = {}\n",
-            self.chat_filter, self.message_sound
+            "# chats: star out swear words; a chime when a friend messages you\nchat_filter = {}\nmessage_sound = {}\n# multiplayer lobby: a sound and the taskbar flashing when everyone's ready, waits for you, or the match starts\nlobby_alerts = {}\n",
+            self.chat_filter, self.message_sound, self.lobby_alerts
         ));
         out.push_str(&format!(
             "# pop-ups: a friend starts a map / comes online / messages you, a global chat line mentions you, friend requests\nnotify_playing = {}\nnotify_online = {}\nnotify_messages = {}\nnotify_mentions = {}\nnotify_requests = {}\n",

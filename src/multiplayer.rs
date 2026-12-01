@@ -55,6 +55,18 @@ pub struct Session {
     /// In a match: we asked to skip the intro, and how many players have (of how many).
     pub skip_asked: bool,
     pub skip_votes: Option<(u32, u32)>,
+    /// What the lobby last called the player back for: called again only once it changes.
+    pub called: Option<LobbyCall>,
+}
+
+/// Why the lobby calls the player back (a sound, and the taskbar while the game is in the
+/// background).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LobbyCall {
+    /// To the host: every other player is ready to start.
+    AllReady,
+    /// Every other player is ready, and only we aren't.
+    WaitingForYou,
 }
 
 impl Session {
@@ -87,6 +99,7 @@ impl Session {
             edit_password: None,
             skip_asked: false,
             skip_votes: None,
+            called: None,
         }
     }
 
@@ -103,6 +116,30 @@ impl Session {
     }
 
     /// Has the host role: picks maps and starts matches (it can be handed over).
+    /// What the lobby calls us for now, if anything (not during a match, nor in mapguessr).
+    pub fn lobby_call(&self) -> Option<LobbyCall> {
+        if self.in_match || self.mapguessr {
+            return None;
+        }
+        let me = self.me()?;
+        let mut others = self
+            .players
+            .iter()
+            .filter(|p| p.id != me.id && !p.spectator)
+            .peekable();
+        others.peek()?;
+        if !others.all(|p| p.ready && p.has_map) {
+            return None;
+        }
+        if me.host {
+            Some(LobbyCall::AllReady)
+        } else if !me.spectator && !(me.ready && me.has_map) {
+            Some(LobbyCall::WaitingForYou)
+        } else {
+            None
+        }
+    }
+
     pub fn is_host(&self) -> bool {
         self.me().is_some_and(|p| p.host)
     }
