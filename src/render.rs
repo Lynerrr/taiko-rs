@@ -3017,8 +3017,11 @@ impl Renderer {
     pub fn set_fast_frames(&mut self, fast: bool) {
         if self.fast_frames != fast {
             self.fast_frames = fast;
-            self.config.desired_maximum_frame_latency = self.frame_latency();
-            self.configure();
+            let latency = self.frame_latency();
+            if self.config.desired_maximum_frame_latency != latency {
+                self.config.desired_maximum_frame_latency = latency;
+                self.configure();
+            }
         }
     }
 
@@ -3027,11 +3030,7 @@ impl Renderer {
     /// so with few of them each frame waits for one (8,500 fps instead of 14,000 on a 7900 XT),
     /// while a queued frame that fast costs a fraction of a millisecond.
     fn frame_latency(&self) -> u32 {
-        match self.present {
-            PresentChoice::Fifo => 2,
-            _ if self.fast_frames => 4,
-            _ => 1,
-        }
+        swapchain_frame_latency(self.backend, self.present, self.fast_frames)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -7256,6 +7255,73 @@ mod shape_limit_tests {
         let (w, h, data) = fit_atlas_rgba(0, 0, &[], 2048);
         assert_eq!((w, h), (1, 1));
         assert_eq!(data.as_ref(), &[0u8; 4]);
+    }
+
+    #[test]
+    fn dx12_frame_latency_stays_constant_across_present_and_fast_frames() {
+        for present in [
+            PresentChoice::Fifo,
+            PresentChoice::Immediate,
+            PresentChoice::Mailbox,
+        ] {
+            for fast in [false, true] {
+                assert_eq!(
+                    swapchain_frame_latency(wgpu::Backend::Dx12, present, fast),
+                    1,
+                    "DX12 must keep frame latency fixed at 1 for ({present:?}, fast={fast})"
+                );
+            }
+        }
+        // Non-DX12 backends keep the existing Fifo=2, fast_frames=4, uncapped=1 policy.
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Metal] {
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Fifo, false),
+                2
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Fifo, true),
+                2
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Immediate, false),
+                1
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Immediate, true),
+                4
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Mailbox, false),
+                1
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Mailbox, true),
+                4
+            );
+        }
+    }
+}
+
+/// Swapchain `desired_maximum_frame_latency` for a backend, present mode, and `fast_frames` state.
+///
+/// On DX12, wgpu's `Surface::configure` reuses the existing `IDXGISwapChain3` via `ResizeBuffers`
+/// and calls `SetMaximumFrameLatency` on it. DXGI's frame-latency waitable semaphore does not
+/// shrink when `SetMaximumFrameLatency` decreases, so toggling latency across map enter/exit
+/// (`Fifo` 2 <-> `Immediate` 1) or `fast_frames` (1 <-> 4) cumulatively increases queued visual
+/// delay. Keeping DX12 fixed at 1 avoids changing `SetMaximumFrameLatency` on an existing
+/// swapchain and prevents `fast_frames` from reconfiguring the swapchain on DX12.
+pub(crate) fn swapchain_frame_latency(
+    backend: wgpu::Backend,
+    present: PresentChoice,
+    fast_frames: bool,
+) -> u32 {
+    if backend == wgpu::Backend::Dx12 {
+        return 1;
+    }
+    match present {
+        PresentChoice::Fifo => 2,
+        _ if fast_frames => 4,
+        _ => 1,
     }
 }
 
