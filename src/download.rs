@@ -3,7 +3,7 @@
 //! fetching `.osz` archives into the Songs folder, on background threads. The mirror order adapts
 //! to errors and is persisted so a blocked or flaky mirror stops holding up future requests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -112,11 +112,17 @@ fn is_known_mirror(name: &str) -> bool {
     MIRRORS.iter().any(|m| m.name == name) || EXTRA_DOWNLOAD_MIRRORS.iter().any(|(n, _)| *n == name)
 }
 
+fn is_reserve_mirror(name: &str) -> bool {
+    EXTRA_DOWNLOAD_MIRRORS.iter().any(|(n, _)| *n == name)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FailureKind {
     /// 403 Forbidden (geo-block / guard ban): long cooldown and demote to the back.
     Blocked,
-    /// 5xx, 425, 429, timeout, network or parse error: escalating cooldown.
+    /// 429 Too Many Requests: longer cooldown without permanent demotion.
+    RateLimited,
+    /// 5xx, 425, timeout, slow transfer, network or parse error: escalating cooldown.
     Transient,
 }
 
@@ -140,7 +146,10 @@ impl MirrorHealth {
 /// Cooldown after a 403 Forbidden (geo-block / guard ban).
 const BLOCKED_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
-/// Escalating cooldowns for consecutive transient failures (503, 425, 429, timeouts, resets).
+/// Cooldown after a 429 Too Many Requests response (e.g. beatconnect.io's hourly cap).
+const RATE_LIMITED_COOLDOWN: Duration = Duration::from_secs(15 * 60);
+
+/// Escalating cooldowns for consecutive transient failures (503, 425, timeouts, resets).
 fn transient_cooldown(consecutive_failures: u32) -> Duration {
     match consecutive_failures {
         0 | 1 => Duration::from_secs(2 * 60),
@@ -152,12 +161,15 @@ fn transient_cooldown(consecutive_failures: u32) -> Duration {
 /// Adaptive mirror order with failure cooldowns and persistent preference.
 ///
 /// When a higher-ranked mirror fails and a fallback mirror succeeds, the working mirror is
-/// promoted to the front and written to `path` so future requests (and later launches) go straight
-/// to it instead of stalling on the broken mirror every time. Mirrors in cooldown are skipped
-/// while healthy mirrors remain; if every mirror is in cooldown (e.g. after a brief disconnect),
-/// all candidates are tried again, non-blocked and soonest-expiring first.
+/// promoted ahead of the failing mirror and written to `path` so future requests (and later
+/// launches) go straight to it instead of stalling on the broken mirror every time. Reserve
+/// mirrors (download-only fallbacks like `beatconnect.io`) are never promoted above full mirrors.
+/// Mirrors in cooldown are skipped while healthy mirrors remain; if every mirror is in cooldown
+/// (e.g. after a brief disconnect), all candidates are tried again, non-blocked and
+/// soonest-expiring first.
 pub(crate) struct MirrorRouter {
     order: Vec<String>,
+    reserve: HashSet<String>,
     health: HashMap<String, MirrorHealth>,
     path: Option<PathBuf>,
 }
@@ -193,9 +205,35 @@ impl MirrorRouter {
         }
         Self {
             order,
+            reserve: HashSet::new(),
             health: HashMap::new(),
             path,
         }
+    }
+
+    /// Marks `names` as reserve-only fallbacks: they are never promoted on success and stay
+    /// behind full mirrors even if an older saved order file placed them earlier.
+    pub(crate) fn with_reserve(mut self, names: impl IntoIterator<Item = &'static str>) -> Self {
+        self.reserve = names.into_iter().map(str::to_string).collect();
+        self.keep_reserve_last();
+        self
+    }
+
+    fn keep_reserve_last(&mut self) {
+        if self.reserve.is_empty() {
+            return;
+        }
+        let mut primary = Vec::with_capacity(self.order.len());
+        let mut reserve = Vec::new();
+        for name in self.order.drain(..) {
+            if self.reserve.contains(&name) {
+                reserve.push(name);
+            } else {
+                primary.push(name);
+            }
+        }
+        primary.extend(reserve);
+        self.order = primary;
     }
 
     fn rank(&self, name: &str, fallback: usize) -> usize {
@@ -221,22 +259,39 @@ impl MirrorRouter {
         }
     }
 
-    /// Indices into `candidates` to try, in priority order: healthy mirrors by rank, then the ones
-    /// cooling down after transient failures (soonest expiry first), so a set only one of those
+    /// Indices into `candidates` to try, in priority order: healthy primary mirrors by rank,
+    /// then healthy reserve mirrors, then mirrors cooling down after transient/rate-limit
+    /// failures (primary before reserve, soonest expiry first), so a set only one of those
     /// has is still found. Mirrors that refused us (403) are left out while any other mirror is
     /// healthy, and come last when none is, so recovery after an offline blip is immediate.
     pub(crate) fn ordered(&self, candidates: &[&str], now: Instant) -> Vec<usize> {
-        let mut ready: Vec<usize> = Vec::with_capacity(candidates.len());
-        let mut cooling: Vec<usize> = Vec::new();
+        let mut ready_primary: Vec<usize> = Vec::with_capacity(candidates.len());
+        let mut ready_reserve: Vec<usize> = Vec::new();
+        let mut cooling_primary: Vec<usize> = Vec::new();
+        let mut cooling_reserve: Vec<usize> = Vec::new();
         let mut blocked: Vec<usize> = Vec::new();
         for (i, &name) in candidates.iter().enumerate() {
+            let is_reserve = self.reserve.contains(name);
             match self.health.get(name) {
                 Some(h) if h.in_cooldown(now) && h.blocked => blocked.push(i),
-                Some(h) if h.in_cooldown(now) => cooling.push(i),
-                _ => ready.push(i),
+                Some(h) if h.in_cooldown(now) => {
+                    if is_reserve {
+                        cooling_reserve.push(i);
+                    } else {
+                        cooling_primary.push(i);
+                    }
+                }
+                _ => {
+                    if is_reserve {
+                        ready_reserve.push(i);
+                    } else {
+                        ready_primary.push(i);
+                    }
+                }
             }
         }
-        ready.sort_by_key(|&i| self.rank(candidates[i], i));
+        ready_primary.sort_by_key(|&i| self.rank(candidates[i], i));
+        ready_reserve.sort_by_key(|&i| self.rank(candidates[i], i));
         let expiry = |i: usize| {
             (
                 self.health
@@ -245,14 +300,17 @@ impl MirrorRouter {
                 self.rank(candidates[i], i),
             )
         };
-        cooling.sort_by_key(|&i| expiry(i));
+        cooling_primary.sort_by_key(|&i| expiry(i));
+        cooling_reserve.sort_by_key(|&i| expiry(i));
         blocked.sort_by_key(|&i| expiry(i));
-        let none_healthy = ready.is_empty();
-        ready.extend(cooling);
+        let none_healthy = ready_primary.is_empty() && ready_reserve.is_empty();
+        ready_primary.extend(ready_reserve);
+        ready_primary.extend(cooling_primary);
+        ready_primary.extend(cooling_reserve);
         if none_healthy {
-            ready.extend(blocked);
+            ready_primary.extend(blocked);
         }
-        ready
+        ready_primary
     }
 
     /// Records a mirror failure (not 404/410, which only mean the mirror lacks one set).
@@ -265,12 +323,27 @@ impl MirrorRouter {
                 }
                 entry.blocked = true;
                 entry.cooldown_until = Some(now + BLOCKED_COOLDOWN);
-                if let Some(pos) = self.order.iter().position(|n| n == name)
-                    && pos + 1 < self.order.len()
+                if !self.reserve.contains(name)
+                    && let Some(pos) = self.order.iter().position(|n| n == name)
                 {
-                    let item = self.order.remove(pos);
-                    self.order.push(item);
-                    self.save();
+                    let primary_end = self
+                        .order
+                        .iter()
+                        .position(|n| self.reserve.contains(n))
+                        .unwrap_or(self.order.len());
+                    if pos + 1 < primary_end {
+                        let item = self.order.remove(pos);
+                        self.order.insert(primary_end - 1, item);
+                        self.save();
+                    }
+                }
+            }
+            FailureKind::RateLimited => {
+                if !entry.in_cooldown(now) {
+                    entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+                    let wait =
+                        RATE_LIMITED_COOLDOWN.max(transient_cooldown(entry.consecutive_failures));
+                    entry.cooldown_until = Some(now + wait);
                 }
             }
             FailureKind::Transient => {
@@ -285,14 +358,18 @@ impl MirrorRouter {
         }
     }
 
-    /// Records a successful reply from `name`. Clears its health penalty; if any mirror ranked
-    /// ahead of `name` is currently unhealthy, promotes `name` to the front and persists the new
-    /// order so future requests stick to it.
+    /// Records a successful reply from `name`. Clears its health penalty; if a primary mirror
+    /// ranked ahead of `name` is currently unhealthy, promotes `name` immediately ahead of the
+    /// first unhealthy mirror (leaving healthy mirrors above it untouched) and persists the new
+    /// order. Reserve mirrors are never promoted.
     pub(crate) fn record_success(&mut self, name: &str, now: Instant) {
         if let Some(entry) = self.health.get_mut(name) {
             entry.consecutive_failures = 0;
             entry.cooldown_until = None;
             entry.blocked = false;
+        }
+        if self.reserve.contains(name) {
+            return;
         }
         let Some(pos) = self.order.iter().position(|n| n == name) else {
             return;
@@ -300,12 +377,12 @@ impl MirrorRouter {
         if pos == 0 {
             return;
         }
-        let higher_unhealthy = self.order[..pos]
+        if let Some(target) = self.order[..pos]
             .iter()
-            .any(|higher| self.health.get(higher).is_some_and(|h| h.unhealthy(now)));
-        if higher_unhealthy {
+            .position(|higher| self.health.get(higher).is_some_and(|h| h.unhealthy(now)))
+        {
             let item = self.order.remove(pos);
-            self.order.insert(0, item);
+            self.order.insert(target, item);
             self.save();
         }
     }
@@ -342,7 +419,10 @@ fn router() -> &'static Mutex<MirrorRouter> {
     static ROUTER: std::sync::OnceLock<Mutex<MirrorRouter>> = std::sync::OnceLock::new();
     ROUTER.get_or_init(|| {
         let path = crate::config::cache_dir().map(|d| d.join("mirror-order"));
-        Mutex::new(MirrorRouter::new(default_mirror_order(), path))
+        Mutex::new(
+            MirrorRouter::new(default_mirror_order(), path)
+                .with_reserve(EXTRA_DOWNLOAD_MIRRORS.iter().map(|(n, _)| *n)),
+        )
     })
 }
 
@@ -352,7 +432,10 @@ fn router() -> &'static Mutex<MirrorRouter> {
 fn router() -> &'static Mutex<MirrorRouter> {
     thread_local! {
         static ROUTER: &'static Mutex<MirrorRouter> =
-            Box::leak(Box::new(Mutex::new(MirrorRouter::new(default_mirror_order(), None))));
+            Box::leak(Box::new(Mutex::new(
+                MirrorRouter::new(default_mirror_order(), None)
+                    .with_reserve(EXTRA_DOWNLOAD_MIRRORS.iter().map(|(n, _)| *n)),
+            )));
     }
     ROUTER.with(|r| *r)
 }
@@ -401,6 +484,7 @@ fn classify_ureq_error(e: &ureq::Error) -> Option<FailureKind> {
     match e {
         ureq::Error::StatusCode(404 | 410) => None,
         ureq::Error::StatusCode(403) => Some(FailureKind::Blocked),
+        ureq::Error::StatusCode(429) => Some(FailureKind::RateLimited),
         _ => Some(FailureKind::Transient),
     }
 }
@@ -1004,7 +1088,10 @@ pub(crate) fn set_status_from(
                         .unwrap_or_else(|e| e.into_inner())
                         .record_failure(m.name, kind, Instant::now());
                 }
-                unsure += usize::from(kind == Some(FailureKind::Transient));
+                unsure += usize::from(matches!(
+                    kind,
+                    Some(FailureKind::Transient | FailureKind::RateLimited)
+                ));
                 errors.push(format!("{}: {e}", m.name));
             }
         }
@@ -2428,6 +2515,24 @@ fn mirror_sources(id: u32) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SpeedPolicy {
+    /// Grace window from the start of body transfer before enforcing `min_bytes_per_sec`.
+    pub(crate) grace: Duration,
+    /// Minimum sustained average throughput once `grace` has elapsed.
+    pub(crate) min_bytes_per_sec: u64,
+    /// Per-read socket timeout.
+    pub(crate) read_timeout: Duration,
+}
+
+/// Abort a crawling mirror (e.g. heavily throttled `beatconnect.io` or DPI-throttled streams)
+/// after 5 s if sustained throughput stays below 64 KiB/s.
+const DOWNLOAD_SPEED_POLICY: SpeedPolicy = SpeedPolicy {
+    grace: Duration::from_secs(5),
+    min_bytes_per_sec: 64 * 1024,
+    read_timeout: Duration::from_secs(15),
+};
+
 /// Downloads the archive from the first of `sources` (name, URL) that has it and unpacks it
 /// into `songs`/`name`. With a `check`, an archive whose difficulties aren't osu!'s current ones
 /// (a mirror can keep serving a set as it was before an update: empty placeholder difficulties,
@@ -2440,7 +2545,30 @@ pub(crate) fn fetch(
     done: &AtomicU64,
     total: &AtomicU64,
     cancel: &AtomicBool,
+    check: Option<&mut Check>,
+) -> Result<PathBuf, String> {
+    fetch_with_policy(
+        sources,
+        name,
+        songs,
+        done,
+        total,
+        cancel,
+        check,
+        Some(DOWNLOAD_SPEED_POLICY),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_with_policy(
+    sources: &[(&str, String)],
+    name: &str,
+    songs: &Path,
+    done: &AtomicU64,
+    total: &AtomicU64,
+    cancel: &AtomicBool,
     mut check: Option<&mut Check>,
+    speed: Option<SpeedPolicy>,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(songs).map_err(|e| format!("{}: {e}", songs.display()))?;
     let dest = songs.join(name);
@@ -2477,7 +2605,14 @@ pub(crate) fn fetch(
                 forget(&older);
                 return Err(CANCELLED.into());
             }
-            match download_to_classified(url, &archive, done, total, cancel) {
+            // Enforce the low-speed cutoff whenever another mirror can step in or the source is
+            // a reserve-only mirror; single-origin custom downloads keep only the socket timeout.
+            let source_speed = if sources.len() > 1 || is_reserve_mirror(source_name) {
+                speed
+            } else {
+                None
+            };
+            match download_to_classified(url, &archive, done, total, cancel, source_speed) {
                 Ok(()) => {
                     let md5s = archive_md5s(&archive);
                     // Whether what came is an archive at all: if it is, a failure to unpack it
@@ -2596,7 +2731,7 @@ pub(crate) fn download_to(
     total: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<(), (String, bool)> {
-    download_to_classified(url, path, done, total, cancel).map_err(|(e, retry, _)| (e, retry))
+    download_to_classified(url, path, done, total, cancel, None).map_err(|(e, retry, _)| (e, retry))
 }
 
 fn download_to_classified(
@@ -2605,15 +2740,17 @@ fn download_to_classified(
     done: &AtomicU64,
     total: &AtomicU64,
     cancel: &AtomicBool,
+    speed: Option<SpeedPolicy>,
 ) -> Result<(), (String, bool, Option<FailureKind>)> {
     // Blocked in tests: no later pass would get through either.
     crate::offline::url(url).map_err(|e| (e, false, None))?;
+    let read_timeout = speed.map_or(Duration::from_secs(15), |s| s.read_timeout);
     // Per-read and response-header timeouts catch stalled connections (e.g. ISP DPI drops after
-    // the first few KB) without aborting slow but steady transfers of large archives.
+    // the first few KB); `speed` also catches crawling mirrors that trickle bytes continuously.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(15)))
-        .timeout_per_read(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(read_timeout))
         .build()
         .into();
     let mut response = agent
@@ -2626,10 +2763,13 @@ fn download_to_classified(
             }
             // catboy.best's guard turning us away: asking again only keeps it shut.
             ureq::Error::StatusCode(403) => (e.to_string(), false, Some(FailureKind::Blocked)),
+            // Explicit rate limits (e.g. beatconnect.io's hourly 429): skip remaining rounds.
+            ureq::Error::StatusCode(429) => (e.to_string(), false, Some(FailureKind::RateLimited)),
             e => (e.to_string(), true, Some(FailureKind::Transient)),
         })?;
     let body = response.body_mut();
-    if let Some(len) = body.content_length() {
+    let content_len = body.content_length();
+    if let Some(len) = content_len {
         total.store(len, Ordering::Relaxed);
     }
     // A mirror that has no such set answers with a small JSON error instead of an archive;
@@ -2652,6 +2792,8 @@ fn download_to_classified(
     let mut reader = body.with_config().limit(512 << 20).reader();
     let mut file = std::fs::File::create(path).map_err(|e| (e.to_string(), false, None))?;
     let mut buf = vec![0u8; 64 * 1024];
+    let started = Instant::now();
+    let mut transferred: u64 = 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err((CANCELLED.into(), false, None));
@@ -2665,7 +2807,26 @@ fn download_to_classified(
         }
         file.write_all(&buf[..n])
             .map_err(|e| (e.to_string(), false, None))?;
+        transferred = transferred.saturating_add(n as u64);
         done.fetch_add(n as u64, Ordering::Relaxed);
+        if let Some(policy) = speed {
+            let elapsed = started.elapsed();
+            if elapsed >= policy.grace {
+                let remaining = content_len.map(|len| len.saturating_sub(transferred));
+                let almost_done = remaining.is_some_and(|rem| rem <= policy.min_bytes_per_sec);
+                let elapsed_ms = elapsed.as_millis();
+                let too_slow =
+                    (transferred as u128) * 1000 < (policy.min_bytes_per_sec as u128) * elapsed_ms;
+                if !almost_done && too_slow {
+                    let kbps = (transferred as u128 * 1000 / elapsed_ms.max(1)) / 1024;
+                    return Err((
+                        format!("transfer too slow ({kbps} KB/s)"),
+                        false,
+                        Some(FailureKind::Transient),
+                    ));
+                }
+            }
+        }
     }
     file.flush().map_err(|e| (e.to_string(), false, None))?;
     Ok(())
@@ -4583,6 +4744,271 @@ mod tests {
         ];
         fetch_cover_from(&urls, &file).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), jpeg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reserve_mirror_is_never_promoted_and_healthy_primaries_are_not_jumped() {
+        let dir = std::env::temp_dir().join(format!(
+            "taiko-rs-mirror-router-reserve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mirror-order");
+        let defaults = vec![
+            "osu.direct".to_string(),
+            "mirror.nekoha.moe".to_string(),
+            "mirror.hinamizawa.ai".to_string(),
+            "catboy.best".to_string(),
+            "beatconnect.io".to_string(),
+        ];
+        let names = [
+            "osu.direct",
+            "mirror.nekoha.moe",
+            "mirror.hinamizawa.ai",
+            "catboy.best",
+            "beatconnect.io",
+        ];
+        let t0 = Instant::now();
+        let mut r = MirrorRouter::new(defaults.clone(), Some(path.clone()))
+            .with_reserve(["beatconnect.io"]);
+
+        // hinamizawa returns 503 (Transient), catboy is geo-blocked (403), and reserve
+        // beatconnect.io succeeds: beatconnect.io must NOT be promoted above any primary mirror.
+        r.record_failure("mirror.hinamizawa.ai", FailureKind::Transient, t0);
+        r.record_failure("catboy.best", FailureKind::Blocked, t0);
+        r.record_success("beatconnect.io", t0);
+        assert_eq!(
+            r.order(),
+            &[
+                "osu.direct",
+                "mirror.nekoha.moe",
+                "mirror.hinamizawa.ai",
+                "catboy.best",
+                "beatconnect.io",
+            ]
+        );
+        // While catboy is blocked and hinamizawa is cooling, healthy primaries come first,
+        // then healthy reserve, then cooling primary; blocked catboy is skipped.
+        assert_eq!(
+            r.ordered(&names, t0 + Duration::from_secs(10)),
+            vec![0, 1, 4, 2]
+        );
+
+        // When catboy recovers and succeeds while only hinamizawa (index 2) is unhealthy,
+        // catboy moves ahead of hinamizawa (index 2) without jumping healthy osu.direct / nekoha.
+        r.record_success("catboy.best", t0 + Duration::from_secs(20));
+        assert_eq!(
+            r.order(),
+            &[
+                "osu.direct",
+                "mirror.nekoha.moe",
+                "catboy.best",
+                "mirror.hinamizawa.ai",
+                "beatconnect.io",
+            ]
+        );
+
+        // A stale mirror-order file written by an older build with beatconnect.io first is
+        // normalized so the reserve mirror stays at the back.
+        std::fs::write(
+            &path,
+            format!(
+                "saved {}\nbeatconnect.io\nmirror.nekoha.moe\nosu.direct\ncatboy.best\nmirror.hinamizawa.ai\n",
+                unix_now()
+            ),
+        )
+        .unwrap();
+        let healed = MirrorRouter::new(defaults, Some(path)).with_reserve(["beatconnect.io"]);
+        assert_eq!(
+            healed.order(),
+            &[
+                "mirror.nekoha.moe",
+                "osu.direct",
+                "catboy.best",
+                "mirror.hinamizawa.ai",
+                "beatconnect.io",
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rate_limited_429_mirror_cools_down_and_is_not_retried_across_rounds() {
+        use std::io::{BufRead, Write};
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let limited_hits = Arc::new(AtomicUsize::new(0));
+        let hits = limited_hits.clone();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                if path == "/limited" {
+                    hits.fetch_add(1, Ordering::Relaxed);
+                    let _ = out.write_all(
+                        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = out.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("taiko-rs-download-429-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let done = AtomicU64::new(0);
+        let total = AtomicU64::new(0);
+        let cancel = AtomicBool::new(false);
+        let sources = [
+            ("beatconnect.io", format!("{base}/limited")),
+            ("osu.direct", format!("{base}/missing")),
+        ];
+        let started = Instant::now();
+        let err = fetch(&sources, "1 A - T", &dir, &done, &total, &cancel, None).unwrap_err();
+        assert!(err.contains("beatconnect.io"), "unexpected error: {err}");
+        assert_eq!(
+            limited_hits.load(Ordering::Relaxed),
+            1,
+            "429 must not be retried across fetch rounds"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "429 + 404 must finish immediately without waiting between rounds"
+        );
+
+        // Router puts a 429 mirror on the longer RateLimited cooldown without demoting its rank.
+        let mut r = MirrorRouter::new(vec!["osu.direct".into(), "mirror.nekoha.moe".into()], None);
+        let t0 = Instant::now();
+        r.record_failure("osu.direct", FailureKind::RateLimited, t0);
+        let names = ["osu.direct", "mirror.nekoha.moe"];
+        assert_eq!(
+            r.ordered(&names, t0 + Duration::from_secs(10 * 60)),
+            vec![1, 0]
+        );
+        assert_eq!(
+            r.ordered(&names, t0 + Duration::from_secs(16 * 60)),
+            vec![0, 1]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slow_mirror_is_aborted_and_fetch_falls_back_to_fast_mirror() {
+        use std::io::{BufRead, Write};
+
+        let (zip_dir, zip_path) = a_zip(
+            "slow-fallback",
+            &[(
+                "map [Oni].osu",
+                b"osu file format v14\n[Metadata]\nTitle:T\n",
+            )],
+        );
+        let good_zip = std::fs::read(&zip_path).unwrap();
+        let _ = std::fs::remove_dir_all(&zip_dir);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let good_reply = good_zip.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let good = good_reply.clone();
+                std::thread::spawn(move || {
+                    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                    let mut out = stream;
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() {
+                        return;
+                    }
+                    loop {
+                        let mut h = String::new();
+                        if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("");
+                    if path == "/slow" {
+                        // Advertise a 512 KiB archive and trickle 1 KiB every 30 ms (~33 KB/s).
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 524288\r\nConnection: close\r\n\r\n";
+                        if out.write_all(header.as_bytes()).is_err() {
+                            return;
+                        }
+                        let chunk = [b'x'; 1024];
+                        for _ in 0..512 {
+                            if out.write_all(&chunk).is_err() || out.flush().is_err() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(30));
+                        }
+                    } else {
+                        let _ = write!(
+                            out,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            good.len()
+                        );
+                        let _ = out.write_all(&good);
+                    }
+                });
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("taiko-rs-download-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let done = AtomicU64::new(0);
+        let total = AtomicU64::new(0);
+        let cancel = AtomicBool::new(false);
+        let sources = [
+            ("beatconnect.io", format!("{base}/slow")),
+            ("osu.direct", format!("{base}/fast")),
+        ];
+        let policy = SpeedPolicy {
+            grace: Duration::from_millis(120),
+            min_bytes_per_sec: 128 * 1024,
+            read_timeout: Duration::from_secs(2),
+        };
+        let started = Instant::now();
+        let dest = fetch_with_policy(
+            &sources,
+            "1 A - T",
+            &dir,
+            &done,
+            &total,
+            &cancel,
+            None,
+            Some(policy),
+        )
+        .expect("should abort slow mirror and succeed via fast mirror");
+        assert!(dest.join("map [Oni].osu").is_file());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "slow mirror should have been aborted promptly"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
