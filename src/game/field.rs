@@ -412,6 +412,9 @@ impl Play {
         if let Some(r) = self.game.tko_mut() {
             r.prepare(vt);
             crate::tko::screen::backdrop(c, &r.field_with(vt, crate::tko::calm()));
+            for file in r.pictures_from(vt, crate::render::PICTURE_SLOTS as usize) {
+                c.preload_picture(file);
+            }
         }
         self.draw_layers(c, true);
         if self.game.mods().has(Mod::Multiverse) {

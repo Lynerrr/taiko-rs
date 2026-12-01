@@ -2098,6 +2098,117 @@ fn a_maps_text_and_pictures_are_drawn_while_their_clips_last() {
 }
 
 #[test]
+fn tko_clip_pictures_preload_before_their_timestamp_in_timeline_order() {
+    use crate::tko::clips::{Clip, Show, Target};
+    draw_with_defaults();
+    let dir = std::env::temp_dir().join(format!("taiko-rs-tko-pic-preload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write_png = |name: &str, rgba: [u8; 4]| {
+        let img = image::RgbaImage::from_pixel(16, 8, image::Rgba(rgba));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join(name), out.into_inner()).unwrap();
+    };
+    write_png("First.png", [255, 0, 0, 255]);
+    write_png("Second.png", [0, 255, 0, 255]);
+    write_png("Third.png", [0, 0, 255, 255]);
+    write_png("Kept.png", [255, 255, 0, 255]);
+    write_png("Old.png", [100, 100, 100, 255]);
+
+    let pic_clip = |file: &str, start: f64, end: f64, keep: bool| {
+        let mut clip = Clip::new(Target::Layer, start, end);
+        clip.keep = keep;
+        clip.layer.as_deref_mut().unwrap().show = Show::Picture { file: file.into() };
+        clip
+    };
+    // Deliberately unsorted in the vec to verify timeline ordering.
+    let g = crate::tko::gimmick::Gimmick {
+        clips: vec![
+            pic_clip("Third.png", 3000.0, 5000.0, false),
+            pic_clip("Old.png", 0.0, 500.0, false),
+            pic_clip("First.png", 2000.0, 4000.0, false),
+            pic_clip("Kept.png", 100.0, 200.0, true),
+            pic_clip("Second.png", 2500.0, 4500.0, false),
+        ],
+        ..Default::default()
+    };
+    let mut game = tko_game(Some(g), Mods::NONE);
+    let mut plain = tko_game(None, Mods::NONE);
+
+    // At t = 1000 ms (before First/Second/Third start, after Old ended, while Kept persists):
+    // draw_playfield requests upcoming pictures in timeline order via `pictures_preload`.
+    game.put_at(1000.0);
+    let mut pre = Canvas::default();
+    pre.clear(853.3);
+    game.draw_playfield(&mut pre, 1.0);
+    assert_eq!(
+        pre.pictures_preload,
+        vec![
+            "kept.png".to_string(),
+            "first.png".to_string(),
+            "second.png".to_string(),
+            "third.png".to_string(),
+        ],
+        "active/kept and upcoming clips preloaded in exact timeline order; finished clips excluded"
+    );
+
+    // Pictures decodes and uploads them off-thread before any of First/Second/Third starts.
+    let mut pics = crate::pictures::Pictures::default();
+    let mut budget = crate::UPLOAD_BUDGET;
+    for _ in 0..400 {
+        budget = crate::UPLOAD_BUDGET;
+        pics.update_within(
+            Some(&dir),
+            &pre.pictures_wanted,
+            &pre.pictures_preload,
+            &pre.picture_times,
+            &pre.picture_paths,
+            &mut budget,
+        );
+        if pics.slots().len() == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        pics.slots().len(),
+        4,
+        "all upcoming pictures ready in GPU slots before their timestamps"
+    );
+
+    // On the very first frame each clip starts, its picture renders immediately in exact order.
+    let mut count_extra_shapes = |t: f64| {
+        game.put_at(t);
+        plain.put_at(t);
+        let mut c = Canvas::default();
+        c.clear(853.3);
+        c.picture_slots = pics.slots();
+        game.draw_playfield(&mut c, 1.0);
+        let mut base = Canvas::default();
+        base.clear(853.3);
+        plain.draw_playfield(&mut base, 1.0);
+        c.shapes.len() - base.shapes.len()
+    };
+    assert_eq!(count_extra_shapes(2000.0), 2, "kept + first on frame 1");
+    assert_eq!(
+        count_extra_shapes(2500.0),
+        3,
+        "kept + first + second on frame 1"
+    );
+    assert_eq!(
+        count_extra_shapes(3000.0),
+        4,
+        "kept + first + second + third on frame 1"
+    );
+
+    // Leaving the map releases all map picture slots.
+    pics.update_within(None, &[], &[], &[], &[], &mut budget);
+    assert!(pics.slots().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_animated_picture_plays_from_the_start_of_its_layer() {
     use crate::tko::clips::{Clip, Show, Target};
     draw_with_defaults();
