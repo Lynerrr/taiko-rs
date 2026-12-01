@@ -802,6 +802,7 @@ impl Screen for PlayScreen {
 
                             stats: None,
                             host_mods: false,
+                            freestyle: false,
                         },
                         score: replay.score,
                         accuracy: replay.accuracy,

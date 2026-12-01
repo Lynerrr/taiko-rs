@@ -20,6 +20,8 @@ pub const DEFAULT_PORT: u16 = 7777;
 const START_LEAD_MS: f64 = 3000.0;
 /// Players who haven't loaded the map by then are left out of the match.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// The longest difficulty name a room passes on (in characters).
+const MAX_DIFFICULTY_NAME: usize = 80;
 /// Live score broadcasts during a match.
 const MATCH_BROADCAST: Duration = Duration::from_millis(100);
 /// Longest accepted message; anything bigger drops the connection.
@@ -97,6 +99,11 @@ pub struct MapInfo {
     /// before drop it, and their rooms stay on free mods.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_mods: bool,
+    /// Freestyle: each player picks a difficulty of the set to play (`PlayerInfo::difficulty`),
+    /// on the host's rate and speed mods, and the match is won on accuracy. Games from before
+    /// play the host's difficulty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub freestyle: bool,
 }
 
 /// A lobby map's numbers, as the host's game has them: taiko stars and length and BPM at 1.0x
@@ -509,6 +516,9 @@ pub struct PlayerInfo {
     /// The mods they picked themselves (the speed ones are the host's, in the map).
     #[serde(default)]
     pub mods: Vec<String>,
+    /// Freestyle: the difficulty of the set they play, by name. None: the host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -526,6 +536,8 @@ pub enum ClientMsg {
         t: f64,
     },
     SelectMap(MapInfo),
+    /// Freestyle: the difficulty of the set we play, by name (None: the host's).
+    Difficulty(Option<String>),
     HasMap(bool),
     Ready(bool),
     StartMatch,
@@ -1338,6 +1350,7 @@ fn room_loop(
                         tries: 0,
                         maps: None,
                         mods: Vec::new(),
+                        difficulty: None,
                     },
                     tx,
                     hello: false,
@@ -1748,14 +1761,27 @@ fn room_loop(
                     ClientMsg::SelectMap(m) if is_host && phase == Phase::Lobby && !mapguessr => {
                         // Same map at a new rate: everyone still has it, they just re-ready.
                         let same_map = map.as_ref().is_some_and(|old| old.hash == m.hash);
+                        let freestyle = m.freestyle;
                         map = Some(m);
                         for p in &mut players {
                             if !same_map {
                                 p.info.has_map = false;
                             }
+                            if !same_map || !freestyle {
+                                p.info.difficulty = None;
+                            }
                             p.info.ready = false;
                         }
                         dirty = true;
+                    }
+                    ClientMsg::Difficulty(d) if phase == Phase::Lobby => {
+                        let d = d
+                            .filter(|_| map.as_ref().is_some_and(|m| m.freestyle))
+                            .map(|v| v.chars().take(MAX_DIFFICULTY_NAME).collect::<String>());
+                        if p.info.difficulty != d {
+                            p.info.difficulty = d;
+                            dirty = true;
+                        }
                     }
                     ClientMsg::HasMap(has) => {
                         p.info.has_map = has;
@@ -2419,6 +2445,7 @@ mod tests {
                 defense: None,
                 stats: Some(Box::new(stats)),
                 host_mods: false,
+                freestyle: false,
             });
             serde_json::from_str::<ClientMsg>(&serde_json::to_string(&msg).unwrap()).is_ok()
         };
@@ -2703,6 +2730,7 @@ mod tests {
             tries: 0,
             maps: None,
             mods: Vec::new(),
+            difficulty: None,
         };
         // 10 lives: a life is dear (a heal 200, a shield 150).
         let mut t = TeamRun::new(Defense {
@@ -2825,6 +2853,84 @@ mod tests {
     }
 
     #[test]
+    fn freestyle_keeps_each_players_difficulty_until_the_map_or_the_mode_changes() {
+        let server = host(0, false).unwrap();
+        let addr = format!("127.0.0.1:{}", server.port);
+        let mut a = Client::connect(&addr, "alice", Some(server.token)).unwrap();
+        wait_for(&mut a, |m| matches!(m, ServerMsg::Welcome { .. }));
+        let mut b = Client::connect(&addr, "bob", None).unwrap();
+        wait_for(&mut b, |m| matches!(m, ServerMsg::Welcome { .. }));
+        let bobs = |m: &ServerMsg| match m {
+            ServerMsg::Room { players, .. } => players
+                .iter()
+                .find(|p| p.name == "bob")
+                .and_then(|p| p.difficulty.clone()),
+            _ => None,
+        };
+        let map = |hash: u64, freestyle: bool| MapInfo {
+            hash,
+            artist: "a".into(),
+            title: "t".into(),
+            version: "Oni".into(),
+            rate: 1.0,
+            from: None,
+            set_id: None,
+            mods: Vec::new(),
+            multiverse: None,
+            shapeshift: None,
+            seed: None,
+            defense: None,
+            stats: None,
+            host_mods: false,
+            freestyle,
+        };
+        a.send(ClientMsg::SelectMap(map(1, false)));
+        wait_for(&mut b, |m| {
+            matches!(m, ServerMsg::Room { map: Some(_), .. })
+        });
+        // Not freestyle: the host's difficulty for everyone.
+        b.send(ClientMsg::Difficulty(Some("Hard".into())));
+        b.send(ClientMsg::HasMap(true));
+        let room = wait_for(
+            &mut b,
+            |m| matches!(m, ServerMsg::Room { players, .. } if players.iter().any(|p| p.has_map)),
+        );
+        assert_eq!(bobs(&room), None);
+
+        a.send(ClientMsg::SelectMap(map(1, true)));
+        wait_for(
+            &mut b,
+            |m| matches!(m, ServerMsg::Room { map: Some(m), .. } if m.freestyle),
+        );
+        b.send(ClientMsg::Difficulty(Some("Hard".into())));
+        wait_for(&mut b, |m| bobs(m).as_deref() == Some("Hard"));
+        // The same map at another rate keeps it; freestyle off, or another map, drops it.
+        let mut faster = map(1, true);
+        faster.rate = 1.2;
+        a.send(ClientMsg::SelectMap(faster));
+        wait_for(&mut b, |m| {
+            matches!(m, ServerMsg::Room { map: Some(m), .. } if m.rate > 1.1)
+                && bobs(m).as_deref() == Some("Hard")
+        });
+        a.send(ClientMsg::SelectMap(map(1, false)));
+        wait_for(&mut b, |m| {
+            matches!(m, ServerMsg::Room { map: Some(m), .. } if !m.freestyle) && bobs(m).is_none()
+        });
+        a.send(ClientMsg::SelectMap(map(1, true)));
+        wait_for(
+            &mut b,
+            |m| matches!(m, ServerMsg::Room { map: Some(m), .. } if m.freestyle),
+        );
+        b.send(ClientMsg::Difficulty(Some("x".repeat(500))));
+        let long = wait_for(&mut b, |m| bobs(m).is_some());
+        assert_eq!(bobs(&long).unwrap().chars().count(), MAX_DIFFICULTY_NAME);
+        a.send(ClientMsg::SelectMap(map(2, true)));
+        wait_for(&mut b, |m| {
+            matches!(m, ServerMsg::Room { map: Some(m), .. } if m.hash == 2) && bobs(m).is_none()
+        });
+    }
+
+    #[test]
     fn full_match_over_localhost() {
         let server = host(0, false).unwrap();
         let port = server.port;
@@ -2850,6 +2956,7 @@ mod tests {
 
             stats: None,
             host_mods: false,
+            freestyle: false,
         }));
         thread::sleep(Duration::from_millis(100));
         // Any state change makes the room broadcast again, so we can inspect it.
@@ -2880,6 +2987,7 @@ mod tests {
 
             stats: None,
             host_mods: false,
+            freestyle: false,
         };
         a.send(ClientMsg::SelectMap(map.clone()));
         wait_for(&mut a, |m| {
@@ -2964,6 +3072,7 @@ mod tests {
             }),
             stats: None,
             host_mods: false,
+            freestyle: false,
         };
         a.send(ClientMsg::SelectMap(map));
         wait_for(&mut a, |m| {
@@ -3075,6 +3184,7 @@ mod tests {
 
             stats: None,
             host_mods: false,
+            freestyle: false,
         };
         a.send(ClientMsg::SelectMap(map));
         wait_for(&mut a, |m| {

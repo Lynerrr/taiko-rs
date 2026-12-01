@@ -30,6 +30,8 @@ pub struct Session {
     pub have_map: bool,
     /// Our library entry for the lobby map.
     pub map_entry: Option<usize>,
+    /// Freestyle: the difficulty of the set we picked to play (library index). None: the host's.
+    pub difficulty: Option<usize>,
     /// Presses of the current match already sent to the room.
     pub inputs_sent: usize,
     /// Lobby chat: (name, line), oldest first; and lines not seen yet.
@@ -72,6 +74,7 @@ impl Session {
             reported_map: None,
             have_map: false,
             map_entry: None,
+            difficulty: None,
             inputs_sent: 0,
             chat: Vec::new(),
             chat_unread: 0,
@@ -1638,9 +1641,16 @@ fn chat_rows(
 
 /// The lobby map as we have it, for its picture and the live preview under it.
 pub struct LobbyPreview<'a> {
+    /// The difficulty we play (`playing` in the library).
     pub entry: &'a Entry,
+    pub playing: usize,
     pub preview: &'a mut crate::preview::Preview,
     pub scroll_speed: f64,
+    /// Freestyle: the set's difficulties we can pick, as (library index, name, stars below zero
+    /// while not known).
+    pub difficulties: Vec<(usize, String, f32)>,
+    /// Freestyle: the name and numbers of the difficulty we picked, when not the host's.
+    pub own: Option<(String, Option<Box<net::MapStats>>)>,
 }
 
 /// How much of the map's background the lobby's panels let through.
@@ -1705,7 +1715,16 @@ pub fn draw_lobby(
     let t0 = if phone { top } else { top + BANNER_H - 50.0 };
     match &s.map {
         Some(m) => {
-            let stats = m.stats.as_ref();
+            let own = shown.as_ref().and_then(|p| p.own.clone());
+            let choices = shown
+                .as_ref()
+                .map(|p| p.difficulties.clone())
+                .unwrap_or_default();
+            let playing = shown.as_ref().map(|p| p.playing);
+            let stats = match &own {
+                Some((_, st)) => st.as_deref(),
+                None => m.stats.as_deref(),
+            };
             let stars = stats.and_then(|st| (st.stars >= 0.0).then_some(st.stars));
             let pill = crate::style::star_pill(c, lx + lw - 14.0, top + 12.0, 9.0, stars);
             c.text(
@@ -1722,29 +1741,34 @@ pub fn draw_lobby(
                 rgba(0xc8c8d8, 1.0),
                 &Canvas::fit(8.0, iw, &m.artist),
             );
-            let version = Canvas::fit(7.5, iw * 0.6, &m.version);
-            let vw = Canvas::text_width(7.5, &version) + 10.0;
-            c.round_rect(
-                [ix, t0 + 39.5],
-                [vw, 13.5],
-                3.0,
-                rgba(accent(), 0.12),
-                rgba(accent(), 1.0),
-                1.0,
-            );
-            c.text(ix + 5.0, t0 + 42.5, 7.5, rgba(0xffffff, 1.0), &version);
-            if let Some(st) = stats {
-                let by = tr!("by", "作", "от");
-                let bx = ix + vw + 8.0;
-                c.text(bx, t0 + 42.5, 7.5, rgba(0x8a8aa0, 1.0), by);
-                let cx = bx + Canvas::text_width(7.5, by) + 5.0;
-                c.text(
-                    cx,
-                    t0 + 42.5,
-                    7.5,
-                    rgba(0xffffff, 1.0),
-                    &Canvas::fit(7.5, (ix + iw - cx).max(0.0), &st.creator),
+            if m.freestyle && choices.len() > 1 {
+                draw_difficulty_choices(c, [ix, t0 + 39.5, iw], &choices, playing);
+            } else {
+                let name = own.as_ref().map_or(m.version.as_str(), |(v, _)| v.as_str());
+                let version = Canvas::fit(7.5, iw * 0.6, name);
+                let vw = Canvas::text_width(7.5, &version) + 10.0;
+                c.round_rect(
+                    [ix, t0 + 39.5],
+                    [vw, 13.5],
+                    3.0,
+                    rgba(accent(), 0.12),
+                    rgba(accent(), 1.0),
+                    1.0,
                 );
+                c.text(ix + 5.0, t0 + 42.5, 7.5, rgba(0xffffff, 1.0), &version);
+                if let Some(st) = stats {
+                    let by = tr!("by", "作", "от");
+                    let bx = ix + vw + 8.0;
+                    c.text(bx, t0 + 42.5, 7.5, rgba(0x8a8aa0, 1.0), by);
+                    let cx = bx + Canvas::text_width(7.5, by) + 5.0;
+                    c.text(
+                        cx,
+                        t0 + 42.5,
+                        7.5,
+                        rgba(0xffffff, 1.0),
+                        &Canvas::fit(7.5, (ix + iw - cx).max(0.0), &st.creator),
+                    );
+                }
             }
             // At the match rate.
             let rate = m.rate.max(0.01) as f32;
@@ -1796,6 +1820,16 @@ pub fn draw_lobby(
             let mut extra = Vec::new();
             if !forced && m.defense.is_none() {
                 extra.push(tr!("free mods", "フリーMOD", "свободные моды").to_string());
+            }
+            if m.freestyle {
+                extra.push(
+                    tr!(
+                        "freestyle: best accuracy wins",
+                        "フリースタイル: 精度で勝負",
+                        "фристайл: побеждает точность"
+                    )
+                    .to_string(),
+                );
             }
             if let Some(t) = m.from {
                 let (min, sec) = ((t / 1000.0) as u64 / 60, (t / 1000.0) as u64 % 60);
@@ -2009,11 +2043,13 @@ pub fn draw_lobby(
         let room = name_end - nx - 4.0;
         let white = rgba(0xffffff, 1.0);
         let nw = crate::social::styled_name(c, nx, ny, 8.0, &p.name, white, room);
+        let mut after_name = nx + nw + 5.0;
         if p.host {
             let tag = tr!("HOST", "ホスト", "ХОСТ");
             let tw = Canvas::text_width(6.0, tag) + 8.0;
-            let hx = nx + nw + 5.0;
+            let hx = after_name;
             if hx + tw <= name_end - 4.0 {
+                after_name += tw + 5.0;
                 c.round_rect(
                     [hx, ny - 1.0],
                     [tw, 10.0],
@@ -2023,6 +2059,15 @@ pub fn draw_lobby(
                     1.0,
                 );
                 c.text_centered(hx + tw / 2.0, ny + 1.0, 6.0, rgba(0xffffff, 1.0), tag);
+            }
+        }
+        // Freestyle: the difficulty they play, after their name.
+        if let Some(m) = s.map.as_ref().filter(|m| m.freestyle) {
+            let name = p.difficulty.as_deref().unwrap_or(&m.version);
+            let room = name_end - 4.0 - after_name;
+            if room > Canvas::text_width(7.0, "...") {
+                let name = Canvas::fit(7.0, room, name);
+                c.text(after_name, ny + 0.5, 7.0, rgba(0xc8c8d8, 1.0), &name);
             }
         }
         // The host's buttons take the status's place: it goes here, in its colour (ready in
@@ -2090,6 +2135,18 @@ pub fn draw_lobby(
             Some(KeyCode::KeyF),
         ));
     }
+    if let Some(m) = s.map.as_ref().filter(|m| m.defense.is_none()) {
+        let who = if m.freestyle {
+            tr!("each their own", "各自で選ぶ", "каждый свою")
+        } else {
+            tr!("host's for all", "全員ホストの", "хоста у всех")
+        };
+        settings.push((
+            tr!("Difficulty", "難易度", "Сложность").into(),
+            who.into(),
+            Some(KeyCode::KeyV),
+        ));
+    }
     if let Some(d) = defense {
         let keys = [
             KeyCode::Digit1,
@@ -2127,6 +2184,7 @@ pub fn draw_lobby(
         KeyCode::KeyL => "L",
         KeyCode::KeyC => "C",
         KeyCode::KeyF => "F",
+        KeyCode::KeyV => "V",
         KeyCode::BracketRight => "[ ]",
         KeyCode::Digit1 => "1",
         KeyCode::Digit2 => "2",
@@ -2442,6 +2500,18 @@ pub fn draw_lobby(
                     winners[0]
                 )
             };
+            // Freestyle is won on accuracy.
+            let best_accuracy = finished
+                .iter()
+                .filter(|_| s.map.as_ref().is_some_and(|m| m.freestyle))
+                .max_by(|a, b| a.1.accuracy.total_cmp(&b.1.accuracy));
+            let text = best_accuracy.map_or(text, |(p, f)| {
+                format!(
+                    "Last match winner: {} with {:.2}% (freestyle)",
+                    p.name,
+                    f.accuracy * 100.0
+                )
+            });
             let size = Canvas::fit_size(8.0, 6.5, w - 48.0, &text);
             c.text_centered(
                 w / 2.0,
@@ -2451,6 +2521,51 @@ pub fn draw_lobby(
                 &Canvas::fit(size, w - 48.0, &text),
             );
         }
+    }
+}
+
+/// Freestyle: the set's difficulties as chips along `[x, y, w]` (the one we play lit), a click
+/// plays one; those past `w` are counted at the end.
+fn draw_difficulty_choices(
+    c: &mut Canvas,
+    [x, y, w]: [f32; 3],
+    choices: &[(usize, String, f32)],
+    playing: Option<usize>,
+) {
+    const SIZE: f32 = 7.5;
+    const H: f32 = 13.5;
+    let mut cx = x;
+    for (k, (i, name, stars)) in choices.iter().enumerate() {
+        let on = playing == Some(*i);
+        // Only the one we play has its stars: the rest keep to their names, so a whole set fits.
+        let label = if on && *stars >= 0.0 {
+            format!("{name}  {stars:.2}")
+        } else {
+            name.clone()
+        };
+        let label = Canvas::fit(SIZE, w * 0.45, &label);
+        let cw = Canvas::text_width(SIZE, &label) + 10.0;
+        let more = format!("+{}", choices.len() - k);
+        if cx + cw > x + w - Canvas::text_width(SIZE, &more) - 4.0 && k + 1 < choices.len()
+            || cx + cw > x + w
+        {
+            c.text(cx, y + 3.0, SIZE, rgba(0x8a8aa0, 1.0), &more);
+            break;
+        }
+        let hover = c.hovered(cx, y, cw, H);
+        let fill = if on {
+            rgba(accent(), 0.25)
+        } else if hover {
+            rgba(0xffffff, 0.08)
+        } else {
+            rgba(0, 0.0)
+        };
+        let edge = rgba(if on { accent() } else { 0x4a4a5e }, 1.0);
+        c.round_rect([cx, y], [cw, H], 3.0, fill, edge, 1.0);
+        let ink = if on || hover { 0xffffff } else { 0xc8c8d8 };
+        c.text(cx + 5.0, y + 3.0, SIZE, rgba(ink, 1.0), &label);
+        c.hit(cx, y, cw, H, Hit::LobbyDifficulty(*i));
+        cx += cw + 4.0;
     }
 }
 
@@ -2524,7 +2639,7 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
         } else if s.edit_password.is_some() {
             "type the new password   Enter save (empty: none)   Esc cancel"
         } else {
-            "M pick map   P preview   Enter start   Space ready   T chat   S spectate   [ ] rate   F host mods   C defense (1-5 its rules)   K password   L players   F1 mods"
+            "M pick map   P preview   Enter start   Space ready   T chat   S spectate   [ ] rate   F host mods   V freestyle   C defense (1-5 its rules)   K password   L players   F1 mods"
         }
         .into();
     } else if s.map.is_some() && !have_map {
@@ -2816,7 +2931,11 @@ pub fn draw_scoreboard(c: &mut Canvas, s: &Session, my_live: &Live) {
             )
         })
         .collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.1.score));
+    if s.map.as_ref().is_some_and(|m| m.freestyle) {
+        rows.sort_by(|a, b| b.1.accuracy.total_cmp(&a.1.accuracy));
+    } else {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1.score));
+    }
     let x = 18.0;
     let h = 16.0;
     let lines: Vec<(String, u32)> = rows
@@ -2880,8 +2999,13 @@ pub fn draw_results(c: &mut Canvas, s: &Session) {
             .collect(),
     };
     let defense = s.map.as_ref().and_then(|m| m.defense);
+    let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
     let (title, title_col) = match (final_results, defense) {
         (Some(_), Some(d)) => defense_verdict(d, s.team, &rows),
+        (Some(_), None) if freestyle => (
+            "MATCH RESULTS - FREESTYLE, BY ACCURACY".to_string(),
+            0xffffff,
+        ),
         (Some(_), None) => ("MATCH RESULTS".to_string(), 0xffffff),
         (None, _) => (
             "waiting for other players to finish...".to_string(),
@@ -2905,8 +3029,11 @@ pub fn draw_results(c: &mut Canvas, s: &Session) {
             .as_ref()
             .map_or(p.live.great + p.live.ok, |r| r.great + r.ok)
     };
+    let accuracy = |p: &PlayerInfo| p.result.as_ref().map_or(p.live.accuracy, |r| r.accuracy);
     if defense.is_some() {
         rows.sort_by_key(|p| std::cmp::Reverse(hit(p)));
+    } else if freestyle {
+        rows.sort_by(|a, b| accuracy(b).total_cmp(&accuracy(a)));
     } else {
         rows.sort_by_key(|p| std::cmp::Reverse(score(p)));
     }
@@ -2984,6 +3111,14 @@ pub fn draw_results(c: &mut Canvas, s: &Session) {
                 ),
             }
         };
+        // Freestyle: who played which difficulty.
+        let line = match s.map.as_ref().filter(|_| freestyle) {
+            Some(m) => format!(
+                "{line}  [{}]",
+                p.difficulty.as_deref().unwrap_or(&m.version)
+            ),
+            None => line,
+        };
         c.text(
             x0 + 14.0,
             y + 8.0,
@@ -3021,6 +3156,7 @@ pub(crate) fn map_info(e: &Entry, rate: f64, mods: Mods) -> net::MapInfo {
         from: None,
         set_id: e.set_id(),
         host_mods: false,
+        freestyle: false,
     }
 }
 

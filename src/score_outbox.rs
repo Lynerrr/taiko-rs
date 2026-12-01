@@ -178,6 +178,7 @@ mod tests {
                     defense: None,
                     stats: None,
                     host_mods: false,
+                    freestyle: false,
                 },
                 score: 1,
                 accuracy: 1.0,

@@ -40,6 +40,7 @@ fn map_info() -> net::MapInfo {
             creator: "mapper".into(),
         })),
         host_mods: true,
+        freestyle: true,
     }
 }
 
@@ -102,6 +103,8 @@ fn client_messages() -> Vec<ClientMsg> {
         },
         ClientMsg::Ping { t: 12.5 },
         ClientMsg::SelectMap(map_info()),
+        ClientMsg::Difficulty(Some("Hard".into())),
+        ClientMsg::Difficulty(None),
         ClientMsg::HasMap(true),
         ClientMsg::Ready(false),
         ClientMsg::StartMatch,
@@ -1327,6 +1330,7 @@ fn lobby_map(s: &State) -> net::MapInfo {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     }
 }
 
@@ -4129,6 +4133,7 @@ fn refreshing_the_library_in_a_lobby_re_resolves_the_lobby_map_entry() {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     };
     room.send(&room_msg(Some(map), false));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -4175,6 +4180,7 @@ fn leaving_or_disconnecting_aborts_in_progress_host_transfer() {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     };
     room.send(&room_msg(Some(missing.clone()), false));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -4383,4 +4389,157 @@ fn the_lobby_previews_its_map_and_its_ready_button_turns_green_once_ready() {
     let fill = ready_fill(&c);
     assert!(fill[1] > fill[0] * 1.5, "ready: green ({fill:?})");
     assert!(harness::shows(&c, "Unready"));
+}
+
+/// Freestyle: a guest picks another difficulty of the set in the lobby, the room hears which,
+/// the match plays it, and the results go by accuracy.
+#[test]
+fn a_freestyle_guest_plays_the_difficulty_they_picked_and_accuracy_wins() {
+    let room = FakeRoom::new();
+    let mut songs = Songs::new("mp-freestyle", &[maps::basics()]);
+    let first = songs.paths[0].clone();
+    let hard = first.with_file_name("hard.osu");
+    let text = std::fs::read_to_string(&first).unwrap();
+    let version = text
+        .lines()
+        .find(|l| l.starts_with("Version:"))
+        .unwrap()
+        .to_string();
+    std::fs::write(&hard, text.replace(&version, "Version:Hard")).unwrap();
+    songs.paths.push(hard);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "regression room"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let host = s
+        .library
+        .iter()
+        .position(|e| e.meta.version != "Hard")
+        .unwrap();
+    let other = s
+        .library
+        .iter()
+        .position(|e| e.meta.version == "Hard")
+        .unwrap();
+    let e = &s.library[host];
+    let mut map = net::MapInfo {
+        hash: e.hash(),
+        artist: e.meta.artist.clone(),
+        title: e.meta.title.clone(),
+        version: e.meta.version.clone(),
+        ..lobby_map(&s)
+    };
+    map.freestyle = true;
+    room.send(&room_msg(Some(map.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host))
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    for i in [host, other] {
+        assert!(
+            c.hits
+                .iter()
+                .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(i)),
+            "the set's difficulties are there to pick"
+        );
+    }
+    assert!(harness::shows(&c, "freestyle"));
+
+    s.click(crate::hit::Hit::LobbyDifficulty(other), None);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Difficulty(Some(v)) if v == "Hard"
+    )));
+    room.send(&ServerMsg::Prepare(map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpWait"));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    room.send(&ServerMsg::Start {
+        at: room.clock() + 200.0,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
+    assert_eq!(
+        harness::game(&s).unwrap().map().meta.version,
+        "Hard",
+        "the match plays the difficulty picked"
+    );
+
+    // The results: a better score doesn't beat better accuracy.
+    let finished = |id: u32, name: &str, score: u64, accuracy: f64| {
+        let mut p = player(id, name, id == 1);
+        p.result = Some(net::Final {
+            score,
+            accuracy,
+            max_combo: 10,
+            great: 10,
+            ok: 0,
+            miss: 0,
+            ur: 100.0,
+            quit: false,
+        });
+        p.difficulty = (id == 2).then(|| "Hard".to_string());
+        p
+    };
+    let mp = s.mp.as_mut().unwrap();
+    mp.results = Some(vec![
+        finished(1, "host", 900_000, 0.90),
+        finished(2, "me", 800_000, 0.99),
+    ]);
+    let mut c = crate::hit::Canvas {
+        audit: true,
+        ..Default::default()
+    };
+    c.clear(harness::WIDTH);
+    multiplayer::draw_results(&mut c, s.mp.as_ref().unwrap());
+    assert!(harness::shows(&c, "1  me"), "the best accuracy is first");
+    assert!(harness::shows(&c, "2  host"));
+    assert!(harness::shows(&c, "[Hard]"), "who played which difficulty");
+}
+
+#[test]
+fn the_host_turns_freestyle_on_with_v_and_defense_turns_it_off() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-freestyle-host", maps::basics(), &room);
+    let as_host = |map: net::MapInfo| ServerMsg::Room {
+        players: vec![player(2, "me", true), player(1, "guest", false)],
+        map: Some(map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    };
+    let map = lobby_map(&s);
+    room.send(&as_host(map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.map.is_some())
+    }));
+    press(&mut s, KeyCode::KeyV, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(m) if m.freestyle
+    )));
+    let mut on = map.clone();
+    on.freestyle = true;
+    room.send(&as_host(on));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|m| m.map.as_ref())
+            .is_some_and(|m| m.freestyle)
+    }));
+    now += Duration::from_millis(16);
+    assert!(harness::shows(&frame(&mut s, now), "each their own"));
+    press(&mut s, KeyCode::KeyC, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(m) if m.defense.is_some() && !m.freestyle
+    )));
 }
