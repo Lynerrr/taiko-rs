@@ -1486,10 +1486,10 @@ pub fn start_update(set: SetInfo, folder: PathBuf, here: Vec<LocalDiff>) -> Job 
                         .is_ok_and(|bytes| is_own(m.id, &m.version, &md5_hex(&bytes), &online))
                 })
                 .collect();
-            // Like osu! itself: only the files that changed, and no mirror asked at all.
-            match update_from_osu(&folder, &own, &online, OSU_FILES) {
+            // Only the files that changed, fetched from mirrors and verified by MD5.
+            match update_from_mirrors(&folder, &own, &online, &osu_file_sources()) {
                 Ok(()) => return Ok(folder.clone()),
-                Err(e) => eprintln!("set {id}: osu!'s own files didn't do ({e}), downloading it"),
+                Err(e) => eprintln!("set {id}: mirror .osu files didn't do ({e}), downloading it"),
             }
             let replaced: Vec<PathBuf> = own.into_iter().map(|m| m.path).collect();
             let mut check = Check::new(json_sources(id), Some(online));
@@ -1935,8 +1935,8 @@ pub(crate) struct Check {
     online: Option<OnlineSet>,
     asked: bool,
     freshest: bool,
-    /// Where osu!'s own `.osu` files are asked for (see [`OSU_FILES`]).
-    files: String,
+    /// Mirror bases asked in turn for individual `.osu` files (see [`osu_file_sources`]).
+    files: Vec<String>,
     /// What was unpacked is an older version of the set than osu! has (see [`fetch`]).
     pub(crate) older: bool,
 }
@@ -1950,15 +1950,15 @@ impl Check {
             online: known,
             asked,
             freshest: false,
-            files: OSU_FILES.to_string(),
+            files: osu_file_sources(),
             older: false,
         }
     }
 
-    /// Asks `base` for osu!'s own files instead of osu! (tests).
+    /// Asks `base` for `.osu` files instead of live mirrors (tests).
     #[cfg(test)]
     pub(crate) fn with_osu_files(mut self, base: impl Into<String>) -> Self {
-        self.files = base.into();
+        self.files = vec![base.into()];
         self
     }
 
@@ -2008,7 +2008,7 @@ impl Check {
     /// What makes an older archive of the set current (see [`Patch`]): osu!'s own files for the
     /// difficulties it changed or added since, fetched from osu! (see [`osus_files`]).
     fn patch(&mut self, archive: &Path) -> Result<Patch, String> {
-        let base = self.files.clone();
+        let bases = self.files.clone();
         let online = self.online().ok_or("no description of the set")?.clone();
         let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
         let mut zip =
@@ -2039,7 +2039,7 @@ impl Check {
             names.insert(key);
         }
         let have = osus.iter().map(|(_, _, md5, _)| md5.clone()).collect();
-        let fetched = osus_files(&online, &have, &|f| names.contains(f), &base)?;
+        let fetched = osus_files(&online, &have, &|f| names.contains(f), &bases)?;
         let mut patch = Patch::default();
         for (id, bytes) in fetched {
             // The archive's old version of that difficulty makes way for it, under its name.
@@ -2081,11 +2081,13 @@ struct Patch {
     files: Vec<(String, Vec<u8>)>,
 }
 
-/// Where osu! hands out each difficulty's current `.osu` by beatmap ID, without a login: what
-/// osu! itself updates a set with. The mirrors can keep a set as it was for weeks after osu!
-/// changed it, and a new player downloading a lot hits the one that doesn't (catboy.best)
-/// limiting downloads.
-const OSU_FILES: &str = "https://osu.ppy.sh/osu/";
+/// Mirror bases serving individual `.osu` files by beatmap ID, in adaptive health order.
+fn osu_file_sources() -> Vec<String> {
+    ordered_full_mirrors()
+        .into_iter()
+        .map(|idx| MIRRORS[idx].osu.to_string())
+        .collect()
+}
 
 /// With more difficulties to bring than this, the whole archive is the quicker way.
 const MAX_OSU_FILES: usize = 24;
@@ -2126,16 +2128,16 @@ fn osu_file_name(bytes: &[u8]) -> String {
     format!("{}.osu", safe_folder_name(&name))
 }
 
-/// osu!'s current files for the difficulties of a set (`online`) that aren't among `have` (the
-/// MD5s of the `.osu` files at hand), fetched from osu! itself (`base` + beatmap ID), in beatmap
-/// ID order. An error when that can't be done: too many, osu! doesn't answer or answers with
-/// another version than the set's description, or a file needs music or a background that
-/// `present` (by [`file_key`]) says isn't there.
+/// Fetches the current `.osu` files for the difficulties of a set (`online`) that aren't among
+/// `have` (the MD5s of the `.osu` files at hand) from mirror `bases` (`base` + beatmap ID), in
+/// beatmap ID order. Each difficulty tries `bases` in order until one answers with the exact MD5
+/// in `online`. An error when too many difficulties changed, no mirror has the matching MD5, or a
+/// file needs music or a background that `present` (by [`file_key`]) says isn't there.
 fn osus_files(
     online: &OnlineSet,
     have: &std::collections::HashSet<String>,
     present: &dyn Fn(&str) -> bool,
-    base: &str,
+    bases: &[String],
 ) -> Result<Vec<(u32, Vec<u8>)>, String> {
     let mut wanted: Vec<(u32, &OnlineDiff)> = online
         .iter()
@@ -2148,6 +2150,9 @@ fn osus_files(
     if wanted.len() > MAX_OSU_FILES {
         return Err(format!("{} difficulties to bring", wanted.len()));
     }
+    if bases.is_empty() {
+        return Err("no mirror configured".into());
+    }
     wanted.sort_by_key(|(id, _)| *id);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
@@ -2155,24 +2160,35 @@ fn osus_files(
         .into();
     let mut out = Vec::new();
     for (id, diff) in wanted {
-        let url = format!("{base}{id}");
-        crate::offline::url(&url)?;
-        let bytes = agent
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .call()
-            .map_err(|e| format!("difficulty {id}: {e}"))?
-            .body_mut()
-            .with_config()
-            .limit(16 << 20)
-            .read_to_vec()
-            .map_err(|e| format!("difficulty {id}: {e}"))?;
-        // osu! answers a difficulty it doesn't have with an empty file.
-        if md5_hex(&bytes) != diff.md5 {
-            return Err(format!(
-                "difficulty {id}: osu! has another version than the description says"
-            ));
+        let mut last_err = String::new();
+        let mut matched = None;
+        for base in bases {
+            let url = format!("{base}{id}");
+            crate::offline::url(&url)?;
+            let bytes = match agent
+                .get(&url)
+                .header("User-Agent", USER_AGENT)
+                .call()
+                .and_then(|mut r| r.body_mut().with_config().limit(16 << 20).read_to_vec())
+            {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    last_err = format!("difficulty {id}: {e}");
+                    continue;
+                }
+            };
+            if md5_hex(&bytes) != diff.md5 {
+                last_err = format!(
+                    "difficulty {id}: mirror has another version than the description says"
+                );
+                continue;
+            }
+            matched = Some(bytes);
+            break;
         }
+        let Some(bytes) = matched else {
+            return Err(last_err);
+        };
         let meta = crate::beatmap::read_meta(&String::from_utf8_lossy(&bytes));
         if let Some(missing) = needed_files(&meta).into_iter().find(|f| !present(f)) {
             return Err(format!("difficulty {id} needs {missing}, which isn't here"));
@@ -2213,11 +2229,21 @@ fn folder_files(folder: &Path) -> std::collections::HashSet<String> {
 /// file of a difficulty osu! has under a new ID now (uploaded again: same name, an ID osu!
 /// doesn't know). Home-made difficulties and edited copies stay as they are. An error (why)
 /// leaves the folder untouched.
+#[cfg(test)]
 pub(crate) fn update_from_osu(
     folder: &Path,
     own: &[LocalDiff],
     online: &OnlineSet,
     base: &str,
+) -> Result<(), String> {
+    update_from_mirrors(folder, own, online, &[base.to_string()])
+}
+
+pub(crate) fn update_from_mirrors(
+    folder: &Path,
+    own: &[LocalDiff],
+    online: &OnlineSet,
+    bases: &[String],
 ) -> Result<(), String> {
     let present = folder_files(folder);
     let mut have = std::collections::HashSet::new();
@@ -2243,7 +2269,7 @@ pub(crate) fn update_from_osu(
             taken.insert(file_key(&e.file_name().to_string_lossy()));
         }
     }
-    let fetched = osus_files(online, &have, &|f| present.contains(f), base)?;
+    let fetched = osus_files(online, &have, &|f| present.contains(f), bases)?;
     // Where each goes: over the old version of that difficulty, else a file of its own.
     let mut old = Vec::new();
     let mut writes = Vec::new();
@@ -3373,9 +3399,57 @@ fn merge(from: &Path, into: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Mirror URLs for a preview's `.osu` file, in adaptive health order.
+fn preview_osu_sources(beatmap: u32) -> Vec<(&'static str, String)> {
+    // Three mirrors at most: each may take the whole timeout, and a preview that waits too long
+    // is no preview.
+    ordered_full_mirrors()
+        .into_iter()
+        .take(3)
+        .map(|idx| {
+            let m = &MIRRORS[idx];
+            (m.name, format!("{}{beatmap}", m.osu))
+        })
+        .collect()
+}
+
+/// Mirror URLs for a set's preview audio clip (never hits `b.ppy.sh`).
+fn preview_clip_sources(set: u32, beatmap: u32) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "catboy.best",
+            format!("https://catboy.best/preview/audio/{set}?set=1"),
+        ),
+        (
+            "osu.direct",
+            format!("https://osu.direct/api/media/audio/{beatmap}"),
+        ),
+    ]
+}
+
+/// Mirror URLs for a set's cover/background image (never hits `assets.ppy.sh`).
+fn cover_sources(set: u32, beatmap: Option<u32>) -> Vec<String> {
+    let mut urls = Vec::with_capacity(3);
+    if let Some(beatmap) = beatmap.filter(|id| *id > 0) {
+        urls.push(format!("https://osu.direct/api/media/background/{beatmap}"));
+        urls.push(format!(
+            "https://mirror.hinamizawa.ai/api/media/background/{beatmap}"
+        ));
+    }
+    urls.push(format!("https://catboy.best/preview/background/{set}/set"));
+    urls
+}
+
+/// Basic magic-byte check so an HTML error page served with HTTP 200 isn't cached as a cover.
+fn looks_like_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"\x89PNG\r\n\x1A\n")
+        || (bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
+}
+
 /// Fetches what a preview needs without downloading the set: the difficulty's `.osu`, the
-/// set's ~10 s music clip (from its preview point) and its cover, cached per set. Returns the
-/// `.osu` path; the clip and cover sit next to it.
+/// set's music clip and its cover from public mirrors, cached per set. Returns the `.osu` path;
+/// the clip and cover sit next to it.
 pub fn fetch_preview(set: u32, beatmap: u32) -> Result<PathBuf, String> {
     crate::offline::internet()?;
     let dir = crate::config::cache_dir()
@@ -3405,15 +3479,7 @@ pub fn fetch_preview(set: u32, beatmap: u32) -> Result<PathBuf, String> {
     };
     let osu = dir.join(format!("{beatmap}.osu"));
     if !osu.is_file() {
-        // osu! itself serves any difficulty's .osu without a login; the mirrors are the fallback
-        // in adaptive health order.
-        let mut sources = vec![("osu.ppy.sh", format!("https://osu.ppy.sh/osu/{beatmap}"))];
-        // Two mirrors at most: each may take the whole timeout, and a preview that waits half a
-        // minute is no preview.
-        for idx in ordered_full_mirrors().into_iter().take(2) {
-            let m = &MIRRORS[idx];
-            sources.push((m.name, format!("{}{beatmap}", m.osu)));
-        }
+        let sources = preview_osu_sources(beatmap);
         let mut errors = Vec::new();
         let mut saved = false;
         for (name, url) in &sources {
@@ -3447,23 +3513,39 @@ pub fn fetch_preview(set: u32, beatmap: u32) -> Result<PathBuf, String> {
         })
         .unwrap_or(false);
     if !have_clip {
-        let (bytes, mime) = get(&format!("https://b.ppy.sh/preview/{set}.mp3"))
-            .map_err(|(e, _)| format!("music: {e}"))?;
-        let ext = if mime.contains("ogg") || bytes.starts_with(b"OggS") {
-            "ogg"
-        } else {
-            "mp3"
-        };
-        std::fs::write(dir.join(format!("{CLIP_PREFIX}.{ext}")), bytes)
-            .map_err(|e| e.to_string())?;
+        let mut clip_errors = Vec::new();
+        let mut saved_clip = false;
+        for (name, url) in preview_clip_sources(set, beatmap) {
+            match get(&url) {
+                Ok((bytes, mime)) if !bytes.is_empty() && !mime.contains("text/html") => {
+                    let ext = if mime.contains("ogg") || bytes.starts_with(b"OggS") {
+                        "ogg"
+                    } else {
+                        "mp3"
+                    };
+                    std::fs::write(dir.join(format!("{CLIP_PREFIX}.{ext}")), bytes)
+                        .map_err(|e| e.to_string())?;
+                    saved_clip = true;
+                    break;
+                }
+                Ok(_) => clip_errors.push(format!("{name}: empty or non-audio response")),
+                Err((e, _)) => clip_errors.push(format!("{name}: {e}")),
+            }
+        }
+        if !saved_clip {
+            return Err(format!("music: {}", clip_errors.join("; ")));
+        }
     }
     let cover = dir.join("cover.jpg");
     if !cover.is_file() {
         // Optional: the preview works without a background.
-        if let Ok((bytes, _)) = get(&format!(
-            "https://assets.ppy.sh/beatmaps/{set}/covers/cover.jpg"
-        )) {
-            let _ = std::fs::write(&cover, bytes);
+        for url in cover_sources(set, Some(beatmap)) {
+            if let Ok((bytes, _)) = get(&url)
+                && looks_like_image(&bytes)
+            {
+                let _ = std::fs::write(&cover, bytes);
+                break;
+            }
         }
     }
     Ok(osu)
@@ -3485,38 +3567,50 @@ pub fn cover_name(set: &SetInfo) -> String {
     }
 }
 
-/// Fetches a set's cover into [`covers_dir`] (osu!'s square list cover, or a custom set's
-/// background from the website). Err when it has none or it couldn't be fetched.
+/// Fetches a set's cover into [`covers_dir`] from mirrors (or a custom set's background from
+/// the website). Err when it has none or it couldn't be fetched.
 pub fn fetch_cover(set: &SetInfo) -> Result<(), String> {
     crate::offline::internet()?;
-    let url = match &set.custom {
-        Some(c) if c.background => format!("{}/c/{}/bg", crate::online::WEBSITE, set.id),
+    let urls = match &set.custom {
+        Some(c) if c.background => vec![format!("{}/c/{}/bg", crate::online::WEBSITE, set.id)],
         Some(_) => return Err("no background".into()),
-        None => format!(
-            "https://assets.ppy.sh/beatmaps/{}/covers/list@2x.jpg",
-            set.id
-        ),
+        None => cover_sources(set.id, set.diffs.first().map(|d| d.id)),
     };
     let dir = covers_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fetch_cover_from(&urls, &dir.join(cover_name(set)))
+}
+
+fn fetch_cover_from(urls: &[String], file: &Path) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
         .into();
-    let bytes = agent
-        .get(&url)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(|e| e.to_string())?
-        .body_mut()
-        .with_config()
-        .limit(8 << 20)
-        .read_to_vec()
-        .map_err(|e| e.to_string())?;
-    let file = dir.join(cover_name(set));
-    let part = file.with_extension("part");
-    std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, &file).map_err(|e| e.to_string())
+    let mut last_err = "no cover source".to_string();
+    for url in urls {
+        let bytes = match agent
+            .get(url)
+            .header("User-Agent", USER_AGENT)
+            .call()
+            .and_then(|mut r| r.body_mut().with_config().limit(8 << 20).read_to_vec())
+        {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        if !looks_like_image(&bytes) {
+            last_err = "not an image".into();
+            continue;
+        }
+        let part = file.with_extension("part");
+        std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+        return std::fs::rename(&part, file).map_err(|e| e.to_string());
+    }
+    Err(last_err)
 }
 
 /// The clip file in a preview folder.
@@ -4405,6 +4499,90 @@ mod tests {
             .unwrap()
             .expect("second transfer must survive first transfer cleanup");
         assert!(dest.join("map [Oni].osu").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_download_or_preview_source_contacts_ppy_sh() {
+        let mut urls: Vec<String> = Vec::new();
+        urls.extend(osu_file_sources());
+        urls.extend(preview_osu_sources(75).into_iter().map(|(_, u)| u));
+        urls.extend(preview_clip_sources(1, 75).into_iter().map(|(_, u)| u));
+        urls.extend(cover_sources(1, Some(75)));
+        urls.extend(cover_sources(1, None));
+        for m in MIRRORS {
+            urls.push(m.search.into());
+            urls.push(m.set.into());
+            urls.push(m.download.into());
+            urls.push(m.osu.into());
+        }
+        assert!(!urls.is_empty());
+        for url in urls {
+            assert!(
+                !url.to_ascii_lowercase().contains("ppy.sh"),
+                "client must not contact ppy.sh: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn fetch_cover_from_falls_back_past_errors_and_non_images() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        let jpeg_reply = jpeg.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                if path == "/err" {
+                    let _ = out.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else if path == "/html" {
+                    let body = b"<html>nope</html>";
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = out.write_all(body);
+                } else {
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        jpeg_reply.len()
+                    );
+                    let _ = out.write_all(&jpeg_reply);
+                }
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("taiko-rs-cover-fallback-{}", std::process::id()));
+        let file = dir.join("o1.img");
+        let urls = vec![
+            format!("{base}/err"),
+            format!("{base}/html"),
+            format!("{base}/ok"),
+        ];
+        fetch_cover_from(&urls, &file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), jpeg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
