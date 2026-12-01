@@ -3655,6 +3655,41 @@ fn an_update_goes_by_the_name_in_osus_file_not_the_mirrors_wording_of_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn update_from_mirrors_falls_back_when_first_mirror_has_stale_osu() {
+    let old_bow = osu_diff(2589409, "Bow down", "audio.mp3", 39);
+    let bow = osu_diff(2589409, "Bow down", "audio.mp3", 40);
+    let dir = set_folder(
+        "mirror-osu-fallback",
+        &[
+            ("Band - Song (me) [Bow down].osu", &old_bow),
+            ("audio.mp3", b"mp3"),
+        ],
+    );
+    let (base, asked) = mirror_server(vec![
+        ("/stale/osu/2589409", old_bow.clone()),
+        ("/fresh/osu/2589409", bow.clone()),
+    ]);
+    let online = online_set(&[(2589409, "Bow down", &bow)]);
+    crate::download::update_from_mirrors(
+        &dir,
+        &[],
+        &online,
+        &[format!("{base}/stale/osu/"), format!("{base}/fresh/osu/")],
+    )
+    .unwrap();
+    let paths: Vec<String> = asked.try_iter().collect();
+    assert_eq!(paths, vec!["/stale/osu/2589409", "/fresh/osu/2589409"]);
+    assert_eq!(
+        folder_contents(&dir),
+        vec![
+            ("Band - Song (me) [Bow down].osu".to_string(), bow),
+            ("audio.mp3".to_string(), b"mp3".to_vec()),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A mirror that turns the game away (403, catboy.best's guard) is asked once per download, not
 /// again on every pass: asking again only keeps the guard shut, and the waits between passes
 /// held the error back for no gain.
