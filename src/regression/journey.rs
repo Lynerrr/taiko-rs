@@ -2974,3 +2974,78 @@ fn journey_card_hides_rate_badge_and_matches_preview_under_recommended_and_overr
         s.preview_rate().0
     );
 }
+
+#[test]
+fn journey_rate_stepper_starts_from_a_recommended_rate_and_can_go_back_to_1x() {
+    let songs = Songs::new("journey-rate-back-to-1x", &maps::all());
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    s.open_journey();
+    s.journey_go_offline();
+    s.journey_pick_level(2);
+    s.journey.queue.clear();
+    let mut it = item("Rate Back Song", "Oni", 5252);
+    it.bpm = 225.0;
+    it.rate = Some(1.25);
+    s.journey.queue.push_back(crate::journey::QueuedMap {
+        item: it,
+        source: crate::journey::MapSource::Pending,
+    });
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert!((s.journey_rate_for(0) - 1.25).abs() < 1e-6);
+
+    // The - button steps from the 1.25x shown, not from the 1.00x underneath it.
+    s.click(hit::Hit::Key(KeyCode::BracketLeft), None);
+    assert!(
+        (s.journey_rate_for(0) - 1.2).abs() < 1e-6,
+        "{}",
+        s.journey_rate_for(0)
+    );
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(harness::shows(&c, "1.20x"), "stepper must read 1.20x");
+
+    // Down to 1.00x, which sticks instead of handing the map back to the 1.25x recommendation.
+    for _ in 0..4 {
+        s.click(hit::Hit::Key(KeyCode::BracketLeft), None);
+    }
+    assert!((s.cfg.rate - 1.0).abs() < 1e-9, "rate was {}", s.cfg.rate);
+    assert!(
+        (s.journey_rate_for(0) - 1.0).abs() < 1e-6,
+        "{}",
+        s.journey_rate_for(0)
+    );
+    assert_eq!(s.journey_applied_recommended_rate(0), None);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(harness::shows(&c, "1.00x"), "stepper must read 1.00x");
+    assert!(
+        !harness::shows(&c, "1.25x"),
+        "no recommended rate once the player chose one"
+    );
+    assert!(
+        harness::shows(&c, "180"),
+        "BPM at 1.00x should be 180 (225 / 1.25)"
+    );
+
+    // Picking a Rates mode again hands the speed back to the recommendations.
+    s.click(
+        hit::Hit::JourneyRates(crate::config::JourneyRates::Auto),
+        None,
+    );
+    assert!(
+        (s.journey_rate_for(0) - 1.25).abs() < 1e-6,
+        "{}",
+        s.journey_rate_for(0)
+    );
+
+    // A new Journey starts with recommendations on.
+    s.journey_step_rate(true);
+    s.journey_step_rate(false);
+    assert_eq!(s.journey_applied_recommended_rate(0), None);
+    s.open_journey();
+    assert!(!s.journey.rate_chosen);
+}
