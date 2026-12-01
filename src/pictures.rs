@@ -978,7 +978,9 @@ mod tests {
         p.update(None, &wanted, &[], &paths);
         assert_eq!(p.pending.len(), MAX_PATH_READS, "only a few read at once");
         let mut most = 0;
-        for _ in 0..400 {
+        // By a deadline, not a count of tries: a slow CI runner reads them in seconds.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < until {
             p.update(None, &wanted, &[], &paths);
             most = most.max(p.pending.len());
             assert!(

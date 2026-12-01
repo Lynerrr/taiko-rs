@@ -2124,7 +2124,7 @@ fn a_marathon_shows_the_speed_of_the_map_up_next() {
         for item in [it.clone(), after.clone()] {
             s.journey.queue.push_back(QueuedMap {
                 item,
-                source: MapSource::Pending,
+                source: harness::stalled_download(),
             });
         }
     };

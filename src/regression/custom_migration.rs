@@ -208,11 +208,18 @@ fn move_takes_the_sets_across_with_their_plays_and_settings_move_them_back() {
         Some(custom::Origin::Import)
     );
 
-    // Settings > Library: back where they were.
+    // Settings > Library: back where they were. Its toast is gone by the time a slow machine has
+    // listed them again, so it's caught as it comes.
     s.move_custom_maps_back();
+    assert!(
+        wait_for(&mut s, &mut now, |s| s
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("moved 2 sets back"))),
+        "{:?}",
+        s.toast.as_ref().map(|t| &t.text)
+    );
     moved(&mut s, &mut now);
-    let said = toast(&mut s);
-    assert!(said.contains("moved 2 sets back"), "{said}");
     assert!(f.site.is_file() && f.tko.is_file() && !site.exists() && !tko.exists());
     assert!(listed(&s, &f.site) && listed(&s, &f.tko));
     assert_eq!(s.select.played.get(&f.site), Some(&played_at));

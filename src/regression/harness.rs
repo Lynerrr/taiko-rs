@@ -383,6 +383,19 @@ pub fn screen(c: &Canvas, volatile: &[&str]) -> String {
     out
 }
 
+/// A queued Journey map whose download never ends. `MapSource::Pending` starts a real one,
+/// which fails at once in tests and can land in the very frame that started it: a marathon then
+/// skips the map, depending on how fast the thread was.
+pub fn stalled_download() -> crate::journey::MapSource {
+    let (_, rx) = mpsc::channel();
+    crate::journey::MapSource::Downloading(Box::new(crate::journey::DownloadTask {
+        done: Default::default(),
+        total: Default::default(),
+        cancel: Default::default(),
+        rx,
+    }))
+}
+
 pub fn shows(c: &Canvas, needle: &str) -> bool {
     c.texts.iter().any(|(_, s)| s.contains(needle))
 }
