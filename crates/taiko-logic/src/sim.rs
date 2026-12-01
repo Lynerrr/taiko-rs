@@ -158,9 +158,46 @@ pub struct Stats {
     /// Audio offset in effect when each error was measured, so suggestions stay right after the
     /// offset changes mid-song.
     pub error_offsets: Vec<f64>,
+    /// Drum key presses during the play: `[LK, LD, RD, RK]` (keys 0..=3).
+    pub key_presses: [u32; 4],
+    /// Consecutive drum press pairs that switched hand (left <-> right).
+    pub alternations: u32,
+    /// Hand of the previous drum press (`Some(true)` = left, `Some(false)` = right).
+    pub last_press_left: Option<bool>,
 }
 
 impl Stats {
+    #[inline]
+    pub fn record_press(&mut self, key: usize) {
+        if key >= 4 {
+            return;
+        }
+        self.key_presses[key] += 1;
+        let left = key < 2;
+        if let Some(prev_left) = self.last_press_left
+            && prev_left != left
+        {
+            self.alternations += 1;
+        }
+        self.last_press_left = Some(left);
+    }
+
+    #[inline]
+    pub fn total_presses(&self) -> u32 {
+        self.key_presses.iter().sum()
+    }
+
+    /// Percentage (`0.0..=100.0`) of consecutive drum presses that alternated hand (left <-> right).
+    /// `None` when fewer than 2 presses were recorded.
+    #[inline]
+    pub fn alternation_rate(&self) -> Option<f64> {
+        let total = self.total_presses();
+        if total < 2 {
+            return None;
+        }
+        Some((self.alternations as f64 / (total - 1) as f64 * 100.0).clamp(0.0, 100.0))
+    }
+
     #[inline]
     pub fn accuracy(&self) -> f64 {
         let n = self.great + self.ok + self.miss;
@@ -2708,6 +2745,7 @@ impl Game {
     }
 
     pub(crate) fn judge_press(&mut self, key: usize, kat: bool, t: f64) -> Sound {
+        self.stats.record_press(key);
         let normal = if kat { Sound::Kat } else { Sound::Don };
         let big = if kat { Sound::BigKat } else { Sound::BigDon };
         self.expire(t);
