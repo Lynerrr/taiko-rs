@@ -554,6 +554,7 @@ editor_recent = /maps/a.osu
 editor_recent = /maps/b.osu
 chat_filter = false
 message_sound = false
+lobby_alerts = false
 notify_playing = true
 notify_online = false
 notify_messages = false

@@ -240,6 +240,12 @@ pub(crate) fn start_game(
     if let Some(m) = &mut state.journey.marathon {
         m.map_started();
     }
+    if let Some(dir) = state.library[entry].path.parent()
+        && let Some(tko) = game.tko()
+    {
+        let preload = tko.pictures_from(game.time(), render::PICTURE_SLOTS as usize);
+        state.pictures.preload(dir, &preload);
+    }
     state.play = Some(Box::new(game));
     super::play::PlayScreen::scene(entry, from)
 }

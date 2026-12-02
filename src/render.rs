@@ -3017,8 +3017,11 @@ impl Renderer {
     pub fn set_fast_frames(&mut self, fast: bool) {
         if self.fast_frames != fast {
             self.fast_frames = fast;
-            self.config.desired_maximum_frame_latency = self.frame_latency();
-            self.configure();
+            let latency = self.frame_latency();
+            if self.config.desired_maximum_frame_latency != latency {
+                self.config.desired_maximum_frame_latency = latency;
+                self.configure();
+            }
         }
     }
 
@@ -3027,11 +3030,7 @@ impl Renderer {
     /// so with few of them each frame waits for one (8,500 fps instead of 14,000 on a 7900 XT),
     /// while a queued frame that fast costs a fraction of a millisecond.
     fn frame_latency(&self) -> u32 {
-        match self.present {
-            PresentChoice::Fifo => 2,
-            _ if self.fast_frames => 4,
-            _ => 1,
-        }
+        swapchain_frame_latency(self.backend, self.present, self.fast_frames)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -4651,6 +4650,9 @@ pub struct Canvas<H> {
     pub picture_slots: std::sync::Arc<std::collections::HashMap<String, (u32, f32)>>,
     /// Map pictures drawn this frame (file names, lowercase), for the app to load.
     pub pictures_wanted: Vec<String>,
+    /// Upcoming `.tko` clip pictures (file names, lowercase) in timeline order, to decode and
+    /// upload ahead of their clips.
+    pub pictures_preload: Vec<String>,
     /// The files behind the pictures drawn by path this frame (`picture_cover`): key and path.
     pub picture_paths: Vec<(String, std::path::PathBuf)>,
     /// Where the animated ones are in their frames (ms since their layer began), by name; the
@@ -4694,6 +4696,7 @@ impl<H> Default for Canvas<H> {
             avatars_wanted: Default::default(),
             picture_slots: Default::default(),
             pictures_wanted: Default::default(),
+            pictures_preload: Default::default(),
             picture_paths: Default::default(),
             picture_times: Default::default(),
             card_slots: Default::default(),
@@ -4897,6 +4900,7 @@ impl<H> Canvas<H> {
         self.input_regions.clear();
         self.avatars_wanted.clear();
         self.pictures_wanted.clear();
+        self.pictures_preload.clear();
         self.picture_paths.clear();
         self.picture_times.clear();
         self.cards_wanted.clear();
@@ -5233,6 +5237,24 @@ impl<H> Canvas<H> {
         true
     }
 
+    /// `sprite`, but no bigger than something of radius `r`: a skin image drawn larger elsewhere
+    /// (osu!'s approach circle, made to shrink onto a note) is fitted to it, keeping its shape.
+    pub fn sprite_within(
+        &mut self,
+        sprite: Sprite,
+        x: f32,
+        y: f32,
+        r: f32,
+        tint: [f32; 4],
+    ) -> bool {
+        let Some([sx, sy]) = self.sprites[sprite as usize] else {
+            return false;
+        };
+        let shrink = sx.max(sy).max(1.0);
+        self.sprite_box(sprite, x, y, r * sx / shrink, r * sy / shrink, tint);
+        true
+    }
+
     /// The skin image's size relative to the radius of what it's drawn for (`sprite`), if the
     /// skin has it.
     pub fn sprite_size(&self, sprite: Sprite) -> Option<[f32; 2]> {
@@ -5340,6 +5362,14 @@ impl<H> Canvas<H> {
         tint: [f32; 4],
     ) -> bool {
         self.picture_cover_clipped(path, rect, rect, tint)
+    }
+
+    /// Asks for the map picture `file` (lowercased) to be decoded and uploaded ahead of its clip,
+    /// preserving the order it was requested in.
+    pub fn preload_picture(&mut self, file: String) {
+        if !self.pictures_preload.contains(&file) {
+            self.pictures_preload.push(file);
+        }
     }
 
     /// Asks for the picture at `path` without drawing it, so it's read before it's shown.
@@ -7256,6 +7286,73 @@ mod shape_limit_tests {
         let (w, h, data) = fit_atlas_rgba(0, 0, &[], 2048);
         assert_eq!((w, h), (1, 1));
         assert_eq!(data.as_ref(), &[0u8; 4]);
+    }
+
+    #[test]
+    fn dx12_frame_latency_stays_constant_across_present_and_fast_frames() {
+        for present in [
+            PresentChoice::Fifo,
+            PresentChoice::Immediate,
+            PresentChoice::Mailbox,
+        ] {
+            for fast in [false, true] {
+                assert_eq!(
+                    swapchain_frame_latency(wgpu::Backend::Dx12, present, fast),
+                    1,
+                    "DX12 must keep frame latency fixed at 1 for ({present:?}, fast={fast})"
+                );
+            }
+        }
+        // Non-DX12 backends keep the existing Fifo=2, fast_frames=4, uncapped=1 policy.
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Metal] {
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Fifo, false),
+                2
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Fifo, true),
+                2
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Immediate, false),
+                1
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Immediate, true),
+                4
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Mailbox, false),
+                1
+            );
+            assert_eq!(
+                swapchain_frame_latency(backend, PresentChoice::Mailbox, true),
+                4
+            );
+        }
+    }
+}
+
+/// Swapchain `desired_maximum_frame_latency` for a backend, present mode, and `fast_frames` state.
+///
+/// On DX12, wgpu's `Surface::configure` reuses the existing `IDXGISwapChain3` via `ResizeBuffers`
+/// and calls `SetMaximumFrameLatency` on it. DXGI's frame-latency waitable semaphore does not
+/// shrink when `SetMaximumFrameLatency` decreases, so toggling latency across map enter/exit
+/// (`Fifo` 2 <-> `Immediate` 1) or `fast_frames` (1 <-> 4) cumulatively increases queued visual
+/// delay. Keeping DX12 fixed at 1 avoids changing `SetMaximumFrameLatency` on an existing
+/// swapchain and prevents `fast_frames` from reconfiguring the swapchain on DX12.
+pub(crate) fn swapchain_frame_latency(
+    backend: wgpu::Backend,
+    present: PresentChoice,
+    fast_frames: bool,
+) -> u32 {
+    if backend == wgpu::Backend::Dx12 {
+        return 1;
+    }
+    match present {
+        PresentChoice::Fifo => 2,
+        _ if fast_frames => 4,
+        _ => 1,
     }
 }
 

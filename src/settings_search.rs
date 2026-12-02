@@ -37,6 +37,9 @@ fn words(item: Item) -> &'static str {
             "sound loud quiet mute audio звук громко тихо мьют音"
         }
         Item::MessageSound => "ping chat звук пинг",
+        Item::LobbyAlerts => {
+            "multiplayer ready notification sound flash taskbar мультиплеер готов уведомление звук"
+        }
         Item::BackgroundDim | Item::BackgroundDimBlack => {
             "background dark brightness фон темнее яркость"
         }

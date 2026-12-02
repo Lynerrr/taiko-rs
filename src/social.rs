@@ -238,6 +238,8 @@ pub struct Social {
     /// The global chat, oldest first.
     pub global: Vec<ChatLine>,
     pub global_unread: usize,
+    /// osu! sets being downloaded, by id, and how far along (None inside: size not known yet).
+    pub fetching: HashMap<u32, Option<f32>>,
     pub open: bool,
     /// A text field of the panel was clicked: it takes the letter keys. Only the editor scenes
     /// ask for it (elsewhere an open panel takes the keyboard whole).
@@ -2602,7 +2604,13 @@ fn chat_lines(
             }
             ChatKind::Card(card) => {
                 let x = inner + 3.0 + MESSAGE_INDENT;
-                draw_card(c, card, [x, ly - 1.0, inner + iw - x, h - 3.0], a);
+                draw_card(
+                    c,
+                    card,
+                    [x, ly - 1.0, inner + iw - x, h - 3.0],
+                    &s.fetching,
+                    a,
+                );
             }
             &ChatKind::Shot(id) => {
                 let x = inner + 3.0 + MESSAGE_INDENT;
@@ -2715,9 +2723,50 @@ fn pill(c: &mut Canvas, r: [f32; 4], label: &str, fill: u32, text: u32, hit: Hit
     c.hit(r[0], r[1], r[2], r[3], hit);
 }
 
+/// A download going in `r`: filled as far as it got (`done` None: its size isn't known yet).
+fn progress_pill(c: &mut Canvas, r: [f32; 4], done: Option<f32>, fill: u32, a: f32) {
+    let [x, y, w, h] = r;
+    c.round_rect(
+        [x, y],
+        [w, h],
+        h / 2.0,
+        rgba(0x2e2e40, 0.85 * a),
+        rgba(fill, 0.6 * a),
+        1.0,
+    );
+    if let Some(f) = done {
+        let fw = (w * f.clamp(0.0, 1.0)).max(h);
+        c.round_rect(
+            [x, y],
+            [fw, h],
+            h / 2.0,
+            rgba(fill, 0.85 * a),
+            rgba(fill, 0.0),
+            0.0,
+        );
+    }
+    let label = match done {
+        Some(f) => format!("{:.0}%", f.clamp(0.0, 1.0) * 100.0),
+        None => "...".into(),
+    };
+    c.text_centered(
+        x + w / 2.0,
+        y + (h - 6.5) / 2.0,
+        6.5,
+        rgba(0xffffff, a),
+        &label,
+    );
+}
+
 /// A chat card in `r`: an invite to a mapping session (what to map, the kind of session,
 /// accept and decline), or a map shared with `/np` (the song, its difficulty, open it).
-fn draw_card(c: &mut Canvas, card: &Card, r: [f32; 4], a: f32) {
+fn draw_card(
+    c: &mut Canvas,
+    card: &Card,
+    r: [f32; 4],
+    fetching: &HashMap<u32, Option<f32>>,
+    a: f32,
+) {
     let [x, y, w, h] = r;
     let accent = match card {
         Card::Invite(..) => MAPPING_VIOLET,
@@ -2834,7 +2883,8 @@ fn draw_card(c: &mut Canvas, card: &Card, r: [f32; 4], a: f32) {
             );
             let open = np.set.map(|set| {
                 let label = tr!("Open", "開く", "Открыть");
-                let bw = Canvas::text_width(6.5, label) + 18.0;
+                // Wide enough for "100%" too: the button doesn't jump when it turns into one.
+                let bw = Canvas::text_width(6.5, label).max(Canvas::text_width(6.5, "100%")) + 18.0;
                 (set, label, bw)
             });
             let room = w - 18.0 - open.map_or(0.0, |o| o.2 + 6.0);
@@ -2858,15 +2908,11 @@ fn draw_card(c: &mut Canvas, card: &Card, r: [f32; 4], a: f32) {
                 &Canvas::fit(6.0, room, &line),
             );
             if let Some((set, label, bw)) = open {
-                pill(
-                    c,
-                    [x + w - bw - 7.0, y + (h - 13.0) / 2.0, bw, 13.0],
-                    label,
-                    accent,
-                    0x0e0e16,
-                    Hit::ChatMap(set),
-                    a,
-                );
+                let r = [x + w - bw - 7.0, y + (h - 13.0) / 2.0, bw, 13.0];
+                match fetching.get(&set) {
+                    Some(&done) => progress_pill(c, r, done, accent, a),
+                    None => pill(c, r, label, accent, 0x0e0e16, Hit::ChatMap(set), a),
+                }
             }
         }
     }
@@ -3948,6 +3994,62 @@ mod tests {
             !c.hits
                 .iter()
                 .any(|h| matches!(h.hit, Hit::MappingInvite(..)))
+        );
+    }
+
+    #[test]
+    fn a_np_card_of_a_set_being_downloaded_shows_how_far_along_in_place_of_open() {
+        let mut s = Social {
+            me: Some("anna".into()),
+            friends: vec![friend("host", true)],
+            ..Default::default()
+        };
+        s.chats.insert(
+            "host".into(),
+            vec![ChatLine {
+                from: "host".into(),
+                to: "anna".into(),
+                text: now_playing_line("USAO - Dynamite", "kaBOOM", "", Some(77)),
+                at: 100,
+                medal: None,
+            }],
+        );
+        s.open = true;
+        s.select_friend("host", false);
+        let draw = |s: &Social| {
+            let mut c = Canvas {
+                audit: true,
+                ..Default::default()
+            };
+            c.clear(853.0);
+            draw(&mut c, s, true, None, 0, false, true, None);
+            let texts: Vec<String> = c.texts.iter().map(|(_, t)| t.clone()).collect();
+            let opens = c.hits.iter().any(|h| h.hit == Hit::ChatMap(77));
+            (texts, opens)
+        };
+        let (texts, opens) = draw(&s);
+        assert!(texts.iter().any(|t| t == "Open") && opens, "{texts:?}");
+
+        s.fetching.insert(77, Some(0.4));
+        let (texts, opens) = draw(&s);
+        assert!(texts.iter().any(|t| t == "40%"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|t| t == "Open") && !opens,
+            "not clicked twice"
+        );
+
+        s.fetching.insert(77, None);
+        let (texts, _) = draw(&s);
+        assert!(
+            texts.iter().any(|t| t == "..."),
+            "going, size not known yet"
+        );
+
+        s.fetching.clear();
+        let (texts, opens) = draw(&s);
+        assert!(
+            texts.iter().any(|t| t == "Open") && opens,
+            "done: Open again"
         );
     }
 
