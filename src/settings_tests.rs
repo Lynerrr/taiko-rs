@@ -3436,3 +3436,57 @@ fn enter_on_the_taiko_rs_maps_folder_makes_it_and_says_where_it_is() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn hit_fly_style_setting_cycles_picks_from_list_and_is_searchable() {
+    let mut s = layout_tests::state();
+    s.cfg = config::Config::default();
+    assert!(
+        settings::ITEMS
+            .iter()
+            .any(|&(sec, it)| sec == "VIEW" && it == Item::HitFlyStyle),
+        "HitFlyStyle is in the VIEW section"
+    );
+    assert_eq!(s.cfg.hit_fly_style, config::HitFlyStyle::Arc);
+    assert_eq!(s.setting_value(Item::HitFlyStyle), "Arc");
+
+    for (expected_style, expected_name) in [
+        (config::HitFlyStyle::RightArc, "Arc right"),
+        (config::HitFlyStyle::Linear, "Corner"),
+        (config::HitFlyStyle::Drop, "Bounce drop"),
+        (config::HitFlyStyle::Pop, "Pop"),
+        (config::HitFlyStyle::Off, "Off"),
+        (config::HitFlyStyle::Arc, "Arc"),
+    ] {
+        s.adjust_setting(Item::HitFlyStyle, 1, None);
+        assert_eq!(s.cfg.hit_fly_style, expected_style);
+        assert_eq!(s.setting_value(Item::HitFlyStyle), expected_name);
+    }
+
+    // Dropdown choices list all 6 styles and picking any applies it.
+    s.open_choices(Item::HitFlyStyle);
+    let choices = s.settings_ui.choices.as_ref().expect("choices opened");
+    assert_eq!(choices.names.len(), 6);
+    assert_eq!(choices.current, Some(0));
+    s.pick_choice(1);
+    assert_eq!(s.cfg.hit_fly_style, config::HitFlyStyle::RightArc);
+
+    s.open_choices(Item::HitFlyStyle);
+    s.pick_choice(3);
+    assert_eq!(s.cfg.hit_fly_style, config::HitFlyStyle::Drop);
+
+    s.open_choices(Item::HitFlyStyle);
+    s.pick_choice(4);
+    assert_eq!(s.cfg.hit_fly_style, config::HitFlyStyle::Pop);
+
+    // Searchable by neutral descriptive terms across languages.
+    for query in ["right", "corner", "drop", "pop", "вправо", "падение"] {
+        let found = crate::settings_search::find(query, &|_| String::new(), &|_| true);
+        assert!(
+            found
+                .iter()
+                .any(|&idx| settings::ITEMS[idx].1 == Item::HitFlyStyle),
+            "search for '{query}' finds HitFlyStyle"
+        );
+    }
+}

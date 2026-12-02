@@ -528,6 +528,7 @@ calm_maps = true
 drum_menus = true
 alt_f4_leaves_map = true
 hit_flash = false
+hit_fly_style = linear
 show_offset_hint = false
 offset_hint_ur_scaled = false
 show_map_info = false
