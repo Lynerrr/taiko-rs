@@ -412,6 +412,9 @@ impl Play {
         if let Some(r) = self.game.tko_mut() {
             r.prepare(vt);
             crate::tko::screen::backdrop(c, &r.field_with(vt, crate::tko::calm()));
+            for file in r.pictures_from(vt, crate::render::PICTURE_SLOTS as usize) {
+                c.preload_picture(file);
+            }
         }
         self.draw_layers(c, true);
         if self.game.mods().has(Mod::Multiverse) {
@@ -1084,6 +1087,10 @@ impl Play {
         if black {
             lane_col = rgba(0x000000, 1.0);
         }
+        let own_lane = playfield_look().lane_colour;
+        if let Some(col) = own_lane {
+            lane_col = rgba(col, 1.0);
+        }
         if geo.bent() {
             // In short pieces along the way: edges first, so the lane's inside covers their joins.
             const PIECE: f32 = 8.0;
@@ -1125,7 +1132,11 @@ impl Play {
             let (lane_x, lane_w) = if turns { (-w, 3.0 * w) } else { (0.0, w) };
             let glow = if kiai { 0.75 + 0.25 * pulse } else { 0.0 };
             // Radar's lane is its own dark one.
-            if black || radar || !skin_lane(c, lane_x, lane_w, skin_lane_tint, glow) {
+            if black
+                || radar
+                || own_lane.is_some()
+                || !skin_lane(c, lane_x, lane_w, skin_lane_tint, glow)
+            {
                 draw_lane(c, lane_x, lane_w, lane_col, edge_col);
             }
         }
@@ -1502,6 +1513,8 @@ impl Play {
             over,
             &mut order.0,
         );
+        let fly_style = playfield_look().hit_fly_style;
+        let fly_ms = hit_fly_duration_ms(fly_style);
         for &i in &order.0 {
             let n = &self.game.map().notes[i];
             let st = &self.game.state()[i];
@@ -1525,13 +1538,13 @@ impl Play {
                         continue;
                     }
                     match st.judged() {
-                        // Hit: the note flies up out of the drum (unless the interface toggle hides it).
+                        // Hit: the note flies out of the drum (unless the interface toggle or setting hides it).
                         Some(Judge::Great | Judge::Ok)
-                            if self.view.hidden.has(Part::HitAnimation) => {}
+                            if self.view.hidden.has(Part::HitAnimation) || fly_ms <= 0.0 => {}
                         Some(Judge::Great)
                             if self.game.defense().is_some_and(|d| d.shot[i].is_some()) => {}
                         Some(Judge::Great | Judge::Ok) => {
-                            let p = ((t - st.judged_at()) / HIT_ANIM_MS).clamp(0.0, 1.0) as f32;
+                            let p = ((t - st.judged_at()) / fly_ms).clamp(0.0, 1.0) as f32;
                             if p < 1.0 {
                                 flying.push((p, n.big, col));
                             }
@@ -1669,6 +1682,9 @@ impl Play {
                     }
                 }
                 Kind::Roll => {
+                    if st.finished() && st.judged_at().is_infinite() {
+                        continue;
+                    }
                     let pop = popup(n);
                     // A fake slider, as stable draws it (owner's test map, 2026-10-28): body right
                     // of the head by its length, cap *left* of it by the same. When the cap reaches
@@ -2121,12 +2137,13 @@ impl Play {
             }
         };
         for (p, big, col) in flying {
-            let y = LANE_Y - 80.0 * p * (2.0 - p);
-            let r = if big { BIG_R } else { NOTE_R } * (1.0 + 0.15 * p);
+            let Some((x, y, r, alpha)) = hit_fly_pose(fly_style, p, big, w) else {
+                continue;
+            };
             if uni.shape != NoteShape::Round {
-                shaped_note(c, uni.shape, HIT_X, y, r, col, 1.0 - p);
-            } else if !skin_note(c, HIT_X, y, r, big, col, 1.0 - p) {
-                c.circle(HIT_X, y, r, rgba(col, 1.0 - p), rgba(WHITE, 1.0 - p), 3.0);
+                shaped_note(c, uni.shape, x, y, r, col, alpha);
+            } else if !skin_note(c, x, y, r, big, col, alpha) {
+                c.circle(x, y, r, rgba(col, alpha), rgba(WHITE, alpha), 3.0);
             }
         }
         if drum != 0.0 || drum_y != 0.0 {
@@ -3212,16 +3229,16 @@ pub(super) fn skin_lane(c: &mut Canvas, x: f32, w: f32, tint: [f32; 4], glow: f3
     true
 }
 /// The hit target: the skin's (osu!'s approach circle, and its big circle faintly round it, as
-/// see-through as lazer has them) or the built-in rings.
+/// see-through as lazer has them, never bigger than the notes) or the built-in rings.
 pub(super) fn draw_hit_target(c: &mut Canvas) {
-    let big = c.sprite(
+    let big = c.sprite_within(
         Sprite::HitTargetBig,
         HIT_X,
         LANE_Y,
         BIG_R,
         rgba(WHITE, 0.22),
     );
-    let ring = c.sprite(Sprite::HitTarget, HIT_X, LANE_Y, NOTE_R, rgba(WHITE, 0.47));
+    let ring = c.sprite_within(Sprite::HitTarget, HIT_X, LANE_Y, NOTE_R, rgba(WHITE, 0.47));
     if !big && !ring {
         c.circle(
             HIT_X,
@@ -3469,7 +3486,67 @@ pub const PANEL_W: f32 = 112.5;
 /// A spinner being hit: its circle over the drum (a skin's 128 px spinner image at this radius).
 pub(super) const SPIN_R: f32 = 50.0;
 
-pub(super) const HIT_ANIM_MS: f64 = 160.0;
+/// Duration in milliseconds of a hit note animation for `style` (`0.0` when off).
+pub(super) fn hit_fly_duration_ms(style: crate::config::HitFlyStyle) -> f64 {
+    match style {
+        crate::config::HitFlyStyle::Arc | crate::config::HitFlyStyle::Linear => 160.0,
+        crate::config::HitFlyStyle::RightArc => 460.0,
+        crate::config::HitFlyStyle::Drop => 600.0,
+        crate::config::HitFlyStyle::Pop => 180.0,
+        crate::config::HitFlyStyle::Off => 0.0,
+    }
+}
+
+/// Position, radius and alpha of a hit note flying off the drum at progress `p` in `0..1`, or
+/// `None` when flying hit notes are turned off (`HitFlyStyle::Off`).
+pub(super) fn hit_fly_pose(
+    style: crate::config::HitFlyStyle,
+    p: f32,
+    big: bool,
+    w: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let p = p.clamp(0.0, 1.0);
+    let base_r = if big { BIG_R } else { NOTE_R };
+    let alpha = 1.0 - p;
+    match style {
+        crate::config::HitFlyStyle::Arc => Some((
+            HIT_X,
+            LANE_Y - 80.0 * p * (2.0 - p),
+            base_r * (1.0 + 0.15 * p),
+            alpha,
+        )),
+        crate::config::HitFlyStyle::RightArc => {
+            let end_x = (w - 36.0).max(HIT_X + 120.0);
+            let end_y = 92.0;
+            let x = HIT_X + (end_x - HIT_X) * p;
+            let y = LANE_Y + (end_y - LANE_Y) * p - (p * std::f32::consts::PI).sin() * 115.0;
+            let alpha = if p < 0.82 {
+                1.0
+            } else {
+                (1.0 - (p - 0.82) / 0.18).max(0.0)
+            };
+            Some((x, y, base_r * (1.0 - 0.15 * p), alpha))
+        }
+        crate::config::HitFlyStyle::Linear => {
+            Some((HIT_X * (1.0 - p), LANE_Y * (1.0 - p), base_r, alpha))
+        }
+        crate::config::HitFlyStyle::Drop => {
+            let x = HIT_X - 110.0 * p;
+            let y = if p < 1.0 / 3.0 {
+                let u = p * 3.0;
+                LANE_Y - 85.0 * u * (2.0 - u)
+            } else {
+                let u = (p - 1.0 / 3.0) * 1.5;
+                LANE_Y - 85.0 + 200.0 * u * u
+            };
+            Some((x, y, base_r * (1.0 - 0.2 * p), alpha))
+        }
+        crate::config::HitFlyStyle::Pop => {
+            Some((HIT_X, LANE_Y, base_r * (1.0 + 0.55 * p), (1.0 - p).powi(2)))
+        }
+        crate::config::HitFlyStyle::Off => None,
+    }
+}
 
 /// A fake slider fades out over this once its cap reaches the drum, and stops scrolling after this
 /// much more of slider length (owner's stable test map, 2026-10-28: -200 at 3x stops 238 ms on).

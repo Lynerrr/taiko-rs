@@ -10,17 +10,30 @@ pub(crate) struct Loading {
     pub(crate) entry: usize,
     /// The map time to start at (picked on the song select timeline), None: from the start.
     pub(crate) from: Option<f64>,
+    /// Optional practice end timestamp (picked on the song select timeline), None: to the end.
+    pub(crate) to: Option<f64>,
     /// A retry: the intro was heard already, so it's skipped.
     pub(crate) retry: bool,
 }
 
 impl Loading {
     pub(crate) fn scene(rx: Job<Loaded>, label: String, entry: usize, from: Option<f64>) -> Scene {
+        Self::scene_slice(rx, label, entry, from, None)
+    }
+
+    pub(crate) fn scene_slice(
+        rx: Job<Loaded>,
+        label: String,
+        entry: usize,
+        from: Option<f64>,
+        to: Option<f64>,
+    ) -> Scene {
         Scene::Other(Box::new(Loading {
             rx,
             label,
             entry,
             from,
+            to,
             retry: false,
         }))
     }
@@ -121,7 +134,7 @@ impl Screen for Loading {
         match self.rx.poll_ended() {
             Some(Some(Ok((map, track)))) => {
                 next = Some(start_game(
-                    state, self.entry, self.from, self.retry, map, track,
+                    state, self.entry, self.from, self.to, self.retry, map, track,
                 ));
             }
             Some(Some(Err(e))) => {
@@ -142,6 +155,7 @@ pub(crate) fn start_game(
     state: &mut State,
     entry: usize,
     from: Option<f64>,
+    to: Option<f64>,
     skip_intro: bool,
     map: Beatmap,
     track: Arc<Track>,
@@ -178,6 +192,9 @@ pub(crate) fn start_game(
     } else if skip_intro {
         game.skip(sound(&state.audio), state.play_offset);
     }
+    if let Some(t) = to {
+        game.stop_at(t);
+    }
     match state.pending_replay.take() {
         Some(r) => {
             game.set_mash(r.mash());
@@ -193,11 +210,12 @@ pub(crate) fn start_game(
             game.view.test_play = true;
             game.view.banner = Some(State::test_banner(state.test_auto));
         }
-        // Full plays (not autoplay, not from a start point) are kept.
+        // Full plays (not autoplay, not practice slice) are kept.
         None => {
             game.set_record(
                 (!state.auto || std::env::var_os("TAIKO_RECORD_AUTO").is_some())
                     && from.is_none()
+                    && to.is_none()
                     && !mods.unranked(),
             );
             if mods.has(mods::Mod::Autoplay) {
@@ -240,8 +258,14 @@ pub(crate) fn start_game(
     if let Some(m) = &mut state.journey.marathon {
         m.map_started();
     }
+    if let Some(dir) = state.library[entry].path.parent()
+        && let Some(tko) = game.tko()
+    {
+        let preload = tko.pictures_from(game.time(), render::PICTURE_SLOTS as usize);
+        state.pictures.preload(dir, &preload);
+    }
     state.play = Some(Box::new(game));
-    super::play::PlayScreen::scene(entry, from)
+    super::play::PlayScreen::scene_slice(entry, from, to)
 }
 
 /// None when the server didn't answer with one.

@@ -63,6 +63,7 @@ pub enum Item {
     InstantRestart,
     ChatFilter,
     MessageSound,
+    LobbyAlerts,
     NotifyPlaying,
     NotifyOnline,
     NotifyMessages,
@@ -129,6 +130,7 @@ pub enum Item {
     /// Only for krokodil_koban: closes taiko.rs and starts osu!stable.
     KrokodilKoban,
     HitFlash,
+    HitFlyStyle,
     Fullscreen,
     WindowSize,
     DiscordPresence,
@@ -145,7 +147,7 @@ pub enum Item {
     AccentHue,
 }
 
-pub const ITEMS: [(&str, Item); 150] = [
+pub const ITEMS: [(&str, Item); 152] = [
     ("LIBRARY", Item::SongsFolder),
     ("LIBRARY", Item::JourneySaveTo),
     ("LIBRARY", Item::JourneySaveOnLike),
@@ -186,6 +188,7 @@ pub const ITEMS: [(&str, Item); 150] = [
     ("VIEW", Item::BackgroundDim),
     ("VIEW", Item::BackgroundDimBlack),
     ("VIEW", Item::KiaiEffects),
+    ("VIEW", Item::HitFlyStyle),
     ("VIEW", Item::PreviewDrum),
     ("VIEW", Item::MenuGlitch),
     ("VIEW", Item::BlackLane),
@@ -275,6 +278,7 @@ pub const ITEMS: [(&str, Item); 150] = [
     ("SKIN", Item::AccentHue),
     ("ONLINE", Item::ChatFilter),
     ("ONLINE", Item::MessageSound),
+    ("ONLINE", Item::LobbyAlerts),
     ("ONLINE", Item::NotifyMessages),
     ("ONLINE", Item::NotifyMentions),
     ("ONLINE", Item::NotifyRequests),
@@ -620,8 +624,10 @@ impl Item {
             ),
             Item::MapSkins => tr!("Beatmap skins", "譜面のスキン", "Скины карт"),
             Item::HitFlash => tr!("Hit flash", "ヒット時の光", "Вспышка при попадании"),
+            Item::HitFlyStyle => tr!("Hit animation", "ヒット時の動き", "Анимация попаданий"),
             Item::ChatFilter => tr!("Chat filter", "チャットフィルター", "Фильтр чата"),
             Item::MessageSound => tr!("Message sound", "メッセージの音", "Звук сообщений"),
+            Item::LobbyAlerts => tr!("Lobby alerts", "ロビーの通知", "Уведомления лобби"),
             Item::NotifyMessages => tr!(
                 "Notify: messages",
                 "通知: メッセージ",
@@ -817,6 +823,7 @@ impl Item {
             | Item::TouchLayout
             | Item::Screenshots
             | Item::CardFade
+            | Item::HitFlyStyle
             | Item::IdleScreen
             | Item::Language
             | Item::UiFont
@@ -864,6 +871,7 @@ impl Item {
             | Item::HitFlash
             | Item::ChatFilter
             | Item::MessageSound
+            | Item::LobbyAlerts
             | Item::NotifyPlaying
             | Item::NotifyOnline
             | Item::NotifyMessages
@@ -1009,9 +1017,9 @@ impl Item {
                 "Enter, затем клавиша (Ctrl / Alt / Shift / Super тоже можно), что прячет / показывает интерфейс в песне. Delete: нет."
             ),
             Item::Key(_) => tr!(
-                "Enter, then press the new key (Delete: none, Esc: cancel). Backspace: back to the default.",
-                "Enterを押してから新しいキーを押す (Delete: なし、Esc: 取消)。Backspace: 初期設定に戻す。",
-                "Enter, затем новая клавиша (Delete: нет, Esc: отмена). Backspace: по умолчанию."
+                "Enter, then press the new key, or a button of a gamepad or drum controller (Delete: none, Esc: cancel). Backspace: back to the default.",
+                "Enterを押してから新しいキー、またはゲームパッドや太鼓コントローラーのボタンを押す (Delete: なし、Esc: 取消)。Backspace: 初期設定に戻す。",
+                "Enter, затем новая клавиша или кнопка геймпада или барабана (Delete: нет, Esc: отмена). Backspace: по умолчанию."
             ),
             Item::PresetKey(_) => tr!(
                 "Steps through playfield presets anywhere (also in game). Enter, then press a key or modifier combination. Delete: none.",
@@ -1158,6 +1166,11 @@ impl Item {
                 "ノーツを叩いたときの判定枠の色付きの光 (OKはオレンジ)。オフ: 光りません。",
                 "Цветное свечение мишени при попадании (на OK — оранжевое). Выкл.: без него."
             ),
+            Item::HitFlyStyle => tr!(
+                "How hit notes animate off the drum: arc up, arc right toward the gauge, straight to the top-left corner, bounce and drop, pop in place, or off.",
+                "叩いたノーツの動き: 上へ弧を描く、ゲージへ向けて右へ弧を描く、左上へ真っ直ぐ飛ぶ、跳ねて落ちる、その場で拡大、またはオフ。",
+                "Как ведут себя сбитые ноты: дуга вверх, дуга вправо к шкале, прямо в левый верхний угол, отскок с падением, вспышка на месте или выкл."
+            ),
             Item::ChatFilter => tr!(
                 "Stars out swear words in friends' messages, the global chat and lobby chats.",
                 "フレンドのメッセージ、全体チャット、ロビーのチャットの悪口を伏せ字にします。",
@@ -1167,6 +1180,11 @@ impl Item {
                 "A soft chime when a friend messages you (not while you're playing).",
                 "フレンドからメッセージが届くと小さく鳴ります (プレイ中は鳴りません)。",
                 "Тихий звон, когда друг пишет вам (не во время игры)."
+            ),
+            Item::LobbyAlerts => tr!(
+                "In a multiplayer lobby, a sound (and the taskbar flashing while the game is in the background) when everyone's ready, when everyone waits only for you, and when the match starts.",
+                "マルチのロビーで、全員の準備ができた時、あなただけを待っている時、試合が始まる時に音で知らせます (ゲームが裏にある時はタスクバーも点滅)。",
+                "В лобби мультиплеера звук (а если игра свёрнута — ещё и мигание на панели задач), когда все готовы, когда ждут только вас и когда начинается матч."
             ),
             Item::NotifyMessages => tr!(
                 "A pop-up when a friend messages you (they still count as unread when off).",
@@ -3055,8 +3073,9 @@ pub fn back_button(c: &mut Canvas, y: f32, label: &str, hit: Hit) -> f32 {
     w
 }
 
-/// Top of a screen: the way back, what the screen is, and `right_text` to the side.
-fn header(c: &mut Canvas, active: usize, right_text: &str) {
+/// Top of a screen: the way back, what the screen is, and `right_text` to the side. Hands back
+/// where `right_text` went, as `[x, y, w, h]`.
+fn header(c: &mut Canvas, active: usize, right_text: &str) -> [f32; 4] {
     let w = back_button(
         c,
         21.0,
@@ -3075,22 +3094,21 @@ fn header(c: &mut Canvas, active: usize, right_text: &str) {
     let used = crate::style::title(c, x, title_y, title_size, accent(), title);
     let right = c.width - crate::mobile::pick(24.0, 0.0);
     let room = right - (x + used + 16.0);
-    if Canvas::text_width(8.0, right_text) <= room {
+    let tw = Canvas::text_width(8.0, right_text);
+    if tw <= room {
         let y = crate::mobile::pick(28.0, 16.0);
         c.text_right(right, y, 8.0, rgba(0x9a9ab0, 1.0), right_text);
+        [right - tw, y, tw, 8.0]
     } else {
-        c.text(
-            x,
-            45.0,
-            6.0,
-            rgba(0x9a9ab0, 1.0),
-            &Canvas::fit(6.0, c.width - 110.0 - x, right_text),
-        );
+        let shown = Canvas::fit(6.0, c.width - 110.0 - x, right_text);
+        let w = c.text(x, 45.0, 6.0, rgba(0x9a9ab0, 1.0), &shown);
+        [x, 45.0, w, 6.0]
     }
 }
 
-/// Top bar shared by the song list, settings and multiplayer: logo plus the three tabs.
-pub fn tab_bar(c: &mut Canvas, active: usize, right_text: &str) {
+/// Top bar shared by the song list, settings and multiplayer: logo plus the three tabs. Hands
+/// back where `right_text` went, as `[x, y, w, h]`.
+pub fn tab_bar(c: &mut Canvas, active: usize, right_text: &str) -> [f32; 4] {
     if !crate::render::legacy_menu() {
         return header(c, active, right_text);
     }
@@ -3158,15 +3176,13 @@ pub fn tab_bar(c: &mut Canvas, active: usize, right_text: &str) {
     // clear of the friends chip in the top-right corner.
     let right = c.width - 24.0;
     let room = right - (x + 4.0 + Canvas::text_width(8.0, "Tab") + 16.0);
-    if Canvas::text_width(8.0, right_text) <= room {
+    let tw = Canvas::text_width(8.0, right_text);
+    if tw <= room {
         c.text_right(right, 28.0, 8.0, rgba(0x9a9ab0, 1.0), right_text);
+        [right - tw, 28.0, tw, 8.0]
     } else {
-        c.text(
-            x0 + 2.0,
-            45.0,
-            6.0,
-            rgba(0x9a9ab0, 1.0),
-            &Canvas::fit(6.0, c.width - 110.0 - x0, right_text),
-        );
+        let shown = Canvas::fit(6.0, c.width - 110.0 - x0, right_text);
+        let w = c.text(x0 + 2.0, 45.0, 6.0, rgba(0x9a9ab0, 1.0), &shown);
+        [x0 + 2.0, 45.0, w, 6.0]
     }
 }

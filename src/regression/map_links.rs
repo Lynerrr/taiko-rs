@@ -16,6 +16,32 @@ fn assert_selected(state: &State, path: &Path) {
     assert!(state.downloads.is_empty());
 }
 
+/// A set downloading from a chat's `/np` card is followed in the chat, and let go once done.
+#[test]
+fn a_set_being_downloaded_is_followed_by_the_chats_np_cards() {
+    let songs = Songs::new("np-fetching", &[maps::basics()]);
+    let mut state = state_with(config(), library(&songs));
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.downloads.push(download::Job {
+        set: download::SetInfo {
+            id: 4242,
+            ..Default::default()
+        },
+        done: std::sync::Arc::new(30.into()),
+        total: std::sync::Arc::new(100.into()),
+        rx,
+        maps: Vec::new(),
+        update: false,
+        cancel: Default::default(),
+        old_version: Default::default(),
+    });
+    state.poll_downloads();
+    assert_eq!(state.social.fetching.get(&4242), Some(&Some(0.3)));
+    drop(tx);
+    state.poll_downloads();
+    assert!(state.social.fetching.is_empty(), "ended: Open again");
+}
+
 #[test]
 fn startup_map_link_waits_for_the_library_before_checking_installed_maps() {
     let songs = Songs::new("link-startup", &[maps::basics(), maps::stream()]);

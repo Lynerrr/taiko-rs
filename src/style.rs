@@ -1152,10 +1152,23 @@ pub const LANE_END_HOVER_GROW: f32 = 0.12;
 pub fn lane_end_button(
     c: &mut Canvas,
     key: &'static str,
+    rect: [f32; 4],
+    label: &str,
+    hit: crate::hit::Hit,
+    disc_shown: bool,
+) {
+    lane_end_button_in(c, key, rect, label, hit, disc_shown, role::primary());
+}
+
+/// `lane_end_button` in `col` instead of the accent.
+pub fn lane_end_button_in(
+    c: &mut Canvas,
+    key: &'static str,
     [x, y, w, h]: [f32; 4],
     label: &str,
     hit: crate::hit::Hit,
     disc_shown: bool,
+    col: u32,
 ) {
     use crate::menu::tint;
     let hover = c.hovered(x, y, w, h);
@@ -1166,7 +1179,6 @@ pub fn lane_end_button(
         render::approach(g, if hover { 1.0 } else { 0.0 }, dt, motion::FOLLOW_TAU_MS);
         *g
     });
-    let col = role::primary();
     let fill = rgba(tint(col, 0x000000, 0.45 - 0.2 * g), 1.0);
     let edge = rgba(tint(col, 0xffffff, 0.35 * g), 1.0);
     c.round_rect([x, y], [w, h], radius::CONTROL, fill, edge, tone::LINE);

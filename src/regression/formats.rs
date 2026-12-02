@@ -471,6 +471,7 @@ fn the_default_config_file_stays_the_same() {
 /// Every key of `config.txt` away from its default, the way a player's file could have it.
 const EVERY_KEY_CHANGED: &str = "\
 keys = A, S, K, L
+pad_keys = #305, none, Left, South
 preset_keys = F7, F8
 touch_layout = DKKD
 screenshot_to = both
@@ -527,6 +528,7 @@ calm_maps = true
 drum_menus = true
 alt_f4_leaves_map = true
 hit_flash = false
+hit_fly_style = linear
 show_offset_hint = false
 offset_hint_ur_scaled = false
 show_map_info = false
@@ -553,6 +555,7 @@ editor_recent = /maps/a.osu
 editor_recent = /maps/b.osu
 chat_filter = false
 message_sound = false
+lobby_alerts = false
 notify_playing = true
 notify_online = false
 notify_messages = false

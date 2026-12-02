@@ -101,6 +101,7 @@ mod clears;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod frames_gpu;
 mod osudb;
+mod pad;
 #[cfg(test)]
 mod perf_audit;
 mod pictures;
@@ -359,7 +360,19 @@ impl WatchView {
 
 struct Toast {
     text: String,
-    until: Instant,
+    lasts: Duration,
+    /// Set by the first frame that draws it, by that frame's clock: the one it's checked against.
+    until: Option<Instant>,
+}
+
+impl Toast {
+    fn new(text: String, lasts: Duration) -> Toast {
+        Toast {
+            text,
+            lasts,
+            until: None,
+        }
+    }
 }
 
 struct FrameStats {
@@ -696,6 +709,8 @@ struct State {
     skin_map_seen: Option<PathBuf>,
     /// The window has keyboard focus.
     focused: bool,
+    /// Gamepads plugged in.
+    pads: usize,
     /// The right button is held on song select (scrolling through the list).
     right_scroll: bool,
     /// The settings' bar being dragged (index into `settings::ITEMS`).
@@ -887,7 +902,7 @@ struct State {
     presence_at: Option<Instant>,
     empty_slots: EmptySlots,
     /// Background library scan: result channel and files-read counter.
-    scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
+    scan: Option<(Receiver<Scanned>, Arc<library::ScanProgress>)>,
     /// The list is up from the cache, and the scan is checking it against the disk.
     scan_checking: bool,
     /// The scan running is a look again (`library_refresh`): Some(true) when the player asked for
@@ -986,6 +1001,9 @@ struct State {
     monitor_size: (u32, u32),
     /// A window size picked in settings, for the window thread to apply.
     window_request: Option<(u32, u32)>,
+    /// The lobby called the player back: the window thread flashes the taskbar if the game is in
+    /// the background.
+    want_attention: bool,
     /// The window was resized by hand: its size is saved once it settles.
     window_resized_at: Option<Instant>,
 }
@@ -1075,11 +1093,22 @@ struct ShotView {
 }
 
 impl State {
+    /// The lobby wants the player: a sound, and the taskbar flashing while the game is in the
+    /// background (Settings > Online > Lobby alerts).
+    fn call_player_back(&mut self, sfx: audio::Sfx) {
+        if !self.cfg.lobby_alerts {
+            return;
+        }
+        if let Some(a) = &self.audio {
+            a.sfx_at(sfx, 1.0);
+        }
+        if !self.focused {
+            self.want_attention = true;
+        }
+    }
+
     fn toast(&mut self, text: String) {
-        self.toast = Some(Toast {
-            text,
-            until: Instant::now() + Duration::from_millis(1500),
-        });
+        self.toast = Some(Toast::new(text, Duration::from_millis(1500)));
     }
 
     /// In a song (or its pause menu's settings): what counts for pp stays as it started.
@@ -1246,7 +1275,10 @@ impl State {
         let lobby_rate = self.mp.as_ref().and_then(|s| {
             s.map
                 .as_ref()
-                .filter(|_| s.map_entry.is_some() && s.map_entry == self.preview_target())
+                .filter(|_| {
+                    let playing = s.difficulty.or(s.map_entry);
+                    playing.is_some() && playing == self.preview_target()
+                })
                 .map(|m| m.rate)
         });
         let lobby = self
@@ -1631,7 +1663,7 @@ impl State {
         let mods = Mods::from_list(&r.mods);
         let e = &self.library[entry];
         let mut results = Results::new(
-            results_title(&e.meta, None),
+            results_title(&e.meta, None, None),
             stats,
             game::Windows::for_map(
                 &e.meta,
@@ -1937,7 +1969,7 @@ impl State {
         let mods = Mods::from_list(&score.mods);
         let e = &self.library[entry];
         let mut results = Results::new(
-            results_title(&e.meta, None),
+            results_title(&e.meta, None, None),
             stats,
             game::Windows::for_map(
                 &e.meta,
@@ -1985,8 +2017,16 @@ impl State {
     }
 
     fn start_loading_from(&mut self, entry: usize, from: Option<f64>) {
-        let (rx, label) = self.begin_load(entry, from, false);
-        self.scene = Loading::scene(rx, label, entry, from);
+        self.start_loading_slice(entry, from, None);
+    }
+
+    pub(crate) fn start_loading_slice(&mut self, entry: usize, from: Option<f64>, to: Option<f64>) {
+        let (rx, mut label) = self.begin_load(entry, from, false);
+        if let Some(t) = to {
+            let at = fmt_time(t);
+            label.push_str(&format!("  (to {at})"));
+        }
+        self.scene = Loading::scene_slice(rx, label, entry, from, to);
     }
 
     /// Starts loading `entry` to play it (from map time `from`): the job, and the label to show
@@ -2059,7 +2099,13 @@ impl State {
     }
 
     /// Plays the map again, like starting it except that the intro is skipped.
+    #[cfg(test)]
     fn retry_from(&mut self, entry: usize, from: Option<f64>) {
+        self.retry_slice(entry, from, None);
+    }
+
+    /// Plays the map (or practice slice) again, skipping the intro.
+    pub(crate) fn retry_slice(&mut self, entry: usize, from: Option<f64>, to: Option<f64>) {
         if !self.cfg.instant_restart {
             if self
                 .pending_restart
@@ -2073,6 +2119,7 @@ impl State {
                 self.pending_restart = Some(RestartDelay {
                     entry,
                     from,
+                    to,
                     at: None,
                     held: None,
                     released: None,
@@ -2080,10 +2127,10 @@ impl State {
             }
             return;
         }
-        self.retry_now(entry, from);
+        self.retry_now_slice(entry, from, to);
     }
 
-    fn retry_now(&mut self, entry: usize, from: Option<f64>) {
+    fn retry_now_slice(&mut self, entry: usize, from: Option<f64>, to: Option<f64>) {
         if self.journey.marathon.is_some() && self.journey.in_play {
             // Hardcore cannot dodge a failing run via retry; normal marathons break the carried
             // combo so misses cannot be undone by restarting.
@@ -2095,7 +2142,7 @@ impl State {
             }
         }
         self.pending_restart = None;
-        self.start_loading_from(entry, from);
+        self.start_loading_slice(entry, from, to);
         if let Some(l) = self.scene.screen_mut::<Loading>() {
             l.retry = true;
         }
@@ -2133,12 +2180,15 @@ impl State {
             return;
         };
         r.at.get_or_insert(now);
-        let target = (r.entry, r.from);
-        let still_here = self.scene.song_play() == Some(target)
+        let target = (r.entry, r.from, r.to);
+        let still_here = self
+            .scene
+            .song_play()
+            .is_some_and(|(e, f)| (e, f, self.scene.song_play_end()) == target)
             || self
                 .scene
                 .screen_as::<ResultsScreen>()
-                .is_some_and(|s| (s.entry, s.from) == target);
+                .is_some_and(|s| (s.entry, s.from, s.to) == target);
         if !still_here {
             self.pending_restart = None;
             return;
@@ -2150,7 +2200,7 @@ impl State {
             return;
         }
         if self.restart_delay_progress(now).is_some_and(|p| p >= 1.0) {
-            self.retry_now(target.0, target.1);
+            self.retry_now_slice(target.0, target.1, target.2);
         }
     }
 
@@ -2198,6 +2248,14 @@ impl State {
         self.test_auto = !self.test_auto;
         game.set_mods(Self::test_mods(self.test_auto));
         game.view.banner = Some(Self::test_banner(self.test_auto));
+        if !self.test_auto {
+            if game.held() {
+                game.toggle_held(sound(&self.audio));
+            }
+            self.replay_scrub = None;
+            self.replay_bar = None;
+            self.replay_speed_wanted = 1.0;
+        }
     }
 
     /// Back to the editor a test play came from, as it was left.
@@ -2232,7 +2290,11 @@ impl State {
                 .is_some_and(|back| back.screen().is_some_and(|s| s.room_lobby())),
             Scene::Other(s) => s.over_lobby() || s.in_room() || s.spectating(),
         };
-        let lobby_map = self.mp.as_ref().and_then(|s| s.map_entry).filter(|_| lobby);
+        let lobby_map = self
+            .mp
+            .as_ref()
+            .and_then(|s| s.difficulty.or(s.map_entry))
+            .filter(|_| lobby);
         lobby_map.or_else(|| self.select.selected())
     }
 
@@ -2279,14 +2341,19 @@ impl State {
     /// already paused itself when focus went, and stays paused until you resume it.
     fn set_background(&mut self, background: bool) {
         self.backgrounded = background;
-        let Some(a) = &self.audio else { return };
+        let music_goes_on = self.music_goes_on();
         let game_paused = self.scene.is_play() && self.game().is_some_and(|g| g.paused().is_some());
+        let music_paused = self.music_paused;
+        let Some(a) = &mut self.audio else { return };
         if background {
-            if !self.music_goes_on() {
+            if !music_goes_on {
                 a.set_paused(true);
             }
-        } else if !game_paused && !self.music_paused {
-            a.set_paused(false);
+        } else {
+            a.on_resume();
+            if !game_paused && !music_paused {
+                a.set_paused(false);
+            }
         }
     }
 
@@ -3366,7 +3433,10 @@ impl State {
                     tr!("{picked} (running {running})", "{picked} (実行中は{running})", "{picked} (запущен {running})"; [] [picked, running])
                 }
             }
-            Item::Key(i) => config::key_name(c.keys[i]),
+            Item::Key(i) => match c.pad_keys[i].filter(|_| self.pads > 0) {
+                Some(button) => format!("{} · {}", config::key_name(c.keys[i]), button.name()),
+                None => config::key_name(c.keys[i]),
+            },
             Item::PresetKey(i) => c.preset_keys[i].name(),
             Item::Hotkey(i) => c
                 .hotkeys
@@ -3379,6 +3449,7 @@ impl State {
             Item::AutoplayLeftHanded => on(c.autoplay.left_handed),
             Item::Screenshots => c.screenshot_to.name().into(),
             Item::CardFade => c.card_fade.name().into(),
+            Item::HitFlyStyle => c.hit_fly_style.name().into(),
             Item::IdleScreen => idle::minutes_name(c.idle_minutes),
             Item::UiFont => {
                 if c.ui_font.is_empty() {
@@ -3408,6 +3479,7 @@ impl State {
             Item::CrashReports => on(c.send_crash_reports),
             Item::ChatFilter => on(c.chat_filter),
             Item::MessageSound => on(c.message_sound),
+            Item::LobbyAlerts => on(c.lobby_alerts),
             Item::NotifyPlaying => on(c.notify_playing),
             Item::NotifyOnline => on(c.notify_online),
             Item::NotifyMessages => on(c.notify_messages),
@@ -3732,6 +3804,7 @@ impl State {
             }
             Item::Screenshots => self.cfg.screenshot_to = self.cfg.screenshot_to.step(dir),
             Item::CardFade => self.cfg.card_fade = self.cfg.card_fade.step(dir),
+            Item::HitFlyStyle => self.cfg.hit_fly_style = self.cfg.hit_fly_style.step(dir),
             Item::IdleScreen => {
                 let i = idle::MINUTES
                     .iter()
@@ -3802,6 +3875,7 @@ impl State {
                 }
             }
             Item::MessageSound => self.cfg.message_sound = !self.cfg.message_sound,
+            Item::LobbyAlerts => self.cfg.lobby_alerts = !self.cfg.lobby_alerts,
             Item::NotifyPlaying => self.cfg.notify_playing = !self.cfg.notify_playing,
             Item::NotifyOnline => self.cfg.notify_online = !self.cfg.notify_online,
             Item::NotifyMessages => self.cfg.notify_messages = !self.cfg.notify_messages,
@@ -4124,6 +4198,14 @@ impl State {
                 (
                     strings(&mut all.iter().map(|t| t.name())),
                     all.iter().position(|&t| t == c.card_fade),
+                    String::new(),
+                )
+            }
+            Item::HitFlyStyle => {
+                let all = config::HitFlyStyle::ALL;
+                (
+                    strings(&mut all.iter().map(|t| t.name())),
+                    all.iter().position(|&t| t == c.hit_fly_style),
                     String::new(),
                 )
             }
@@ -4458,6 +4540,7 @@ impl State {
             Item::TouchLayout => self.cfg.touch_layout = config::TouchLayout::ALL[i],
             Item::Screenshots => self.cfg.screenshot_to = config::ScreenshotTo::ALL[i],
             Item::CardFade => self.cfg.card_fade = config::CardFade::ALL[i],
+            Item::HitFlyStyle => self.cfg.hit_fly_style = config::HitFlyStyle::ALL[i],
             Item::ShowFps => self.cfg.show_fps = config::FpsOverlay::ALL[i],
             Item::IdleScreen => self.cfg.idle_minutes = idle::MINUTES[i],
             Item::AutoplayStyle => self.cfg.autoplay.style = autoplay::Style::ALL[i],
@@ -5032,8 +5115,10 @@ impl State {
         self.cfg.save();
         library::set_songs_folder(folder);
         let inputs = song_inputs(&self.cfg);
+        let song_dirs: Vec<PathBuf> = inputs.iter().filter(|p| p.is_dir()).cloned().collect();
+        let same_folders = song_dirs == self.song_dirs && !self.library.is_empty();
         self.songs_dir = download_dir(&inputs);
-        self.song_dirs = inputs.iter().filter(|p| p.is_dir()).cloned().collect();
+        self.song_dirs = song_dirs;
         self.toast(match (&self.cfg.songs_folder, self.song_dirs.first()) {
             (Some(dir), _) => {
                 let dir = dir.display();
@@ -5050,6 +5135,11 @@ impl State {
             )
             .into(),
         });
+        // A fresh scan would empty the list until the cache answers, and start a running one over.
+        if same_folders {
+            self.refresh_library(false);
+            return Ok(());
+        }
         self.scan = Some(start_scan(library::with_custom(
             inputs,
             &self.custom_dir,
@@ -5057,7 +5147,7 @@ impl State {
         )));
         self.scan_checking = false;
         self.refreshing = None;
-        self.select.scanning = Some(0);
+        self.select.scanning = Some(library::ScanShown::default());
         Ok(())
     }
 
@@ -6028,7 +6118,10 @@ impl State {
             let modified_control = !matches!(item, Item::Key(_)) && self.chord(code).modified();
             if code == KeyCode::Delete && !modified_control {
                 match item {
-                    Item::Key(slot) => self.cfg.keys[slot] = config::NO_KEY,
+                    Item::Key(slot) => {
+                        self.cfg.keys[slot] = config::NO_KEY;
+                        self.cfg.pad_keys[slot] = None;
+                    }
                     Item::PresetKey(slot) => {
                         self.cfg.preset_keys[slot] = keys::Chord::plain(config::NO_KEY)
                     }
@@ -6123,6 +6216,11 @@ impl State {
                         self.cfg.keys[other] = self.cfg.keys[slot];
                     }
                     self.cfg.keys[slot] = key;
+                    let button = d.pad_keys[slot];
+                    if let Some(other) = self.cfg.pad_keys.iter().position(|&b| b == button) {
+                        self.cfg.pad_keys[other] = self.cfg.pad_keys[slot];
+                    }
+                    self.cfg.pad_keys[slot] = button;
                 }
                 Item::PresetKey(slot) => self.cfg.preset_keys[slot] = d.preset_keys[slot],
                 Item::InterfaceKey => self.cfg.interface_key = d.interface_key,
@@ -6457,10 +6555,11 @@ impl State {
     /// Plays the current map again from where it was started (in game, paused or on results).
     fn restart_map(&mut self) {
         if let Some((entry, from)) = self.scene.song_play() {
-            self.retry_from(entry, from);
+            let to = self.scene.song_play_end();
+            self.retry_slice(entry, from, to);
         } else if let Some(r) = self.scene.screen_as::<ResultsScreen>() {
-            let (entry, from) = (r.entry, r.from);
-            self.retry_from(entry, from);
+            let (entry, from, to) = (r.entry, r.from, r.to);
+            self.retry_slice(entry, from, to);
         }
     }
 
@@ -6653,11 +6752,14 @@ impl State {
                 2 if hardcore_marathon => self.marathon_end(),
                 // Normal marathon: skip this map, retry, settings, end the marathon.
                 1 if marathon => self.marathon_skip_map(),
-                2 if marathon => self.retry_now(entry, from),
+                2 if marathon => {
+                    let to = self.scene.song_play_end();
+                    self.retry_now_slice(entry, from, to);
+                }
                 4 if marathon => self.marathon_end(),
                 1 => {
-                    let (e, f) = (entry, from);
-                    self.retry_now(e, f);
+                    let (e, f, t) = (entry, from, self.scene.song_play_end());
+                    self.retry_now_slice(e, f, t);
                 }
                 2 => self.open_dropdown(),
                 3 => self.open_settings(),
@@ -6800,8 +6902,28 @@ impl State {
         true
     }
 
-    /// Replays: seeks to the timeline position under the pointer, if it's on the timeline.
-    /// `grabbed` (dragging along it) takes any height, so the pointer can wander off the bar.
+    /// Whether a song play is watched rather than played live (a replay or autoplay), so it gets
+    /// the timeline bar, Space pause/resume, arrow seeking and speed controls.
+    pub(crate) fn watching_play(&self, game: &Game) -> bool {
+        game.replay().is_some() || self.auto || game.mods().has(mods::Mod::Autoplay)
+    }
+
+    /// Replays and autoplay: seeks the current play to map time `t`.
+    pub(crate) fn seek_play(&mut self, t: f64) {
+        let Some(game) = self.play.as_deref_mut() else {
+            return;
+        };
+        if game.replay().is_none() && (self.auto || game.mods().has(mods::Mod::Autoplay)) {
+            game.set_autoplay_style(self.cfg.autoplay);
+            game.seek_autoplay(t, sound(&self.audio), self.play_offset);
+        } else {
+            game.seek(t, sound(&self.audio), self.play_offset);
+        }
+    }
+
+    /// Replays and autoplay: seeks to the timeline position under the pointer, if it's on the
+    /// timeline. `grabbed` (dragging along it) takes any height, so the pointer can wander off the
+    /// bar.
     fn replay_seek_to_pointer(&mut self, grabbed: bool) -> bool {
         let Some([x, y, w, h]) = self.replay_bar else {
             return false;
@@ -6810,12 +6932,12 @@ impl State {
         if !grabbed && !(vx >= x - 6.0 && vx <= x + w + 6.0 && vy >= y && vy <= y + h) {
             return false;
         }
-        let (true, Some(game)) = (self.scene.is_play(), self.play.as_deref_mut()) else {
+        let (true, Some(game)) = (self.scene.is_play(), self.play.as_deref()) else {
             return false;
         };
         let (start, end) = game.span();
         let t = start + ((vx - x) / w.max(1.0)).clamp(0.0, 1.0) as f64 * (end - start);
-        game.seek(t, sound(&self.audio), self.play_offset);
+        self.seek_play(t);
         true
     }
 
@@ -7199,6 +7321,15 @@ impl State {
             dd.wheel(notches);
             return;
         }
+        if self.scene.screen_is::<Lobby>()
+            && self
+                .mp
+                .as_ref()
+                .is_some_and(|s| s.difficulty_menu.is_some())
+        {
+            self.scroll_lobby_difficulty_menu(-notches * 2);
+            return;
+        }
         if self.scene.is_select() && self.select.clears_open {
             return;
         }
@@ -7324,7 +7455,7 @@ impl State {
         match &self.scene {
             Scene::Other(s) if s.song_play().is_some() => self
                 .game()
-                .is_some_and(|game| game.paused().is_none() && game.replay().is_none()),
+                .is_some_and(|game| game.paused().is_none() && !self.watching_play(game)),
             Scene::Other(s) if s.holds_game() => {
                 self.game().is_some_and(|game| game.paused().is_none())
             }
@@ -7668,6 +7799,7 @@ impl State {
             if self.preview_on_top(vx, vy)
                 && (self.preview.time_at(vx, vy).is_some()
                     || self.preview.play_button_at(vx, vy)
+                    || self.preview.end_button_at(vx, vy)
                     || on_box)
             {
                 self.hover = None;
@@ -7780,6 +7912,23 @@ impl State {
         if pressed {
             self.select.menu = None;
             self.right_scroll = false;
+            let over_lobby = self
+                .scene
+                .screen_as::<Preview>()
+                .is_some_and(screens::screen::Screen::over_lobby);
+            if free
+                && !self.social.open
+                && !self.on_menu()
+                && self.in_song_select()
+                && !self.picking_lobby_map
+                && !over_lobby
+                && self.preview_on_top(vx, vy)
+                && let Some(t) = self.preview.time_at(vx, vy)
+                && let Some(e) = self.preview_target().and_then(|i| self.library.get(i))
+            {
+                self.preview.set_end_marker(e, t);
+                return;
+            }
             self.right_press =
                 (free && self.scene.is_select()).then(|| (vx, vy, self.hit_at(vx, vy)));
             return;
@@ -7951,6 +8100,22 @@ impl State {
                         .screen_as::<Preview>()
                         .is_some_and(screens::screen::Screen::over_lobby);
                     self.preview_button(lobby);
+                    return;
+                } else if self.preview.end_button_at(vx, vy) {
+                    let over_lobby = self
+                        .scene
+                        .screen_as::<Preview>()
+                        .is_some_and(screens::screen::Screen::over_lobby);
+                    if !over_lobby
+                        && !self.picking_lobby_map
+                        && let Some(e) = self.preview_target().and_then(|i| self.library.get(i))
+                    {
+                        if self.preview.end_marker(e).is_some() {
+                            self.preview.clear_end_marker();
+                        } else {
+                            self.preview.set_end_marker_at_playhead(e);
+                        }
+                    }
                     return;
                 } else if self.scene.is_select() && self.preview.box_at(vx, vy) {
                     self.open_preview();
@@ -8243,6 +8408,7 @@ impl State {
         // the mods.
         info.defense = self.lobby_defense();
         info.host_mods = self.lobby_host_mods();
+        info.freestyle = self.lobby_freestyle() && info.defense.is_none();
         let lobby_mods = self.cfg.mods.lobby(info.defense, info.host_mods);
         info.mods = lobby_mods.list();
         (info.multiverse, info.shapeshift) = mod_settings(lobby_mods);
@@ -8261,6 +8427,89 @@ impl State {
     }
 
     /// The lobby host took the mods for everyone (outside Defense, which always has them).
+    /// The lobby plays freestyle: it stays on from one map to the next.
+    fn lobby_freestyle(&self) -> bool {
+        self.mp
+            .as_ref()
+            .and_then(|s| s.map.as_ref())
+            .is_some_and(|m| m.freestyle)
+    }
+
+    /// Freestyle: the lobby set's difficulties sorted by star rating (known first), matching
+    /// what the lobby draws.
+    pub(crate) fn lobby_freestyle_choices(&self) -> Vec<(usize, String, f32)> {
+        let Some(s) = &self.mp else {
+            return Vec::new();
+        };
+        let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
+        let Some(host) = s.map_entry.filter(|_| freestyle) else {
+            return Vec::new();
+        };
+        let mut difficulties = library::freestyle_choices(&self.library, host)
+            .into_iter()
+            .map(|i| {
+                let stars = self.map_stats(i).map_or(-1.0, |st| st.stars);
+                (i, self.library[i].meta.version.clone(), stars)
+            })
+            .collect::<Vec<_>>();
+        difficulties.sort_by(|a, b| match (a.2 >= 0.0, b.2 >= 0.0) {
+            (true, true) => a.2.total_cmp(&b.2),
+            (x, y) => y.cmp(&x),
+        });
+        difficulties
+    }
+
+    /// Freestyle: open or close the scrollable difficulty picker popover.
+    fn toggle_lobby_difficulty_menu(&mut self) {
+        let choices = self.lobby_freestyle_choices();
+        let Some(s) = &mut self.mp else { return };
+        if s.difficulty_menu.is_some() || s.in_match || choices.len() <= 1 {
+            s.difficulty_menu = None;
+            return;
+        }
+        let playing = s.difficulty.or(s.map_entry);
+        let cursor = playing
+            .and_then(|p| choices.iter().position(|(i, _, _)| *i == p))
+            .unwrap_or(0);
+        let visible = multiplayer::difficulty_menu_visible_rows(crate::mobile::active());
+        s.difficulty_menu = Some(multiplayer::DifficultyMenu::open(
+            cursor,
+            choices.len(),
+            visible,
+        ));
+    }
+
+    /// Freestyle: scroll the open difficulty picker popover by `delta` rows.
+    fn scroll_lobby_difficulty_menu(&mut self, delta: i32) {
+        let total = self.lobby_freestyle_choices().len();
+        let Some(s) = &mut self.mp else { return };
+        if let Some(menu) = &mut s.difficulty_menu {
+            let visible = multiplayer::difficulty_menu_visible_rows(crate::mobile::active());
+            menu.scroll_by(delta, total, visible);
+        }
+    }
+
+    /// Freestyle: play difficulty `i` of the lobby map's set (the host's own goes back to it).
+    pub(crate) fn pick_lobby_difficulty(&mut self, i: usize) {
+        let Some(s) = &mut self.mp else { return };
+        s.difficulty_menu = None;
+        let Some(host) = s
+            .map_entry
+            .filter(|_| !s.in_match && s.map.as_ref().is_some_and(|m| m.freestyle))
+        else {
+            return;
+        };
+        if !library::freestyle_choices(&self.library, host).contains(&i) {
+            return;
+        }
+        let pick = (i != host).then_some(i);
+        if s.difficulty != pick {
+            s.difficulty = pick;
+            let name = pick.map(|i| self.library[i].meta.version.clone());
+            s.client.send(net::ClientMsg::Difficulty(name));
+        }
+    }
+
     fn lobby_host_mods(&self) -> bool {
         self.mp
             .as_ref()
@@ -9472,10 +9721,10 @@ impl State {
                                     ) {
                                         Ok(0) => {}
                                         Ok(n) => {
-                                            self.toast = Some(Toast {
-                                                text: tr!("{n} local plays now show as {name}", "ローカルの {n} プレイを {name} の名前にしました", "локальные игры ({n}) теперь под ником {name}"; [] [n, name]),
-                                                until: Instant::now() + Duration::from_secs(5),
-                                            })
+                                            self.toast = Some(Toast::new(
+                                                tr!("{n} local plays now show as {name}", "ローカルの {n} プレイを {name} の名前にしました", "локальные игры ({n}) теперь под ником {name}"; [] [n, name]),
+                                                Duration::from_secs(5),
+                                            ))
                                         }
                                         Err(e) => eprintln!("couldn't rename the local plays: {e}"),
                                     }
@@ -9488,7 +9737,7 @@ impl State {
                                 self.social = social::Social::default();
                                 // Accounts from before emails: a word about linking one.
                                 if email == Some(false) {
-                                    self.toast = Some(Toast { text: tr!("no email on your account: link one in the Online menu to reset a forgotten password", "アカウントにメールがありません: オンラインメニューで登録するとパスワードを再設定できます", "к аккаунту не привязана почта: привяжи её в меню онлайна, чтобы можно было сбросить пароль").into(), until: Instant::now() + Duration::from_secs(8) });
+                                    self.toast = Some(Toast::new(tr!("no email on your account: link one in the Online menu to reset a forgotten password", "アカウントにメールがありません: オンラインメニューで登録するとパスワードを再設定できます", "к аккаунту не привязана почта: привяжи её в меню онлайна, чтобы можно было сбросить пароль").into(), Duration::from_secs(8)));
                                 }
                             }
                             self.cfg.online_user = name;
@@ -9640,7 +9889,7 @@ impl State {
             return;
         };
         if !self.scan_checking {
-            self.select.scanning = Some(found.load(Ordering::Relaxed));
+            self.select.scanning = Some(found.shown());
         }
         let scanned = match rx.try_recv() {
             Ok(scanned) => scanned,
@@ -10899,19 +11148,23 @@ impl State {
                 let label = self.library[i].label();
                 self.toast(format!("you have it: {label}"));
             }
-            None => self.start_download(download::SetInfo {
-                id: set,
-                artist: String::new(),
-                title: format!("set {set}"),
-                creator: String::new(),
-                status: String::new(),
-                diffs: Vec::new(),
-                play_count: 0,
-                favourite_count: 0,
-                rating: 0.0,
-                ranked_date: String::new(),
-                custom: None,
-            }),
+            None => {
+                self.start_download(download::SetInfo {
+                    id: set,
+                    artist: String::new(),
+                    title: format!("set {set}"),
+                    creator: String::new(),
+                    status: String::new(),
+                    diffs: Vec::new(),
+                    play_count: 0,
+                    favourite_count: 0,
+                    rating: 0.0,
+                    ranked_date: String::new(),
+                    custom: None,
+                });
+                // The chat may be closed by the time it's done: say it's coming right away.
+                self.toast(download::download_text(None));
+            }
         }
     }
 
@@ -12731,6 +12984,13 @@ impl State {
         for msg in s.client.poll() {
             self.handle_server_msg(msg);
         }
+        if let Some(s) = &mut self.mp {
+            let picking = self.picking_lobby_map && s.is_host() && !s.mapguessr && !s.in_match;
+            if picking != s.picking_sent {
+                s.picking_sent = picking;
+                s.client.send(net::ClientMsg::Picking(picking));
+            }
+        }
         if let (Some(s), Some(g)) = (&self.mp, &mut self.guessr) {
             g.tick(s, Instant::now());
         }
@@ -12802,7 +13062,14 @@ impl State {
                     s.client.send(net::ClientMsg::HasMap(s.have_map));
                     s.ready = false;
                 }
+                if map_changed || !map.as_ref().is_some_and(|m| m.freestyle) {
+                    s.difficulty = None;
+                    s.difficulty_menu = None;
+                }
                 s.map = map;
+                let call = s.lobby_call();
+                let call_now = call.is_some() && call != s.called;
+                s.called = call;
                 // Dropped from the match (e.g. load timeout) while waiting for it to start.
                 let dropped = s.me().is_some_and(|p| p.status == net::Status::Lobby);
                 if dropped
@@ -12818,10 +13085,14 @@ impl State {
                 if map_changed {
                     self.stop_host_transfer();
                 }
+                if call_now {
+                    self.call_player_back(audio::Sfx::LobbyCall);
+                }
             }
             ServerMsg::Prepare(map) => {
                 let Some(s) = &mut self.mp else { return };
                 s.contrib.clear();
+                s.difficulty_menu = None;
                 // Not in a position to play (single-player song, calibration): sit this one out.
                 if self.scene.is_play()
                     || self.scene.screen().is_some_and(|s| s.loads_song())
@@ -12834,8 +13105,16 @@ impl State {
                     return;
                 }
                 match find_map(&self.library, &map) {
-                    Some(i) => {
+                    Some(host) => {
+                        let i = s
+                            .difficulty
+                            .filter(|d| {
+                                map.freestyle
+                                    && library::freestyle_choices(&self.library, host).contains(d)
+                            })
+                            .unwrap_or(host);
                         self.stop_audio();
+                        self.call_player_back(audio::Sfx::MatchStart);
                         self.picking_lobby_map = false;
                         self.preview.show_background_for(&self.library[i]);
                         // The host's speed mods, and our own others; in Defense, or when the
@@ -12863,9 +13142,23 @@ impl State {
                 }
             }
             ServerMsg::MapRequested { from } => self.send_map_to(from),
-            ServerMsg::Spectate { map, at, players } => {
+            ServerMsg::Spectate {
+                map,
+                at,
+                mut players,
+            } => {
                 let Some(s) = &mut self.mp else { return };
                 s.contrib.clear();
+                // The players' presses only fit the notes of the difficulty they play: in
+                // freestyle, those on the host's.
+                if map.freestyle {
+                    players.retain(|(id, _)| {
+                        s.players
+                            .iter()
+                            .find(|p| p.id == *id)
+                            .is_none_or(|p| p.difficulty.is_none())
+                    });
+                }
                 match find_map(&self.library, &map) {
                     Some(i) => {
                         let start = s.client.local_instant(at);
@@ -13032,12 +13325,20 @@ impl State {
                 if from == net::GUESSR_NAME {
                     self.toast(text.clone());
                 }
+                let viewing = self.in_lobby()
+                    || (self.social.open
+                        && self.social.row(true) == social::Row::Lobby
+                        && self.social.in_conversation(true));
                 if let Some(s) = &mut self.mp {
+                    // Our own lines come back from the room too: they were never unread.
+                    let mine = s.me().is_some_and(|p| p.name.eq_ignore_ascii_case(&from));
+                    if !mine && !viewing {
+                        s.chat_unread += 1;
+                    }
                     s.chat.push((from, text));
                     if s.chat.len() > 200 {
                         s.chat.remove(0);
                     }
-                    s.chat_unread += 1;
                 }
             }
             ServerMsg::Welcome { .. } | ServerMsg::Pong { .. } => {}
@@ -13542,6 +13843,9 @@ impl State {
     /// Advances the game to `now` and fills `canvas`. Returns a screenshot name if this frame
     /// should be captured.
     fn build_frame(&mut self, canvas: &mut Canvas, now: Instant, width: f32) -> Option<String> {
+        if let Some(a) = &mut self.audio {
+            a.poll_recovery(now);
+        }
         self.drop_finished_play();
         // Here too, so a new choice (or a test's) shows from the next frame on.
         lang::set(self.cfg.language);
@@ -13561,9 +13865,11 @@ impl State {
         game::set_frame_look(Some(game::Look {
             hide_great: self.cfg.hide_great,
             hit_flash: self.cfg.hit_flash,
+            hit_fly_style: self.cfg.hit_fly_style,
             black_lane: self.cfg.black_lane,
             true_notes: self.cfg.true_notes,
             note_colours: self.cfg.note_colours,
+            lane_colour: None,
         }));
         self.select.legacy = !self.cfg.main_menu;
         self.select.classic = self.cfg.legacy_menu && !self.select.legacy;
@@ -13633,6 +13939,7 @@ impl State {
         self.pictures.update_within(
             picture_dir.as_deref(),
             &canvas.pictures_wanted,
+            &canvas.pictures_preload,
             &canvas.picture_times,
             &canvas.picture_paths,
             &mut budget,
@@ -13746,7 +14053,14 @@ impl State {
                 self.preview_remote = use_alt_source;
                 self.preview.forget();
             }
-            let in_select = self.in_song_select() || in_journey;
+            // The lobby's map panel shows the autoplay of its map too (not on a phone).
+            let lobby_preview = !mobile::active()
+                && self.scene.screen().is_some_and(|s| s.room_lobby())
+                && self
+                    .mp
+                    .as_ref()
+                    .is_some_and(|s| !s.mapguessr && s.map_entry.is_some());
+            let in_select = self.in_song_select() || in_journey || lobby_preview;
             let in_menu = in_select
                 || self
                     .scene
@@ -14418,7 +14732,8 @@ impl State {
         if fail_restart {
             self.stop_audio();
             if let Some((entry, from)) = self.scene.song_play() {
-                self.retry_now(entry, from);
+                let to = self.scene.song_play_end();
+                self.retry_now_slice(entry, from, to);
             }
         }
         if let Some((entry, speed)) = editor_reload {
@@ -14594,11 +14909,11 @@ impl State {
             canvas.text(x, 351.0, 10.0, rgba(0xFFD34D, 1.0), &text);
             canvas.rect(x, 363.0, tw, 1.0, rgba(0xFFD34D, 0.8));
         }
-        if let Some(t) = &self.toast {
-            if now < t.until {
-                let a = (t.until.duration_since(now).as_secs_f32() / 0.3).min(1.0);
-                let rise =
-                    (1.0 - render::progress(t.until - Duration::from_millis(1500), 160.0)) * 14.0;
+        if let Some(t) = &mut self.toast {
+            let until = *t.until.get_or_insert(now + t.lasts);
+            if now < until {
+                let a = (until.duration_since(now).as_secs_f32() / 0.3).min(1.0);
+                let rise = (1.0 - render::progress(until - t.lasts, 160.0)) * 14.0;
                 // Long messages get smaller print, then are cut short.
                 let room = canvas.width - 72.0;
                 let size = Canvas::fit_size(12.0, 8.0, room, &t.text);
@@ -14662,7 +14977,7 @@ impl State {
     fn boot_log(&self) -> Vec<String> {
         let songs = match &self.scan {
             Some((_, found)) => {
-                format!("songs  scanning... {} files", found.load(Ordering::Relaxed))
+                format!("songs  scanning... {} files", found.read())
             }
             None => format!("songs  {} difficulties", self.library.len()),
         };
@@ -15536,6 +15851,12 @@ impl State {
                 }
             }
         }
+        self.social.fetching = self
+            .downloads
+            .iter()
+            .filter(|j| j.set.custom.is_none())
+            .map(|j| (j.set.id, j.fraction()))
+            .collect();
     }
 
     /// Song select: once the selection has rested on a song for a moment, asks a mirror whether
@@ -16334,6 +16655,14 @@ impl State {
                     self.toast(tr!("{name} is out of the lobby", "{name} をロビーから外しました", "{name} убран из лобби"; [] [name]));
                 }
             }
+            Hit::LobbyDifficulty(i) => self.pick_lobby_difficulty(i),
+            Hit::LobbyDifficultyMenu => self.toggle_lobby_difficulty_menu(),
+            Hit::LobbyDifficultyMenuClose => {
+                if let Some(s) = &mut self.mp {
+                    s.difficulty_menu = None;
+                }
+            }
+            Hit::LobbyDifficultyScroll(delta) => self.scroll_lobby_difficulty_menu(delta),
             Hit::GiveHost(id) => {
                 if let Some(s) = &self.mp {
                     s.client.send(net::ClientMsg::GiveHost(id));
@@ -16716,6 +17045,7 @@ struct LiveAttempt {
 struct RestartDelay {
     entry: usize,
     from: Option<f64>,
+    to: Option<f64>,
     at: Option<Instant>,
     held: Option<keys::Chord>,
     released: Option<(Instant, f32)>,

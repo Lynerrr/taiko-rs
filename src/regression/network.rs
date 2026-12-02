@@ -40,6 +40,7 @@ fn map_info() -> net::MapInfo {
             creator: "mapper".into(),
         })),
         host_mods: true,
+        freestyle: true,
     }
 }
 
@@ -102,6 +103,8 @@ fn client_messages() -> Vec<ClientMsg> {
         },
         ClientMsg::Ping { t: 12.5 },
         ClientMsg::SelectMap(map_info()),
+        ClientMsg::Difficulty(Some("Hard".into())),
+        ClientMsg::Difficulty(None),
         ClientMsg::HasMap(true),
         ClientMsg::Ready(false),
         ClientMsg::StartMatch,
@@ -138,6 +141,7 @@ fn client_messages() -> Vec<ClientMsg> {
         ClientMsg::SetPassword(Some("secret".into())),
         ClientMsg::SetSlots(8),
         ClientMsg::Kick(5),
+        ClientMsg::Picking(true),
     ]
 }
 
@@ -1327,6 +1331,7 @@ fn lobby_map(s: &State) -> net::MapInfo {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     }
 }
 
@@ -1443,6 +1448,79 @@ fn a_guest_plays_a_whole_match() {
     assert_snapshot("network-guest-match", &log);
 }
 
+/// The lobby calls a player back (a sound, and the taskbar while the game is in the background):
+/// a guest once everyone else is ready and waits only for them, the host once every other player
+/// is ready, everyone in a match as it starts. Once each time it changes, and not when turned off.
+#[test]
+fn the_lobby_calls_a_player_back_when_everyone_waits_and_as_the_match_starts() {
+    use crate::multiplayer::LobbyCall;
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-call", maps::basics(), &room);
+    s.focused = false;
+    let map = lobby_map(&s);
+    let lobby = |me_ready: bool, me_host: bool| {
+        let mut me = player(2, "me", me_host);
+        me.ready = me_ready;
+        ServerMsg::Room {
+            players: vec![player(1, "host", !me_host), me],
+            map: Some(map.clone()),
+            in_match: false,
+            mapguessr: false,
+            common: None,
+            team: None,
+            locked: false,
+            slots: 16,
+        }
+    };
+    let call = |s: &State| s.mp.as_ref().and_then(|m| m.called);
+    // Sends `msg`, and a chat line after it to know when it's been taken.
+    let mut lines = 0;
+    let mut send = |s: &mut State, now: &mut Instant, msg: ServerMsg| {
+        room.send(&msg);
+        room.send(&ServerMsg::Chat {
+            from: "host".into(),
+            text: "-".into(),
+        });
+        lines += 1;
+        assert!(wait_for(s, now, |s| s
+            .mp
+            .as_ref()
+            .is_some_and(|m| m.chat.len() == lines)));
+    };
+
+    send(&mut s, &mut now, lobby(false, false));
+    assert_eq!(call(&s), Some(LobbyCall::WaitingForYou));
+    assert!(std::mem::take(&mut s.want_attention), "the taskbar flashes");
+    send(&mut s, &mut now, lobby(false, false));
+    assert!(!s.want_attention, "not called again for the same");
+
+    send(&mut s, &mut now, lobby(true, false));
+    assert_eq!(call(&s), None, "ready: nothing to call for");
+    send(&mut s, &mut now, lobby(false, true));
+    assert_eq!(call(&s), Some(LobbyCall::AllReady), "the host, to start");
+    assert!(std::mem::take(&mut s.want_attention));
+
+    s.focused = true;
+    send(&mut s, &mut now, lobby(true, false));
+    send(&mut s, &mut now, lobby(false, false));
+    assert_eq!(call(&s), Some(LobbyCall::WaitingForYou));
+    assert!(!s.want_attention, "in the foreground: the sound only");
+
+    s.focused = false;
+    s.cfg.lobby_alerts = false;
+    send(&mut s, &mut now, lobby(true, false));
+    send(&mut s, &mut now, lobby(false, false));
+    assert!(!s.want_attention, "turned off");
+
+    s.cfg.lobby_alerts = true;
+    room.send(&ServerMsg::Prepare(map.clone()));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    assert!(s.want_attention, "the match starts");
+}
+
 #[test]
 fn the_lobby_follows_the_room() {
     let room = FakeRoom::new();
@@ -1504,6 +1582,104 @@ fn the_lobby_follows_the_room() {
     let _ = writeln!(log, "rejected: {} status {:?}", scene_name(&s), s.mp_status);
     let _ = writeln!(log, "client sent: {}", kinds(&room.received()).join(" "));
     assert_snapshot("network-lobby", &log);
+}
+
+/// The lobby's chat on screen is read: lines that come while the lobby shows don't light the
+/// friends tab, nor do our own lines; ones that come while away do, until the lobby is back.
+#[test]
+fn lobby_chat_seen_in_the_lobby_or_written_by_us_is_not_unread() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-chat-unread", maps::basics(), &room);
+    room.send(&room_msg(Some(lobby_map(&s)), false));
+    wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map.is_some())
+    });
+    let lines = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat.len());
+    let unread = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat_unread);
+    let say = |from: &str, text: &str| {
+        room.send(&ServerMsg::Chat {
+            from: from.into(),
+            text: text.into(),
+        })
+    };
+    say("host", "hi");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 1));
+    frame(&mut s, now);
+    assert_eq!(unread(&s), 0, "read in the lobby's chat");
+
+    // Away, picking a map in song select.
+    s.picking_lobby_map = true;
+    s.show_select();
+    say("host", "pick oni");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 2));
+    assert_eq!(unread(&s), 1, "came while away");
+    say("me", "ok");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 3));
+    assert_eq!(unread(&s), 1, "our own line isn't unread");
+
+    s.scene = crate::screens::lobby::Lobby::scene();
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert_eq!(unread(&s), 0, "read once the lobby is back");
+}
+
+/// Reading `# lobby chat` in the F9 sidebar while away from the lobby (or typing in the lobby
+/// chat box) never flashes an unread badge on the frame a line arrives.
+#[test]
+fn lobby_chat_open_in_sidebar_while_away_does_not_flash_unread() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-chat-sidebar-unread", maps::basics(), &room);
+    s.mp_menu.account = Some("me".into());
+    room.send(&room_msg(Some(lobby_map(&s)), false));
+    wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map.is_some())
+    });
+    let lines = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat.len());
+    let unread = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat_unread);
+    let say = |from: &str, text: &str| {
+        room.send(&ServerMsg::Chat {
+            from: from.into(),
+            text: text.into(),
+        })
+    };
+
+    // Send a message through the lobby CHAT panel and receive its echo.
+    s.key(KeyCode::KeyT, false, None, now, None);
+    for ch in "hello".chars() {
+        let t = ch.to_string();
+        s.key(KeyCode::KeyA, false, Some(&t), now, None);
+    }
+    s.key(KeyCode::Enter, false, None, now, None);
+    say("me", "hello");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 1));
+    assert_eq!(unread(&s), 0, "own line echoed in the lobby isn't unread");
+
+    // Away in song select, reading `# lobby chat` in the F9 sidebar.
+    s.picking_lobby_map = true;
+    s.show_select();
+    s.key(KeyCode::F9, false, None, now, None);
+    s.key(KeyCode::ArrowDown, false, None, now, None);
+    s.key(KeyCode::Enter, false, None, now, None);
+    assert!(s.social.open);
+    assert_eq!(s.social.row(true), crate::social::Row::Lobby);
+    assert!(s.social.in_conversation(true));
+
+    // A line from another player arrives while `# lobby chat` is open: unread must stay 0 on
+    // the very frame it arrives (no 1-frame badge flash before the next frame's `poll_social`).
+    say("host", "ready?");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 2));
+    assert_eq!(
+        unread(&s),
+        0,
+        "already reading # lobby chat in the F9 sidebar"
+    );
+
+    // Case-insensitive own-name check while away and sidebar closed.
+    s.key(KeyCode::F9, false, None, now, None);
+    assert!(!s.social.open);
+    say("ME", "omw");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 3));
+    assert_eq!(unread(&s), 0, "own line with different casing isn't unread");
 }
 
 /// A chat line longer than the lobby's chat box wraps onto the lines under it: every word of it
@@ -4129,6 +4305,7 @@ fn refreshing_the_library_in_a_lobby_re_resolves_the_lobby_map_entry() {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     };
     room.send(&room_msg(Some(map), false));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -4175,6 +4352,7 @@ fn leaving_or_disconnecting_aborts_in_progress_host_transfer() {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     };
     room.send(&room_msg(Some(missing.clone()), false));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -4219,4 +4397,732 @@ fn leaving_or_disconnecting_aborts_in_progress_host_transfer() {
     s.handle_server_msg(ServerMsg::Disconnected("connection lost".into()));
     assert!(s.host_transfer.is_none());
     assert!(s.downloads.is_empty());
+}
+
+/// Crawling or rate-limited mirrors fail over promptly without leaving a reserve-only mirror
+/// promoted ahead of healthy full mirrors.
+#[test]
+fn slow_and_rate_limited_mirrors_fail_over_without_promoting_reserve() {
+    use std::io::{BufRead, Write};
+
+    let good = mirror_osz(&[("a.osu", b"osu file format v14\n"), ("audio.mp3", b"mp3")]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let good_reply = good.clone();
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let good = good_reply.clone();
+            std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    return;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                match path {
+                    "/limited" => {
+                        let _ = out.write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    "/slow" => {
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 524288\r\nConnection: close\r\n\r\n";
+                        if out.write_all(header.as_bytes()).is_err() {
+                            return;
+                        }
+                        let chunk = [b'x'; 1024];
+                        for _ in 0..512 {
+                            if out.write_all(&chunk).is_err() || out.flush().is_err() {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(30));
+                        }
+                    }
+                    _ => {
+                        let _ = write!(
+                            out,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            good.len()
+                        );
+                        let _ = out.write_all(&good);
+                    }
+                }
+            });
+        }
+    });
+
+    let songs = std::env::temp_dir().join(format!(
+        "taiko-rs-regression-slow-mirror-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&songs);
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let total = std::sync::atomic::AtomicU64::new(0);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let sources = [
+        ("osu.direct", format!("{base}/limited")),
+        ("beatconnect.io", format!("{base}/slow")),
+        ("mirror.nekoha.moe", format!("{base}/fast")),
+    ];
+    let policy = crate::download::SpeedPolicy {
+        grace: std::time::Duration::from_millis(120),
+        min_bytes_per_sec: 128 * 1024,
+        read_timeout: std::time::Duration::from_secs(2),
+    };
+    let dest = crate::download::fetch_with_policy(
+        &sources,
+        "42 Artist - Title",
+        &songs,
+        &done,
+        &total,
+        &cancel,
+        None,
+        Some(policy),
+    )
+    .expect("should skip 429 and slow mirrors and unpack from nekoha");
+    assert!(dest.join("a.osu").is_file());
+    assert!(crate::download::mirror_cooling("osu.direct"));
+    assert!(crate::download::mirror_cooling("beatconnect.io"));
+    let _ = std::fs::remove_dir_all(&songs);
+}
+
+#[test]
+fn the_host_picking_a_map_shows_in_everyones_lobby() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-picking", maps::basics(), &room);
+    let map = lobby_map(&s);
+    let lobby = |me_host: bool, host_picking: bool| {
+        let mut host = player(1, "host", !me_host);
+        host.picking = host_picking && !me_host;
+        ServerMsg::Room {
+            players: vec![host, player(2, "me", me_host)],
+            map: Some(map.clone()),
+            in_match: false,
+            mapguessr: false,
+            common: None,
+            team: None,
+            locked: false,
+            slots: 16,
+        }
+    };
+    let texts = |s: &State| {
+        let mut c = Canvas {
+            audit: true,
+            ..Default::default()
+        };
+        c.clear(853.3);
+        multiplayer::draw_lobby(&mut c, s.mp.as_ref().unwrap(), true, None, None);
+        c.texts.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+
+    room.send(&lobby(false, true));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|m| m.host_picking())));
+    let shown = texts(&s);
+    assert!(shown.iter().any(|t| t == "picking a map"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "the host is picking another map..."),
+        "{shown:?}"
+    );
+    room.send(&lobby(false, false));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|m| !m.host_picking())));
+    assert!(!texts(&s).iter().any(|t| t.contains("picking")));
+
+    // Our turn as host: the room hears when we go to pick and when we're back.
+    room.send(&lobby(true, false));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|m| m.is_host())));
+    press(&mut s, KeyCode::KeyM, now);
+    assert!(s.scene.is_select());
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Picking(true)
+    )));
+    press(&mut s, KeyCode::Escape, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Picking(false)
+    )));
+}
+
+#[test]
+fn the_lobby_previews_its_map_and_its_ready_button_turns_green_once_ready() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-lobby-look", maps::basics(), &room);
+    let map = lobby_map(&s);
+    let room_with = |ready: bool| {
+        let mut msg = room_msg(Some(map.clone()), false);
+        if let ServerMsg::Room { players, .. } = &mut msg {
+            players[1].ready = ready;
+        }
+        msg
+    };
+    room.send(&room_with(false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry.is_some())
+    }));
+    let mut c = frame(&mut s, now);
+    for _ in 0..600 {
+        if harness::shows(&c, "notes/s") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        now += Duration::from_millis(16);
+        c = frame(&mut s, now);
+    }
+    assert!(
+        harness::shows(&c, "notes/s"),
+        "the lobby shows the map's timeline"
+    );
+    assert!(!harness::shows(&c, "last match"));
+
+    // The Ready button's block: the shape filling its hit area.
+    let ready_fill = |c: &crate::hit::Canvas| {
+        let rect = c
+            .hits
+            .iter()
+            .find(|h| h.hit == crate::hit::Hit::Key(KeyCode::Space))
+            .map(|h| h.rect)
+            .expect("a Ready button");
+        let mid = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
+        c.shapes
+            .iter()
+            .find(|sh| {
+                (sh.center[0] - mid[0]).abs() < 1.0
+                    && (sh.center[1] - mid[1]).abs() < 1.0
+                    && (sh.half[0] * 2.0 - rect[2]).abs() < 1.0
+            })
+            .map(|sh| sh.fill)
+            .expect("the Ready button's block")
+    };
+    let fill = ready_fill(&c);
+    assert!(fill[0] > fill[1] * 1.5, "not ready: red ({fill:?})");
+    assert!(harness::shows(&c, "Ready"));
+
+    room.send(&room_with(true));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().and_then(|m| m.me()).is_some_and(|p| p.ready)
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let fill = ready_fill(&c);
+    assert!(fill[1] > fill[0] * 1.5, "ready: green ({fill:?})");
+    assert!(harness::shows(&c, "Unready"));
+}
+
+/// Freestyle: a guest picks another difficulty of the set in the lobby, the room hears which,
+/// the match plays it, and the results go by accuracy.
+#[test]
+fn a_freestyle_guest_plays_the_difficulty_they_picked_and_accuracy_wins() {
+    let room = FakeRoom::new();
+    let mut songs = Songs::new("mp-freestyle", &[maps::basics()]);
+    let first = songs.paths[0].clone();
+    let hard = first.with_file_name("hard.osu");
+    let text = std::fs::read_to_string(&first).unwrap();
+    let version = text
+        .lines()
+        .find(|l| l.starts_with("Version:"))
+        .unwrap()
+        .to_string();
+    std::fs::write(&hard, text.replace(&version, "Version:Hard")).unwrap();
+    songs.paths.push(hard);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "regression room"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let host = s
+        .library
+        .iter()
+        .position(|e| e.meta.version != "Hard")
+        .unwrap();
+    let other = s
+        .library
+        .iter()
+        .position(|e| e.meta.version == "Hard")
+        .unwrap();
+    let e = &s.library[host];
+    let mut map = net::MapInfo {
+        hash: e.hash(),
+        artist: e.meta.artist.clone(),
+        title: e.meta.title.clone(),
+        version: e.meta.version.clone(),
+        ..lobby_map(&s)
+    };
+    map.freestyle = true;
+    room.send(&room_msg(Some(map.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host))
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    for i in [host, other] {
+        assert!(
+            c.hits
+                .iter()
+                .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(i)),
+            "the set's difficulties are there to pick"
+        );
+    }
+    assert!(harness::shows(&c, "each their own"));
+
+    s.click(crate::hit::Hit::LobbyDifficulty(other), None);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Difficulty(Some(v)) if v == "Hard"
+    )));
+    room.send(&ServerMsg::Prepare(map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpWait"));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    room.send(&ServerMsg::Start {
+        at: room.clock() + 200.0,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
+    assert_eq!(
+        harness::game(&s).unwrap().map().meta.version,
+        "Hard",
+        "the match plays the difficulty picked"
+    );
+
+    // The results: a better score doesn't beat better accuracy.
+    let finished = |id: u32, name: &str, score: u64, accuracy: f64| {
+        let mut p = player(id, name, id == 1);
+        p.result = Some(net::Final {
+            score,
+            accuracy,
+            max_combo: 10,
+            great: 10,
+            ok: 0,
+            miss: 0,
+            ur: 100.0,
+            quit: false,
+        });
+        p.difficulty = (id == 2).then(|| "Hard".to_string());
+        p
+    };
+    let mp = s.mp.as_mut().unwrap();
+    mp.results = Some(vec![
+        finished(1, "host", 900_000, 0.90),
+        finished(2, "me", 800_000, 0.99),
+    ]);
+    let mut c = crate::hit::Canvas {
+        audit: true,
+        ..Default::default()
+    };
+    c.clear(harness::WIDTH);
+    multiplayer::draw_results(&mut c, s.mp.as_ref().unwrap());
+    assert!(harness::shows(&c, "1  me"), "the best accuracy is first");
+    assert!(harness::shows(&c, "2  host"));
+    assert!(harness::shows(&c, "[Hard]"), "who played which difficulty");
+}
+
+#[test]
+fn the_host_turns_freestyle_on_with_v_and_defense_turns_it_off() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-freestyle-host", maps::basics(), &room);
+    let as_host = |map: net::MapInfo| ServerMsg::Room {
+        players: vec![player(2, "me", true), player(1, "guest", false)],
+        map: Some(map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    };
+    let map = lobby_map(&s);
+    room.send(&as_host(map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.map.is_some())
+    }));
+    press(&mut s, KeyCode::KeyV, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(m) if m.freestyle
+    )));
+    let mut on = map.clone();
+    on.freestyle = true;
+    room.send(&as_host(on));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|m| m.map.as_ref())
+            .is_some_and(|m| m.freestyle)
+    }));
+    now += Duration::from_millis(16);
+    assert!(harness::shows(&frame(&mut s, now), "each their own"));
+    press(&mut s, KeyCode::KeyC, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(m) if m.defense.is_some() && !m.freestyle
+    )));
+}
+
+/// A player's card keeps its width for their name and difficulty: the host's kick and host
+/// buttons only come up over it while it's under the pointer.
+#[test]
+fn the_host_sees_each_players_whole_difficulty_and_their_buttons_on_hover() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-freestyle-cards", maps::basics(), &room);
+    let mut map = lobby_map(&s);
+    map.freestyle = true;
+    let mut other = player(1, "guest", false);
+    other.difficulty = Some("Muzukashii".into());
+    other.mods = vec!["HD".into()];
+    room.send(&ServerMsg::Room {
+        players: vec![player(2, "me", true), other],
+        map: Some(map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.players.len() == 2)
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let difficulty = c
+        .texts
+        .iter()
+        .find(|(_, t)| t == "Muzukashii")
+        .and_then(|(r, _)| c.shapes.get(r.start))
+        .map(|sh| sh.center)
+        .expect("the guest's whole difficulty on their card");
+    assert!(
+        !c.hits
+            .iter()
+            .any(|h| matches!(h.hit, crate::hit::Hit::Kick(1))),
+        "no kick button while the card isn't hovered"
+    );
+
+    let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+    s.mouse = (f64::from(difficulty[0] * k), f64::from(difficulty[1] * k));
+    // A frame hands back the hits of the one before it.
+    for _ in 0..2 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let c = frame(&mut s, now);
+    for hit in [crate::hit::Hit::Kick(1), crate::hit::Hit::GiveHost(1)] {
+        assert!(
+            c.hits.iter().any(|h| h.hit == hit),
+            "{hit:?} over the hovered card"
+        );
+    }
+}
+
+/// The lobby's buttons carry their own keys, so no line of hotkeys runs under them, and Start is
+/// a flat button in the accent like the rest.
+#[test]
+fn the_lobby_buttons_name_their_keys_and_start_is_a_flat_accent_button() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-lobby-keys", maps::basics(), &room);
+    room.send(&ServerMsg::Room {
+        players: vec![player(2, "me", true), player(1, "guest", false)],
+        map: Some(lobby_map(&s)),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.map.is_some())
+    }));
+    // A frame hands back the hits of the one before it.
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    for key in ["Esc", "M", "P", "F1", "Space", "S", "Enter"] {
+        assert!(
+            c.texts.iter().any(|(_, t)| t == key),
+            "the {key} key on its button"
+        );
+    }
+    assert!(
+        !harness::shows(&c, "pick map   P preview"),
+        "no line of hotkeys under the buttons"
+    );
+    assert!(
+        harness::shows(&c, "Write a message..."),
+        "the chat's own key cap"
+    );
+    // The buttons left of Start keep within the players' column.
+    let column_end = 24.0 + ((c.width - 64.0) * 0.6).max(300.0);
+    for h in c.hits.iter().filter(|h| h.rect[1] == 424.0) {
+        if h.hit != crate::hit::Hit::Key(KeyCode::Enter) {
+            assert!(
+                h.rect[0] + h.rect[2] <= column_end + 0.01,
+                "{:?} ends at {} past the column's {column_end}",
+                h.hit,
+                h.rect[0] + h.rect[2]
+            );
+        }
+    }
+    let start = c
+        .hits
+        .iter()
+        .find(|h| h.hit == crate::hit::Hit::Key(KeyCode::Enter))
+        .map(|h| h.rect)
+        .expect("a Start button");
+    let centre = [start[0] + start[2] / 2.0, start[1] + start[3] / 2.0];
+    let shape = c
+        .shapes
+        .iter()
+        .find(|sh| {
+            (sh.center[0] - centre[0]).abs() < 0.5
+                && (sh.center[1] - centre[1]).abs() < 0.5
+                && (sh.half[0] * 2.0 - start[2]).abs() < 0.5
+        })
+        .expect("Start's own shape");
+    let accent = crate::render::rgba(crate::render::accent(), 1.0);
+    assert!(
+        shape
+            .fill
+            .iter()
+            .zip(accent)
+            .take(3)
+            .all(|(a, b)| (a - b).abs() < 0.02),
+        "Start is filled with the accent: {:?}",
+        shape.fill
+    );
+}
+
+/// Freestyle with many long difficulty names: inline chips and the overflow button stay inside the
+/// map panel across 4:3, 16:10, 16:9 and ultrawide, and every difficulty (including the last) is
+/// reachable and selectable by mouse and keyboard.
+#[test]
+fn freestyle_many_long_difficulties_stay_in_bounds_and_remain_selectable() {
+    let room = FakeRoom::new();
+    let mut songs = Songs::new("mp-freestyle-overflow", &[maps::basics()]);
+    let first = songs.paths[0].clone();
+    let base_text = std::fs::read_to_string(&first).unwrap();
+    let base_version = base_text
+        .lines()
+        .find(|l| l.starts_with("Version:"))
+        .unwrap()
+        .to_string();
+    let mut extra_versions = Vec::new();
+    for k in 1..=13 {
+        let name = format!("Diff {k:02} - Extended Marathon Challenge Arrangement");
+        let path = first.with_file_name(format!("diff_{k:02}.osu"));
+        std::fs::write(
+            &path,
+            base_text.replace(&base_version, &format!("Version:{name}")),
+        )
+        .unwrap();
+        songs.paths.push(path);
+        extra_versions.push(name);
+    }
+
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "overflow room"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+
+    let host = s
+        .library
+        .iter()
+        .position(|e| !e.meta.version.starts_with("Diff "))
+        .unwrap();
+    let e = &s.library[host];
+    let mut map = net::MapInfo {
+        hash: e.hash(),
+        artist: e.meta.artist.clone(),
+        title: e.meta.title.clone(),
+        version: e.meta.version.clone(),
+        ..lobby_map(&s)
+    };
+    map.freestyle = true;
+    room.send(&room_msg(Some(map), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host))
+    }));
+
+    let choices = s.lobby_freestyle_choices();
+    assert_eq!(
+        choices.len(),
+        14,
+        "all 14 difficulties of the set are loaded"
+    );
+    let last_idx = choices.last().unwrap().0;
+    let last_name = choices.last().unwrap().1.clone();
+    let first_idx = choices.first().unwrap().0;
+
+    // 1. Across 4:3, 16:10, 16:9 and ultrawide: every inline difficulty chip and the overflow
+    // toggle stay strictly inside the map panel's inner horizontal bounds `[ix, ix + iw]`.
+    for width in [640.0_f32, 768.0, 853.3, 1120.0] {
+        now += Duration::from_millis(16);
+        let _ = harness::frame_on(&mut s, now, width);
+        let lx = 24.0_f32;
+        let lw = ((width - 64.0) * 0.6).max(300.0);
+        let (ix, iw) = (lx + 14.0, lw - 28.0);
+        let menu_hit = s
+            .hits
+            .iter()
+            .find(|h| h.hit == crate::hit::Hit::LobbyDifficultyMenu)
+            .expect("overflow toggle button must be present when 14 long diffs overflow");
+        assert!(
+            menu_hit.rect[0] >= ix - 0.1 && menu_hit.rect[0] + menu_hit.rect[2] <= ix + iw + 0.1,
+            "overflow toggle {:?} out of map panel [{ix}, {}] at width {width}",
+            menu_hit.rect,
+            ix + iw
+        );
+        for h in s
+            .hits
+            .iter()
+            .filter(|h| matches!(h.hit, crate::hit::Hit::LobbyDifficulty(_)))
+        {
+            assert!(
+                h.rect[0] >= ix - 0.1 && h.rect[0] + h.rect[2] <= ix + iw + 0.1,
+                "difficulty chip {:?} overflows map panel [{ix}, {}] at width {width}",
+                h.rect,
+                ix + iw
+            );
+        }
+    }
+
+    // 2. Open the popover via click and verify it fits inside the viewport across all aspects.
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    for width in [640.0_f32, 768.0, 853.3, 1120.0] {
+        now += Duration::from_millis(16);
+        let _ = harness::frame_on(&mut s, now, width);
+        let overlay = s
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.hit == crate::hit::Hit::Overlay)
+            .expect("open difficulty popover surface");
+        assert!(
+            overlay.rect[0] >= 7.9
+                && overlay.rect[0] + overlay.rect[2] <= width - 7.9
+                && overlay.rect[1] >= 7.9
+                && overlay.rect[1] + overlay.rect[3] <= 418.1,
+            "popover {:?} clips outside viewport at width {width}",
+            overlay.rect
+        );
+    }
+
+    // 3. Mouse path: scroll down in the popover until the last difficulty is visible, then click it.
+    let mut found_last = false;
+    for _ in 0..8 {
+        now += Duration::from_millis(16);
+        let _ = frame(&mut s, now);
+        if s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(last_idx))
+        {
+            found_last = true;
+            break;
+        }
+        assert!(
+            s.hits
+                .iter()
+                .any(|h| matches!(h.hit, crate::hit::Hit::LobbyDifficultyScroll(d) if d > 0)),
+            "scroll-down button must be available while more difficulties remain below"
+        );
+        s.click(crate::hit::Hit::LobbyDifficultyScroll(3), None);
+    }
+    assert!(
+        found_last,
+        "last difficulty must be reachable by scrolling the popover"
+    );
+
+    s.click(crate::hit::Hit::LobbyDifficulty(last_idx), None);
+    assert!(
+        s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()),
+        "picking a difficulty closes the popover"
+    );
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Difficulty(Some(v)) if v == &last_name
+    )));
+
+    // After picking the last difficulty, it stays visible as an inline chip on the row.
+    now += Duration::from_millis(16);
+    let _ = frame(&mut s, now);
+    assert!(
+        s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(last_idx)),
+        "selected difficulty stays visible on the inline row"
+    );
+
+    // 4. Keyboard path: open popover, navigate to the first difficulty with Home + Enter, and
+    // verify Escape closes the popover without leaving the lobby.
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    s.key(KeyCode::Home, false, None, now, None);
+    s.key(KeyCode::Enter, false, None, now, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()));
+    assert_eq!(
+        s.mp.as_ref().and_then(|m| m.difficulty.or(m.map_entry)),
+        Some(first_idx),
+        "Home + Enter selects the first difficulty"
+    );
+
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_some()));
+    // Mouse wheel scrolls the open popover down so the last difficulty becomes visible.
+    for _ in 0..4 {
+        s.wheel(-1);
+    }
+    now += Duration::from_millis(16);
+    let _ = frame(&mut s, now);
+    assert!(
+        s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(last_idx)),
+        "mouse wheel scrolling reveals the last difficulty"
+    );
+    // Clicking outside closes the popover without leaving the lobby.
+    s.click(crate::hit::Hit::LobbyDifficultyMenuClose, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()));
+    assert_eq!(scene_name(&s), "Lobby");
+
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_some()));
+    s.key(KeyCode::Escape, false, None, now, None);
+    assert!(
+        s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()),
+        "Escape closes the popover"
+    );
+    assert_eq!(
+        scene_name(&s),
+        "Lobby",
+        "Escape on the popover does not leave the lobby"
+    );
 }

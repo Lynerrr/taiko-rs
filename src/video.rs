@@ -428,15 +428,19 @@ impl Editor {
         let size = format!("Size: {sw}x{sh}  (Z)");
         let fps = format!("{} fps  (F)", FRAME_RATES[s.fps]);
         let blur = format!("Motion blur: {}  (B)", BLURS[s.blur].0);
-        let quality = match (&self.typing, s.crf()) {
-            (Some(text), _) => format!("Target: {text}_ MB  (Enter)"),
-            (None, None) => format!("Target: {} MB  (T)", s.target_mb),
-            (None, Some(_)) => format!("Quality: {}  (Q)", QUALITIES[s.quality].0),
-        };
-        let quality_key = if s.crf().is_none() {
-            KeyCode::KeyT
-        } else {
-            KeyCode::KeyQ
+        let quality = format!("Quality: {}  (Q)", QUALITIES[s.quality].0);
+        let target = match &self.typing {
+            Some(text) => Some((
+                format!("{text}_ MB  (Enter)"),
+                Hit::Key(KeyCode::Enter),
+                true,
+            )),
+            None if s.crf().is_none() => Some((
+                format!("{} MB  (T)", s.target_mb),
+                Hit::Key(KeyCode::KeyT),
+                false,
+            )),
+            None => None,
         };
         let speed = format!("Encode: {}  (E)", SPEEDS[s.speed].0);
         let hud = format!("HUD: {}  (U)", if s.hud { "on" } else { "off" });
@@ -459,15 +463,16 @@ impl Editor {
                 (&blur, Hit::Key(KeyCode::KeyB), false),
             ],
         );
-        c.button_row(
-            y + 52.0,
-            &[
-                (&quality, Hit::Key(quality_key), self.typing.is_some()),
-                (&speed, Hit::Key(KeyCode::KeyE), false),
-                (&hud, Hit::Key(KeyCode::KeyU), false),
-                (&hits, Hit::Key(KeyCode::KeyH), false),
-            ],
-        );
+        let mut row = vec![(quality.as_str(), Hit::Key(KeyCode::KeyQ), false)];
+        if let Some((label, hit, accent)) = &target {
+            row.push((label.as_str(), *hit, *accent));
+        }
+        row.extend([
+            (speed.as_str(), Hit::Key(KeyCode::KeyE), false),
+            (hud.as_str(), Hit::Key(KeyCode::KeyU), false),
+            (hits.as_str(), Hit::Key(KeyCode::KeyH), false),
+        ]);
+        c.button_row(y + 52.0, &row);
         let mut actions = vec![("Export MP4  (Enter)", Hit::Key(KeyCode::Enter), true)];
         if saved {
             actions.push(("Show in folder  (S)", Hit::Key(KeyCode::KeyS), false));

@@ -142,6 +142,74 @@ impl CardFade {
     }
 }
 
+/// How a hit note flies off the drum after it is hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HitFlyStyle {
+    /// Pops up from the drum on an ease-out arc.
+    #[default]
+    Arc,
+    /// Flies right in a high sine arc toward the top-right gauge.
+    RightArc,
+    /// Flies linearly toward the top-left corner.
+    Linear,
+    /// Pops up-left then drops downward under gravity.
+    Drop,
+    /// Expands and fades out in place on the drum.
+    Pop,
+    /// No flying hit notes.
+    Off,
+}
+
+impl HitFlyStyle {
+    pub const ALL: [HitFlyStyle; 6] = [
+        HitFlyStyle::Arc,
+        HitFlyStyle::RightArc,
+        HitFlyStyle::Linear,
+        HitFlyStyle::Drop,
+        HitFlyStyle::Pop,
+        HitFlyStyle::Off,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HitFlyStyle::Arc => tr!("Arc", "放物線", "Дуга вверх"),
+            HitFlyStyle::RightArc => tr!("Arc right", "右へ弧", "Дуга вправо"),
+            HitFlyStyle::Linear => tr!("Corner", "左上へ直線", "Прямо в угол"),
+            HitFlyStyle::Drop => tr!("Bounce drop", "跳ねて落下", "Отскок вниз"),
+            HitFlyStyle::Pop => tr!("Pop", "その場で拡大", "Вспышка на месте"),
+            HitFlyStyle::Off => tr!("Off", "オフ", "Выкл"),
+        }
+    }
+
+    /// Its name in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            HitFlyStyle::Arc => "arc",
+            HitFlyStyle::RightArc => "right_arc",
+            HitFlyStyle::Linear => "linear",
+            HitFlyStyle::Drop => "drop",
+            HitFlyStyle::Pop => "pop",
+            HitFlyStyle::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<HitFlyStyle> {
+        let s = s.trim();
+        HitFlyStyle::ALL
+            .into_iter()
+            .find(|t| t.key().eq_ignore_ascii_case(s))
+    }
+
+    /// The choice `dir` steps away (wrapping).
+    pub fn step(self, dir: i32) -> HitFlyStyle {
+        let i = HitFlyStyle::ALL
+            .iter()
+            .position(|&t| t == self)
+            .unwrap_or(0) as i32;
+        HitFlyStyle::ALL[(i + dir).rem_euclid(HitFlyStyle::ALL.len() as i32) as usize]
+    }
+}
+
 /// Where maps saved from Journey are moved when kept permanently.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum JourneySaveTo {
@@ -796,6 +864,8 @@ pub struct Config {
     pub alt_f4_leaves_map: bool,
     /// The coloured flash on the hit target as notes are hit.
     pub hit_flash: bool,
+    /// How a hit note flies off the drum (`HitFlyStyle`).
+    pub hit_fly_style: HitFlyStyle,
     /// The interface's accent colour (`render::ACCENTS`, or any other).
     pub accent: u32,
     /// Show what you're doing in your Discord status.
@@ -820,6 +890,8 @@ pub struct Config {
     pub chat_filter: bool,
     /// A chime when a friend messages you.
     pub message_sound: bool,
+    /// The multiplayer lobby calls you back: a sound, and the taskbar while in the background.
+    pub lobby_alerts: bool,
     /// Pop-ups when a friend starts a map (off by default: busy friend lists spam them).
     pub notify_playing: bool,
     /// Pop-ups when a friend comes online.
@@ -883,6 +955,8 @@ pub struct Config {
     pub data_folder: Option<PathBuf>,
     /// Left rim, left centre, right centre, right rim.
     pub keys: [KeyCode; 4],
+    /// The gamepad buttons that play `keys`, in the same order.
+    pub pad_keys: [Option<crate::pad::PadButton>; 4],
     /// Previous / next playfield resolution preset.
     pub preset_keys: [crate::keys::Chord; 2],
     /// The commit of the build last started (what's new is shown when it changes), and whether
@@ -1093,6 +1167,7 @@ impl Default for Config {
             drum_menus: false,
             alt_f4_leaves_map: false,
             hit_flash: true,
+            hit_fly_style: HitFlyStyle::Arc,
             accent: crate::render::DEFAULT_ACCENT,
             discord_presence: true,
             idle_minutes: 2,
@@ -1106,12 +1181,14 @@ impl Default for Config {
             discord_app_id: String::new(),
             chat_filter: true,
             message_sound: true,
+            lobby_alerts: true,
             notify_playing: false,
             notify_online: true,
             notify_messages: true,
             notify_mentions: true,
             notify_requests: true,
             keys: [KeyCode::KeyD, KeyCode::KeyF, KeyCode::KeyJ, KeyCode::KeyK],
+            pad_keys: crate::pad::DEFAULT_KEYS,
             preset_keys: [
                 crate::keys::Chord::plain(KeyCode::F5),
                 crate::keys::Chord::plain(KeyCode::F6),
@@ -1882,6 +1959,9 @@ impl Config {
                 "drum_menus" => cfg.drum_menus = v == "true",
                 "alt_f4_leaves_map" => cfg.alt_f4_leaves_map = v == "true",
                 "hit_flash" => cfg.hit_flash = v != "false",
+                "hit_fly_style" => {
+                    cfg.hit_fly_style = HitFlyStyle::parse(v).unwrap_or(cfg.hit_fly_style)
+                }
                 "accent" => cfg.accent = crate::render::parse_accent(v).unwrap_or(cfg.accent),
                 "discord_presence" => cfg.discord_presence = v != "false",
                 "idle_minutes" => cfg.idle_minutes = v.parse().unwrap_or(cfg.idle_minutes),
@@ -1904,6 +1984,7 @@ impl Config {
                 }
                 "chat_filter" => cfg.chat_filter = v != "false",
                 "message_sound" => cfg.message_sound = v != "false",
+                "lobby_alerts" => cfg.lobby_alerts = v != "false",
                 "notify_playing" => cfg.notify_playing = v == "true",
                 "notify_online" => cfg.notify_online = v != "false",
                 "notify_messages" => cfg.notify_messages = v != "false",
@@ -1934,6 +2015,11 @@ impl Config {
                         v.split(',').filter_map(|s| parse_key(s.trim())).collect();
                     if let Ok(k) = keys.try_into() {
                         cfg.keys = k;
+                    }
+                }
+                "pad_keys" => {
+                    if let Some(k) = crate::pad::parse_keys(v) {
+                        cfg.pad_keys = k;
                     }
                 }
                 "preset_keys" => {
@@ -2256,6 +2342,9 @@ impl Config {
             "# taiko.rs settings\n\
              # keys = left rim, left centre, right centre, right rim\n\
              keys = {}\n\
+             # gamepad buttons for the same drums: L1, L2, R1, R2, South, East, North, West,\n\
+             # Up, Down, Left, Right, ..., #code (a button only this computer knows) or none\n\
+             pad_keys = {}\n\
              # previous / next playfield resolution preset\n\
              preset_keys = {}\n\
              # touch columns left to right: KDDK, KKDD, DKKD or DDKK (K = rim, D = centre)\n\
@@ -2343,6 +2432,8 @@ impl Config {
              alt_f4_leaves_map = {}\n\
              # the coloured flash on the hit target as notes are hit\n\
              hit_flash = {}\n\
+             # how hit notes fly off the drum: arc, right_arc, linear, drop, pop or off\n\
+             hit_fly_style = {}\n\
              show_offset_hint = {}\n\
              offset_hint_ur_scaled = {}\n\
              # offset/UR line during play (Tab toggles)\n\
@@ -2350,6 +2441,7 @@ impl Config {
              # mods picked on song select (F1), e.g. HD,HR\n\
              mods = {}\n",
             keys.join(", "),
+            crate::pad::keys_text(&self.pad_keys),
             self.preset_keys
                 .iter()
                 .map(|k| k.name())
@@ -2414,6 +2506,7 @@ impl Config {
             self.drum_menus,
             self.alt_f4_leaves_map,
             self.hit_flash,
+            self.hit_fly_style.key(),
             self.show_offset_hint,
             self.offset_hint_ur_scaled,
             self.show_map_info,
@@ -2474,8 +2567,8 @@ impl Config {
             }
         }
         out.push_str(&format!(
-            "# chats: star out swear words; a chime when a friend messages you\nchat_filter = {}\nmessage_sound = {}\n",
-            self.chat_filter, self.message_sound
+            "# chats: star out swear words; a chime when a friend messages you\nchat_filter = {}\nmessage_sound = {}\n# multiplayer lobby: a sound and the taskbar flashing when everyone's ready, waits for you, or the match starts\nlobby_alerts = {}\n",
+            self.chat_filter, self.message_sound, self.lobby_alerts
         ));
         out.push_str(&format!(
             "# pop-ups: a friend starts a map / comes online / messages you, a global chat line mentions you, friend requests\nnotify_playing = {}\nnotify_online = {}\nnotify_messages = {}\nnotify_mentions = {}\nnotify_requests = {}\n",
@@ -3417,5 +3510,45 @@ mod tests {
         cfg.show_fps = FpsOverlay::Detailed;
         let roundtrip = Config::parse_text(&cfg.to_text());
         assert_eq!(roundtrip.show_fps, FpsOverlay::Detailed);
+    }
+
+    #[test]
+    fn hit_fly_style_defaults_parses_steps_and_roundtrips() {
+        assert_eq!(HitFlyStyle::default(), HitFlyStyle::Arc);
+        assert_eq!(Config::default().hit_fly_style, HitFlyStyle::Arc);
+        assert_eq!(
+            Config::parse_text("scroll_speed = 1.0\n").hit_fly_style,
+            HitFlyStyle::Arc,
+            "missing key in existing configs keeps the default Arc"
+        );
+        assert_eq!(HitFlyStyle::parse("arc"), Some(HitFlyStyle::Arc));
+        assert_eq!(HitFlyStyle::parse("RIGHT_ARC"), Some(HitFlyStyle::RightArc));
+        assert_eq!(HitFlyStyle::parse("LINEAR"), Some(HitFlyStyle::Linear));
+        assert_eq!(HitFlyStyle::parse("drop"), Some(HitFlyStyle::Drop));
+        assert_eq!(HitFlyStyle::parse("Pop"), Some(HitFlyStyle::Pop));
+        assert_eq!(HitFlyStyle::parse(" off "), Some(HitFlyStyle::Off));
+        assert_eq!(HitFlyStyle::parse("bogus"), None);
+        assert_eq!(
+            Config::parse_text("hit_fly_style = bogus\n").hit_fly_style,
+            HitFlyStyle::Arc
+        );
+
+        assert_eq!(HitFlyStyle::Arc.step(1), HitFlyStyle::RightArc);
+        assert_eq!(HitFlyStyle::RightArc.step(1), HitFlyStyle::Linear);
+        assert_eq!(HitFlyStyle::Linear.step(1), HitFlyStyle::Drop);
+        assert_eq!(HitFlyStyle::Drop.step(1), HitFlyStyle::Pop);
+        assert_eq!(HitFlyStyle::Pop.step(1), HitFlyStyle::Off);
+        assert_eq!(HitFlyStyle::Off.step(1), HitFlyStyle::Arc);
+        assert_eq!(HitFlyStyle::Arc.step(-1), HitFlyStyle::Off);
+
+        for style in HitFlyStyle::ALL {
+            assert_eq!(HitFlyStyle::parse(style.key()), Some(style));
+            let cfg = Config {
+                hit_fly_style: style,
+                ..Config::default()
+            };
+            let roundtrip = Config::parse_text(&cfg.to_text());
+            assert_eq!(roundtrip.hit_fly_style, style, "{style:?}");
+        }
     }
 }

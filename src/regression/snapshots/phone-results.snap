@@ -11,6 +11,11 @@ text  363,308  MISS   1
 text  563,308  DRUMROLL 4
 text  363,332  MAX COMBO  50
 text  563,332  BIG x2  0
+text  428,356  ALT -
+text  479,356  LK 0
+text  522,356  LD 0
+text  565,356  RD 0
+text  607,356  RK 0
 text  414,380  Windows: great +-34  ok +-80 ms
 text  433,418  Retry
 text  520,418  Song select

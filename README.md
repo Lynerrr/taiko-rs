@@ -71,7 +71,9 @@ Settings → Updates.
 | `Ctrl+O` | settings, from anywhere | | |
 
 Everything is clickable too. Every key here can be moved (Ctrl, Alt and Shift included) or taken
-away in Settings → Input, and on touch screens the screen becomes four drum columns.
+away in Settings → Input, and on touch screens the screen becomes four drum columns. Gamepads and
+drum controllers play too (L1 · L2 · R2 · R1 by default): to use other buttons, pick a drum key in
+Settings → Input and hit the button.
 
 ## Build
 

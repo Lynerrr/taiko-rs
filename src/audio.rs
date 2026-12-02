@@ -58,6 +58,10 @@ pub enum Sfx {
     MedalOni,
     /// A secret medal.
     MedalUra,
+    /// The lobby calls for the player: everyone's ready (to the host), everyone waits for them.
+    LobbyCall,
+    /// The lobby's match is starting.
+    MatchStart,
 }
 
 impl Sfx {
@@ -88,7 +92,7 @@ impl From<crate::game::Sound> for Sfx {
 }
 
 /// One sound per `Sfx`.
-pub type Sounds = [Arc<[f32]>; 12];
+pub type Sounds = [Arc<[f32]>; 14];
 
 enum Cmd {
     /// `base`: the song frame the track's first sample belongs at (a partial decode).
@@ -152,9 +156,267 @@ struct Stamp {
     epoch: u64,
 }
 
-pub struct Engine {
-    _stream: cpal::Stream,
+/// Initial delay before retrying a failed audio stream rebuild.
+const RECOVERY_INITIAL_BACKOFF: Duration = Duration::from_millis(100);
+/// Maximum delay between consecutive failed rebuild attempts.
+const RECOVERY_MAX_BACKOFF: Duration = Duration::from_secs(4);
+/// How long the audio callback must stay silent while polled in the foreground before assuming
+/// the stream silently stopped without firing an error callback.
+const CALLBACK_STALL_TIMEOUT: Duration = Duration::from_millis(750);
+
+/// Whether a cpal stream error means the output stream is dead and must be rebuilt.
+/// Non-fatal notices (`RealtimeDenied`, `Xrun`, `DeviceChanged`) leave the stream running.
+fn is_fatal_stream_error(kind: cpal::ErrorKind) -> bool {
+    !matches!(
+        kind,
+        cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged
+    )
+}
+
+/// Tracks stream health, stall detection, and exponential backoff for rebuilding a dead stream.
+struct StreamRecovery {
+    needs_rebuild: bool,
+    next_retry: Option<Instant>,
+    backoff: Duration,
+    last_callbacks: u64,
+    stalled_since: Option<Instant>,
+}
+
+impl StreamRecovery {
+    fn new() -> Self {
+        Self {
+            needs_rebuild: false,
+            next_retry: None,
+            backoff: RECOVERY_INITIAL_BACKOFF,
+            last_callbacks: 0,
+            stalled_since: None,
+        }
+    }
+
+    /// Resets retry backoff and the stall timer when returning from background, so a stream that
+    /// died while suspended recovers on the first foreground frame.
+    fn on_resume(&mut self) {
+        self.next_retry = None;
+        self.backoff = RECOVERY_INITIAL_BACKOFF;
+        self.stalled_since = None;
+    }
+
+    /// Advances health tracking for the current frame and returns true if the stream should be
+    /// rebuilt now.
+    fn should_rebuild(&mut self, now: Instant, error_flagged: bool, callbacks: u64) -> bool {
+        if error_flagged {
+            self.needs_rebuild = true;
+        } else if !self.needs_rebuild {
+            if callbacks != self.last_callbacks {
+                self.last_callbacks = callbacks;
+                self.stalled_since = None;
+            } else {
+                let since = *self.stalled_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= CALLBACK_STALL_TIMEOUT {
+                    self.needs_rebuild = true;
+                }
+            }
+        }
+        if !self.needs_rebuild {
+            return false;
+        }
+        self.next_retry.is_none_or(|at| now >= at)
+    }
+
+    fn on_rebuild_succeeded(&mut self) {
+        self.needs_rebuild = false;
+        self.next_retry = None;
+        self.backoff = RECOVERY_INITIAL_BACKOFF;
+        self.last_callbacks = 0;
+        self.stalled_since = None;
+    }
+
+    fn on_rebuild_failed(&mut self, now: Instant) {
+        self.needs_rebuild = true;
+        self.next_retry = Some(now + self.backoff);
+        self.backoff = (self.backoff * 2).min(RECOVERY_MAX_BACKOFF);
+    }
+}
+
+/// Shadow of the mixer's playback state, kept off the audio thread so a rebuilt stream can pick
+/// up the active song, position, pause state and custom hitsounds seamlessly.
+struct PlaybackState {
+    track: Option<Arc<Track>>,
+    base: i64,
+    anchor_frame: i64,
+    anchor_at: Instant,
+    paused: bool,
+    epoch: u64,
+    sounds: Option<Arc<Sounds>>,
+}
+
+impl PlaybackState {
+    fn new(now: Instant) -> Self {
+        Self {
+            track: None,
+            base: 0,
+            anchor_frame: 0,
+            anchor_at: now,
+            paused: false,
+            epoch: 0,
+            sounds: None,
+        }
+    }
+}
+
+/// Song frame a rebuilt mixer should resume from at `now`.
+fn resume_frame(playback: &PlaybackState, stamp: Stamp, rate: u32, now: Instant) -> i64 {
+    if playback.paused {
+        return if stamp.epoch == playback.epoch {
+            stamp.frame
+        } else {
+            playback.anchor_frame
+        };
+    }
+    let (base_frame, since) = if stamp.playing && stamp.epoch == playback.epoch {
+        (stamp.frame, now.saturating_duration_since(stamp.at))
+    } else {
+        (
+            playback.anchor_frame,
+            now.saturating_duration_since(playback.anchor_at),
+        )
+    };
+    base_frame + (since.as_secs_f64() * rate as f64).round() as i64
+}
+
+/// State seeded into a newly built `Mixer` when recovering from a lost stream.
+struct InitialMixer {
+    track: Option<Arc<Track>>,
+    base: i64,
+    frame: i64,
+    paused: bool,
+    epoch: u64,
+    sounds: Option<Arc<Sounds>>,
+    focus: f32,
+}
+
+struct OpenedStream {
+    stream: cpal::Stream,
     commands: Sender<Cmd>,
+    broken: Arc<AtomicBool>,
+    callbacks: Arc<AtomicU64>,
+    rate: u32,
+    description: String,
+    device_name: String,
+}
+
+fn open_output_stream(
+    buffer_frames: u32,
+    preferred_rate: Option<u32>,
+    stamp: Arc<Mutex<Stamp>>,
+    volume: Arc<[AtomicU32; 3]>,
+    initial: Option<&InitialMixer>,
+) -> Result<OpenedStream, String> {
+    let host = pick_host();
+    let device = host
+        .default_output_device()
+        .ok_or("no audio output device")?;
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let default_rate = supported.sample_rate();
+    let channels = supported.channels() as usize;
+    let sample_format = supported.sample_format();
+    let make_config = |rate: u32| {
+        let mut config: StreamConfig = supported.config();
+        config.sample_rate = rate;
+        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            config.buffer_size = cpal::BufferSize::Fixed(buffer_frames.clamp(*min, *max));
+        }
+        config
+    };
+
+    struct RawStream {
+        stream: cpal::Stream,
+        commands: Sender<Cmd>,
+        garbage: Receiver<Garbage>,
+        broken: Arc<AtomicBool>,
+        callbacks: Arc<AtomicU64>,
+    }
+
+    let open = |config: StreamConfig| -> Result<RawStream, String> {
+        let (commands, command_rx) = mpsc::channel();
+        let (garbage_tx, garbage) = mpsc::channel();
+        let broken = Arc::new(AtomicBool::new(false));
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let mixer = Mixer::new(
+            command_rx,
+            garbage_tx,
+            stamp.clone(),
+            volume.clone(),
+            callbacks.clone(),
+            config.sample_rate,
+            channels,
+            initial,
+        );
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer, broken.clone()),
+            cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer, broken.clone()),
+            cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer, broken.clone()),
+            cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer, broken.clone()),
+            other => Err(format!("unsupported sample format {other}")),
+        }?;
+        Ok(RawStream {
+            stream,
+            commands,
+            garbage,
+            broken,
+            callbacks,
+        })
+    };
+
+    let open_with_fallback = |mut config: StreamConfig| match open(config) {
+        Ok(v) => Ok((v, config)),
+        Err(e) if config.buffer_size != cpal::BufferSize::Default => {
+            eprintln!("fixed audio buffer rejected ({e}), using device default");
+            config.buffer_size = cpal::BufferSize::Default;
+            open(config).map(|v| (v, config))
+        }
+        Err(e) => Err(e),
+    };
+
+    let target_rate = preferred_rate.unwrap_or(default_rate);
+    let (raw, config) = match open_with_fallback(make_config(target_rate)) {
+        Ok(v) => v,
+        Err(_) if target_rate != default_rate => open_with_fallback(make_config(default_rate))?,
+        Err(e) => return Err(e),
+    };
+    raw.stream.play().map_err(|e| e.to_string())?;
+    free_garbage_off_thread(raw.garbage);
+
+    let description = format!(
+        "{:?} {} Hz, {} ch, buffer {:?}",
+        host.id(),
+        config.sample_rate,
+        channels,
+        config.buffer_size
+    );
+    let device_name = device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_default();
+    Ok(OpenedStream {
+        stream: raw.stream,
+        commands: raw.commands,
+        broken: raw.broken,
+        callbacks: raw.callbacks,
+        rate: config.sample_rate,
+        description,
+        device_name,
+    })
+}
+
+pub struct Engine {
+    stream: Option<cpal::Stream>,
+    stream_broken: Arc<AtomicBool>,
+    callback_count: Arc<AtomicU64>,
+    commands: Mutex<Sender<Cmd>>,
+    playback: Mutex<PlaybackState>,
+    recovery: StreamRecovery,
+    buffer_frames: u32,
     stamp: Arc<Mutex<Stamp>>,
     /// The last Play / Seek sent.
     epoch: AtomicU64,
@@ -165,22 +427,11 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(buffer_frames: u32) -> Result<Engine, String> {
-        let host = pick_host();
-        let device = host
-            .default_output_device()
-            .ok_or("no audio output device")?;
-        let supported = device.default_output_config().map_err(|e| e.to_string())?;
-        let rate = supported.sample_rate();
-        let channels = supported.channels() as usize;
-        let mut config: StreamConfig = supported.config();
-        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
-            config.buffer_size = cpal::BufferSize::Fixed(buffer_frames.clamp(*min, *max));
-        }
-
+        let now = Instant::now();
         let stamp = Arc::new(Mutex::new(Stamp {
             playing: false,
             frame: 0,
-            at: Instant::now(),
+            at: now,
             latency: Duration::ZERO,
             reported: Duration::ZERO,
             settled: false,
@@ -191,46 +442,14 @@ impl Engine {
             AtomicU32::new(1.0f32.to_bits()),
             AtomicU32::new(1.0f32.to_bits()),
         ]);
-        let sample_format = supported.sample_format();
-        let open = |config: StreamConfig| -> Result<(cpal::Stream, Sender<Cmd>, Receiver<Garbage>), String> {
-            let (commands, command_rx) = mpsc::channel();
-            let (garbage_tx, garbage) = mpsc::channel();
-            let mixer = Mixer::new(command_rx, garbage_tx, stamp.clone(), volume.clone(), rate, channels);
-            let stream = match sample_format {
-                cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer),
-                cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer),
-                cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer),
-                cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer),
-                other => Err(format!("unsupported sample format {other}")),
-            }?;
-            Ok((stream, commands, garbage))
-        };
-        let (stream, commands, garbage) = match open(config) {
-            Ok(v) => v,
-            Err(e) if config.buffer_size != cpal::BufferSize::Default => {
-                eprintln!("fixed audio buffer rejected ({e}), using device default");
-                config.buffer_size = cpal::BufferSize::Default;
-                open(config)?
-            }
-            Err(e) => return Err(e),
-        };
-        stream.play().map_err(|e| e.to_string())?;
-
-        let description = format!(
-            "{:?} {} Hz, {} ch, buffer {:?}",
-            host.id(),
-            rate,
-            channels,
-            config.buffer_size
-        );
+        let opened = open_output_stream(buffer_frames, None, stamp.clone(), volume.clone(), None)?;
         if crate::audiolog::start() {
-            let name = device
-                .description()
-                .map(|d| d.name().to_string())
-                .unwrap_or_default();
-            crate::audiolog::line(&format!("audio {description} device={name}"));
+            crate::audiolog::line(&format!(
+                "audio {} device={}",
+                opened.description, opened.device_name
+            ));
             let stamp = Arc::downgrade(&stamp);
-            crate::audiolog::every(rate, move || {
+            crate::audiolog::every(opened.rate, move || {
                 let latest = *stamp.upgrade()?.lock().ok()?;
                 Some(format!(
                     "clock playing={} frame={} latency_ms={:.3}",
@@ -240,16 +459,88 @@ impl Engine {
                 ))
             });
         }
-        free_garbage_off_thread(garbage);
         Ok(Engine {
-            _stream: stream,
-            commands,
+            stream: Some(opened.stream),
+            stream_broken: opened.broken,
+            callback_count: opened.callbacks,
+            commands: Mutex::new(opened.commands),
+            playback: Mutex::new(PlaybackState::new(now)),
+            recovery: StreamRecovery::new(),
+            buffer_frames,
             stamp,
             epoch: AtomicU64::new(0),
             volume,
-            rate,
-            description,
+            rate: opened.rate,
+            description: opened.description,
         })
+    }
+
+    fn send(&self, cmd: Cmd) {
+        let _ = self
+            .commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(cmd);
+    }
+
+    /// Called when returning from background (e.g. Android `onResume`) so any stream lost while
+    /// suspended recovers on the first foreground frame without waiting out prior backoff.
+    pub fn on_resume(&mut self) {
+        self.recovery.on_resume();
+    }
+
+    /// Checks whether the output stream has failed or silently stalled and rebuilds it with
+    /// exponential backoff, preserving the active track, position, pause state and hitsounds.
+    /// Returns true if a rebuild succeeded on this call.
+    pub fn poll_recovery(&mut self, now: Instant) -> bool {
+        let error_flagged = self.stream.is_none() || self.stream_broken.load(Ordering::Acquire);
+        let callbacks = self.callback_count.load(Ordering::Relaxed);
+        if !self.recovery.should_rebuild(now, error_flagged, callbacks) {
+            return false;
+        }
+        let initial = {
+            let playback = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
+            InitialMixer {
+                track: playback.track.clone(),
+                base: playback.base,
+                frame: resume_frame(&playback, stamp, self.rate, now),
+                paused: playback.paused,
+                epoch: playback.epoch,
+                sounds: playback.sounds.clone(),
+                focus: f32::from_bits(self.volume[2].load(Ordering::Relaxed)),
+            }
+        };
+        // Close the broken stream before opening the replacement (AAudio / WASAPI can reject a
+        // new stream while the old one is still held).
+        self.stream = None;
+        match open_output_stream(
+            self.buffer_frames,
+            Some(self.rate),
+            self.stamp.clone(),
+            self.volume.clone(),
+            Some(&initial),
+        ) {
+            Ok(opened) => {
+                *self.commands.lock().unwrap_or_else(|e| e.into_inner()) = opened.commands;
+                self.stream = Some(opened.stream);
+                self.stream_broken = opened.broken;
+                self.callback_count = opened.callbacks;
+                self.rate = opened.rate;
+                self.description = opened.description;
+                self.recovery.on_rebuild_succeeded();
+                eprintln!(
+                    "audio stream recovered: {} device={}",
+                    self.description, opened.device_name
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!("audio stream recovery failed: {e}");
+                self.recovery.on_rebuild_failed(now);
+                false
+            }
+        }
     }
 
     pub fn play(&self, track: Arc<Track>, start_ms: f64) {
@@ -259,47 +550,77 @@ impl Engine {
     /// Plays part of a song: `base` is the song frame the track's first sample belongs at.
     pub fn play_part(&self, track: Arc<Track>, base: i64, start_ms: f64) {
         let start_frame = (start_ms / 1000.0 * self.rate as f64).round() as i64;
-        self.jump(Cmd::Play {
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.track = Some(track.clone());
+            p.base = base;
+            p.anchor_frame = start_frame;
+            p.anchor_at = Instant::now();
+            p.paused = false;
+            p.epoch = epoch;
+        }
+        self.send(Cmd::Play {
             track,
             start_frame,
             base,
         });
-    }
-
-    /// Sends a command that moves the play position. Until the callback has applied it, the stamp
-    /// still describes the old position (the previous song, or where a retried play had got to),
-    /// so `position_ms` reports nothing rather than that.
-    fn jump(&self, cmd: Cmd) {
-        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.commands.send(cmd);
-        let _ = self.commands.send(Cmd::Epoch(epoch));
+        self.send(Cmd::Epoch(epoch));
     }
 
     /// Swaps in another decode of the playing song (the full one for a part), seamlessly.
     pub fn swap(&self, track: Arc<Track>, base: i64) {
-        let _ = self.commands.send(Cmd::Swap { track, base });
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.track = Some(track.clone());
+            p.base = base;
+        }
+        self.send(Cmd::Swap { track, base });
     }
 
     pub fn seek(&self, ms: f64) {
-        self.jump(Cmd::Seek((ms / 1000.0 * self.rate as f64).round() as i64));
+        let frame = (ms / 1000.0 * self.rate as f64).round() as i64;
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.anchor_frame = frame;
+            p.anchor_at = Instant::now();
+            p.epoch = epoch;
+        }
+        self.send(Cmd::Seek(frame));
+        self.send(Cmd::Epoch(epoch));
     }
 
     pub fn stop(&self) {
-        let _ = self.commands.send(Cmd::Stop);
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.track = None;
+            p.paused = false;
+        }
+        self.send(Cmd::Stop);
     }
 
     /// The next song played fades in over `in_ms` while the one playing now fades out over
     /// `out_ms` (a full decode; a streamed song is cut as usual).
     pub fn crossfade_next(&self, out_ms: f64, in_ms: f64) {
         let frames = |ms: f64| (ms.max(0.0) / 1000.0 * self.rate as f64).round() as u32;
-        let _ = self
-            .commands
-            .send(Cmd::Crossfade(frames(out_ms), frames(in_ms)));
+        self.send(Cmd::Crossfade(frames(out_ms), frames(in_ms)));
     }
 
     /// Freezes the song where it is (output goes silent; hitsounds still play).
     pub fn set_paused(&self, paused: bool) {
-        let _ = self.commands.send(Cmd::Pause(paused));
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            if paused && !p.paused {
+                let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
+                p.anchor_frame = resume_frame(&p, stamp, self.rate, Instant::now());
+                p.paused = true;
+            } else if !paused && p.paused {
+                p.anchor_at = Instant::now();
+                p.paused = false;
+            }
+        }
+        self.send(Cmd::Pause(paused));
     }
 
     pub fn sfx(&self, s: Sfx) {
@@ -308,7 +629,7 @@ impl Engine {
 
     /// Plays a sound at `volume` times the hitsound volume (1 = as recorded, more boosts it).
     pub fn sfx_at(&self, s: Sfx, volume: f32) {
-        let _ = self.commands.send(Cmd::Sfx(s, volume));
+        self.send(Cmd::Sfx(s, volume));
     }
 
     /// Plays a sound when the song reaches `song_ms` (the units of `position_ms`), so that it is
@@ -316,12 +637,16 @@ impl Engine {
     /// passed plays at once. Dropped by a seek, pause, restart or stop.
     pub fn sfx_at_song(&self, s: Sfx, volume: f32, song_ms: f64) {
         let frame = (song_ms / 1000.0 * self.rate as f64).round() as i64;
-        let _ = self.commands.send(Cmd::SfxAt(frame, s, volume));
+        self.send(Cmd::SfxAt(frame, s, volume));
     }
 
     /// Hands over prepared mono samples at the device rate without rebuilding them here.
     pub fn set_hitsounds(&self, sounds: Arc<Sounds>) {
-        let _ = self.commands.send(Cmd::Sounds(sounds));
+        self.playback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sounds = Some(sounds.clone());
+        self.send(Cmd::Sounds(sounds));
     }
 
     pub fn set_volume(&self, music: f32, effects: f32) {
@@ -337,7 +662,7 @@ impl Engine {
 
     /// The output latency (ms) the clock goes by, and what the stream reports.
     pub fn latencies_ms(&self) -> (f64, f64) {
-        let stamp = *self.stamp.lock().unwrap();
+        let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         (
             stamp.latency.as_secs_f64() * 1000.0,
             stamp.reported.as_secs_f64() * 1000.0,
@@ -347,13 +672,16 @@ impl Engine {
     /// Whether `latencies_ms().0` is done changing for this stream (the first second or so of a
     /// stream it moves about while it starts up).
     pub fn latency_settled(&self) -> bool {
-        self.stamp.lock().unwrap().settled
+        self.stamp.lock().unwrap_or_else(|e| e.into_inner()).settled
     }
 
-    /// Song position (ms) audible at `now`. None while nothing plays, and until the callback has
-    /// applied the last Play / Seek.
+    /// Song position (ms) audible at `now`. None while nothing plays, while the stream is broken
+    /// or recovering, and until the callback has applied the last Play / Seek.
     pub fn position_ms(&self, now: Instant) -> Option<f64> {
-        let stamp = *self.stamp.lock().unwrap();
+        if self.stream.is_none() || self.stream_broken.load(Ordering::Acquire) {
+            return None;
+        }
+        let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         if !stamp.playing || stamp.epoch != self.epoch.load(Ordering::Relaxed) {
             return None;
         }
@@ -379,6 +707,7 @@ fn build<T>(
     device: &cpal::Device,
     config: StreamConfig,
     mut mixer: Mixer,
+    stream_broken: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
@@ -387,7 +716,12 @@ where
         .build_output_stream(
             config,
             move |out: &mut [T], callback: &OutputCallbackInfo| mixer.render(out, callback),
-            |e| eprintln!("audio stream error: {e}"),
+            move |e| {
+                eprintln!("audio stream error: {e}");
+                if is_fatal_stream_error(e.kind()) {
+                    stream_broken.store(true, Ordering::Release);
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())
@@ -483,6 +817,7 @@ struct Mixer {
     garbage: Sender<Garbage>,
     stamp: Arc<Mutex<Stamp>>,
     volume: Arc<[AtomicU32; 3]>,
+    callback_count: Arc<AtomicU64>,
     channels: usize,
     rate: u32,
     steady: SteadyLatency,
@@ -534,34 +869,40 @@ fn focus_step(at: f32, to: f32, secs: f32) -> f32 {
 }
 
 impl Mixer {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         commands: Receiver<Cmd>,
         garbage: Sender<Garbage>,
         stamp: Arc<Mutex<Stamp>>,
         volume: Arc<[AtomicU32; 3]>,
+        callback_count: Arc<AtomicU64>,
         rate: u32,
         channels: usize,
+        initial: Option<&InitialMixer>,
     ) -> Mixer {
-        let sounds = Arc::new(hitsound_set(rate, Custom::default()));
+        let sounds = initial
+            .and_then(|i| i.sounds.clone())
+            .unwrap_or_else(|| Arc::new(hitsound_set(rate, Custom::default())));
         Mixer {
             commands,
             garbage,
             stamp,
             volume,
+            callback_count,
             channels,
             rate,
             steady: SteadyLatency::new(),
-            track: None,
-            base: 0,
-            frame: 0,
-            epoch: 0,
-            paused: false,
+            track: initial.and_then(|i| i.track.clone()),
+            base: initial.map_or(0, |i| i.base),
+            frame: initial.map_or(0, |i| i.frame),
+            epoch: initial.map_or(0, |i| i.epoch),
+            paused: initial.is_some_and(|i| i.paused),
             stream_buf: vec![0.0; 1 << 16],
             voices: Vec::with_capacity(64),
             pending: Vec::with_capacity(PENDING_CAPACITY),
             sounds,
             limiter: Limiter::new(rate),
-            focus: 1.0,
+            focus: initial.map_or(1.0, |i| i.focus),
             fade_next: None,
             outgoing: None,
             fade_in: (0, 0),
@@ -748,6 +1089,7 @@ impl Mixer {
         out: &mut [T],
         callback: &OutputCallbackInfo,
     ) {
+        self.callback_count.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
         while let Ok(cmd) = self.commands.try_recv() {
             self.apply(cmd);
@@ -1090,7 +1432,174 @@ mod tests {
             AtomicU32::new(1),
             AtomicU32::new(1.0f32.to_bits()),
         ]);
-        Mixer::new(command_rx, garbage_tx, stamp, volume, 48_000, 2)
+        let callbacks = Arc::new(AtomicU64::new(0));
+        Mixer::new(
+            command_rx, garbage_tx, stamp, volume, callbacks, 48_000, 2, None,
+        )
+    }
+
+    #[test]
+    fn fatal_stream_errors_trigger_recovery_while_notices_do_not() {
+        assert!(is_fatal_stream_error(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(is_fatal_stream_error(cpal::ErrorKind::StreamInvalidated));
+        assert!(is_fatal_stream_error(cpal::ErrorKind::HostUnavailable));
+        assert!(is_fatal_stream_error(cpal::ErrorKind::BackendError));
+        assert!(!is_fatal_stream_error(cpal::ErrorKind::RealtimeDenied));
+        assert!(!is_fatal_stream_error(cpal::ErrorKind::Xrun));
+        assert!(!is_fatal_stream_error(cpal::ErrorKind::DeviceChanged));
+    }
+
+    #[test]
+    fn stream_recovery_backs_off_on_failures_and_resets_on_resume_or_success() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = StreamRecovery::new();
+
+        // Healthy callbacks advancing never trigger a rebuild.
+        assert!(!r.should_rebuild(at(0), false, 1));
+        assert!(!r.should_rebuild(at(100), false, 10));
+        assert!(!r.should_rebuild(at(1000), false, 100));
+
+        // Fatal error triggers an immediate rebuild attempt.
+        assert!(r.should_rebuild(at(1010), true, 100));
+        r.on_rebuild_failed(at(1010));
+
+        // Exponential backoff: 100 ms, then 200 ms, then 400 ms... capped at 4 s.
+        assert!(!r.should_rebuild(at(1099), true, 100));
+        assert!(r.should_rebuild(at(1110), true, 100));
+        r.on_rebuild_failed(at(1110));
+        assert!(!r.should_rebuild(at(1309), true, 100));
+        assert!(r.should_rebuild(at(1310), true, 100));
+        r.on_rebuild_failed(at(1310));
+        assert!(!r.should_rebuild(at(1700), true, 100));
+
+        // Returning from background clears pending backoff so recovery runs immediately.
+        r.on_resume();
+        assert!(r.should_rebuild(at(1701), true, 100));
+        r.on_rebuild_succeeded();
+
+        // After success, healthy stream does not rebuild again.
+        assert!(!r.should_rebuild(at(1720), false, 1));
+    }
+
+    #[test]
+    fn stream_recovery_detects_silent_callback_stall_without_false_positives_on_sleep() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = StreamRecovery::new();
+
+        assert!(!r.should_rebuild(at(0), false, 5));
+        // A long gap (e.g. device sleep) where the first wake frame sees the old count and the
+        // next frame sees callbacks advancing again must not trigger a rebuild.
+        assert!(!r.should_rebuild(at(60_000), false, 5));
+        assert!(!r.should_rebuild(at(60_016), false, 6));
+
+        // Genuine stall: callbacks stay stuck past CALLBACK_STALL_TIMEOUT.
+        assert!(!r.should_rebuild(at(60_100), false, 6));
+        assert!(!r.should_rebuild(at(60_849), false, 6));
+        assert!(r.should_rebuild(at(60_850), false, 6));
+    }
+
+    #[test]
+    fn resume_frame_preserves_paused_playing_and_unapplied_positions() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let rate = 48_000;
+        let stamp = Stamp {
+            playing: true,
+            frame: 48_000,
+            at: t0,
+            latency: Duration::ZERO,
+            reported: Duration::ZERO,
+            settled: true,
+            epoch: 3,
+        };
+
+        // Paused mid-song (e.g. minimized during pause, headphones replugged): exact frame kept.
+        let paused = PlaybackState {
+            track: Some(silence(rate as usize * 5)),
+            base: 0,
+            anchor_frame: 96_000,
+            anchor_at: t0,
+            paused: true,
+            epoch: 3,
+            sounds: None,
+        };
+        assert_eq!(resume_frame(&paused, stamp, rate, at(30_000)), 48_000);
+
+        // Playing when stream broke: advances by elapsed wall time from the last stamp.
+        let playing_state = PlaybackState {
+            paused: false,
+            ..paused
+        };
+        assert_eq!(resume_frame(&playing_state, stamp, rate, at(250)), 60_000);
+
+        // Play/Seek issued while the stream was already dead (epoch mismatch): uses anchor.
+        let unapplied = PlaybackState {
+            track: Some(silence(rate as usize * 5)),
+            base: 0,
+            anchor_frame: 12_000,
+            anchor_at: at(100),
+            paused: false,
+            epoch: 4,
+            sounds: None,
+        };
+        assert_eq!(resume_frame(&unapplied, stamp, rate, at(350)), 24_000);
+    }
+
+    #[test]
+    fn rebuilt_mixer_inherits_track_position_pause_epoch_and_hitsounds() {
+        let (_tx, command_rx) = mpsc::channel();
+        let (garbage_tx, _garbage) = mpsc::channel();
+        let stamp = Arc::new(Mutex::new(Stamp {
+            playing: false,
+            frame: 0,
+            at: Instant::now(),
+            latency: Duration::ZERO,
+            reported: Duration::ZERO,
+            settled: false,
+            epoch: 0,
+        }));
+        let volume = Arc::new([
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(0.5f32.to_bits()),
+        ]);
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let track = silence(48_000);
+        let custom_sounds = Arc::new(hitsound_set(
+            48_000,
+            Custom {
+                don: Some(vec![0.42]),
+                ..Default::default()
+            },
+        ));
+        let initial = InitialMixer {
+            track: Some(track.clone()),
+            base: 100,
+            frame: 24_000,
+            paused: true,
+            epoch: 9,
+            sounds: Some(custom_sounds.clone()),
+            focus: 0.5,
+        };
+        let m = Mixer::new(
+            command_rx,
+            garbage_tx,
+            stamp,
+            volume,
+            callbacks,
+            48_000,
+            2,
+            Some(&initial),
+        );
+        assert!(Arc::ptr_eq(m.track.as_ref().unwrap(), &track));
+        assert_eq!(m.base, 100);
+        assert_eq!(m.frame, 24_000);
+        assert!(m.paused);
+        assert_eq!(m.epoch, 9);
+        assert!(Arc::ptr_eq(&m.sounds, &custom_sounds));
+        assert_eq!(m.focus, 0.5);
     }
 
     fn silence(frames: usize) -> Arc<Track> {
@@ -1923,6 +2432,8 @@ pub fn hitsound_set(rate: u32, custom: Custom) -> Sounds {
             muzukashii,
             oni,
             ura,
+            bells(rate, &LOBBY_CALL, 0.7),
+            bells(rate, &MATCH_START, 0.9),
         ]
         .map(Arc::from);
         let value = Arc::new(Builtin {
@@ -1988,10 +2499,21 @@ fn screech(rate: u32) -> Vec<f32> {
 /// A friend's message: two soft bell notes going up a fourth (E6, A6), made up rather than
 /// sampled.
 fn chime(rate: u32) -> Vec<f32> {
+    bells(rate, &[(0.0, 1318.5), (0.09, 1760.0)], 0.6)
+}
+
+/// The lobby calling: a major triad going up (C6, E6, G6), brighter than a message's chime so
+/// it's heard as something to act on.
+const LOBBY_CALL: [(f32, f32); 3] = [(0.0, 1046.5), (0.08, 1318.5), (0.16, 1568.0)];
+/// A match starting: a low G, then the C an octave and a half up.
+const MATCH_START: [(f32, f32); 2] = [(0.0, 784.0), (0.14, 2093.0)];
+
+/// Soft bell notes, each (start in seconds, frequency in Hz), over `len` seconds.
+fn bells(rate: u32, notes: &[(f32, f32)], len: f32) -> Vec<f32> {
     use std::f32::consts::TAU;
     let sr = rate as f32;
-    let mut out = vec![0.0f32; (sr * 0.6) as usize];
-    for (start, freq) in [(0.0, 1318.5), (0.09, 1760.0)] {
+    let mut out = vec![0.0f32; (sr * len) as usize];
+    for &(start, freq) in notes {
         let from = (start * sr) as usize;
         for (i, o) in out[from..].iter_mut().enumerate() {
             let t = i as f32 / sr;
@@ -2505,18 +3027,23 @@ pub fn change_speed(
     }
 }
 
-/// The stretch's search works on a mono copy decimated this many times, refined at full rate.
+/// The stretch's search works on a stereo copy decimated this many times, refined at full rate.
 pub(crate) const DEC: usize = 4;
 /// How much of each grain's error from `nominal` the search leans against (see `Grains::lean`).
 const LEAN: f64 = 0.15;
 
-/// `input` as the stretch's search wants it: frame pairs averaged to mono, `DEC` frames to a value.
-pub(crate) fn coarse_of(input: &[f32]) -> Vec<f32> {
+/// `input` as the stretch's search wants it: interleaved stereo averaged `DEC` frames to a pair.
+pub(crate) fn coarse_of(input: &[f32]) -> Vec<[f32; 2]> {
     input
         .chunks(2 * DEC)
         .map(|c| {
-            let n = c.len() / 2;
-            (0..n).map(|i| 0.5 * (c[2 * i] + c[2 * i + 1])).sum::<f32>() / n as f32
+            let n = (c.len() / 2).max(1) as f32;
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            for f in c.as_chunks::<2>().0 {
+                l += f[0];
+                r += f[1];
+            }
+            [l / n, r / n]
         })
         .collect()
 }
@@ -2527,50 +3054,62 @@ pub(crate) struct Heard<'a> {
     pub input: &'a [f32],
     pub base: usize,
     pub frames: usize,
-    pub coarse: &'a [f32],
+    pub coarse: &'a [[f32; 2]],
     pub coarse_base: usize,
 }
 
 impl Heard<'_> {
-    fn mono(&self, i: usize) -> f32 {
-        let at = (i - self.base) * 2;
-        0.5 * (self.input[at] + self.input[at + 1])
-    }
-
-    fn coarse_at(&self, i: usize) -> f32 {
-        self.coarse[i - self.coarse_base]
-    }
-
     fn coarse_end(&self) -> usize {
         self.coarse_base + self.coarse.len()
     }
 
-    /// How alike two stretches of the coarse copy are, and the second one's energy.
-    fn corr(&self, a: usize, b: usize, len: usize) -> (f32, f64) {
-        let (mut s, mut e) = (0.0f32, 0.0f64);
-        for i in 0..len {
-            let v = self.coarse_at(b + i);
-            s += self.coarse_at(a + i) * v;
-            e += f64::from(v) * f64::from(v);
+    /// Dot product `sum(a * b)` and second-slice energy `sum(b * b)` accumulated across 4 lanes so
+    /// LLVM vectorizes both coarse and fine stereo correlation loops.
+    fn dot_and_energy(a: &[f32], b: &[f32]) -> (f64, f64) {
+        let (ac, ar) = a.as_chunks::<4>();
+        let (bc, br) = b.as_chunks::<4>();
+        let (mut s, mut e) = ([0.0f32; 4], [0.0f32; 4]);
+        for (av, bv) in ac.iter().zip(bc) {
+            for k in 0..4 {
+                s[k] += av[k] * bv[k];
+                e[k] += bv[k] * bv[k];
+            }
         }
-        (s, e)
+        let mut sum = f64::from(s[0] + s[1] + s[2] + s[3]);
+        let mut eng = f64::from(e[0] + e[1] + e[2] + e[3]);
+        for (&av, &bv) in ar.iter().zip(br) {
+            sum += f64::from(av) * f64::from(bv);
+            eng += f64::from(bv) * f64::from(bv);
+        }
+        (sum, eng)
     }
 
-    /// The same on the song itself, every other frame.
-    fn fine_corr(&self, a: usize, b: usize, len: usize) -> f32 {
-        let mut s = 0.0f32;
-        let mut i = 0;
-        while i < len {
-            s += self.mono(a + i) * self.mono(b + i);
-            i += 2;
-        }
-        s
+    /// Stereo dot product and second-window energy on the coarse copy.
+    fn corr(&self, a: usize, b: usize, len: usize) -> (f64, f64) {
+        let a_off = a - self.coarse_base;
+        let b_off = b - self.coarse_base;
+        Self::dot_and_energy(
+            self.coarse[a_off..a_off + len].as_flattened(),
+            self.coarse[b_off..b_off + len].as_flattened(),
+        )
+    }
+
+    /// Full-rate stereo dot product and second-window energy over every frame in the overlap.
+    fn fine_corr(&self, a: usize, b: usize, len: usize) -> (f64, f64) {
+        let a_off = (a - self.base) * 2;
+        let b_off = (b - self.base) * 2;
+        let samples = len * 2;
+        Self::dot_and_energy(
+            &self.input[a_off..a_off + samples],
+            &self.input[b_off..b_off + samples],
+        )
     }
 }
 
 /// WSOLA time stretch of interleaved stereo, a grain at a time: overlap-adds Hann-windowed ~40 ms
 /// grains, choosing each grain's source position within +-8 ms of the search centre (itself up to
-/// 8 ms from `nominal`, see `lean`) so its waveform lines up with the previous grain. `in_of` maps an output frame to the input frame that should sound there.
+/// 8 ms from `nominal`, see `lean`) so its waveform lines up with the previous grain. `in_of` maps
+/// an output frame to the input frame that should sound there.
 pub(crate) struct Grains {
     pub win: usize,
     pub hop_out: usize,
@@ -2578,9 +3117,8 @@ pub(crate) struct Grains {
     window: Vec<f32>,
     prev: Option<usize>,
     lean: f64,
-    /// The next grain, and the first there was.
+    /// The next grain.
     pub k: usize,
-    first: usize,
 }
 
 impl Grains {
@@ -2597,7 +3135,6 @@ impl Grains {
             prev: None,
             lean: 0.0,
             k: first,
-            first,
         }
     }
 
@@ -2628,60 +3165,89 @@ impl Grains {
         }
         // Candidates nearest `nominal` first, so ties (silence) keep the grain on time.
         let around = |centre: usize, lo: usize, hi: usize| {
-            (0..=(hi - lo))
-                .flat_map(move |d| [centre.checked_sub(d), Some(centre + d)])
+            let max_d = centre.saturating_sub(lo).max(hi.saturating_sub(centre));
+            (0..=max_d)
+                .flat_map(move |d| {
+                    if d == 0 {
+                        [Some(centre), None]
+                    } else {
+                        [centre.checked_sub(d), Some(centre + d)]
+                    }
+                })
                 .flatten()
                 .filter(move |&c| c >= lo && c <= hi)
         };
-        let chosen = match self.prev {
-            None => nominal,
+        let (chosen, similarity) = match self.prev {
+            None => (nominal, 1.0f32),
             Some(p) => {
                 // Where the previous grain would naturally continue; find the candidate around
                 // `nominal` whose start looks most like it.
-                let target = p + hop_out;
+                let target = (p + hop_out).clamp(heard.base, frames.saturating_sub(hop_out));
                 // The search leans against where grains have been landing (see `lean`).
-                let centre = (nominal as f64 + self.lean).max(0.0) as usize;
-                let lo = centre.saturating_sub(search);
-                let hi = centre + search;
+                let centre = (nominal as f64 + self.lean).max(heard.base as f64) as usize;
+                let lo = centre.saturating_sub(search).max(heard.base);
+                let hi = (centre + search).min(frames - win);
                 let overlap = hop_out;
-                let (mut best, mut best_similarity) = (nominal, f32::MIN);
+                let (mut best, mut best_similarity) = (nominal.clamp(lo, hi), f64::NEG_INFINITY);
                 let len = overlap / DEC;
                 let at = target / DEC;
+                let rem = target % DEC;
                 let coarse_end = heard.coarse_end();
-                let loud_at = heard.corr(at, at, len).1.max(1e-12);
-                for cand in around(centre / DEC, lo / DEC, hi / DEC) {
-                    if (target + overlap) / DEC < coarse_end
-                        && (cand * DEC + overlap) / DEC < coarse_end
-                    {
-                        let (dot, loud) = heard.corr(at, cand, len);
-                        let similarity = dot / (loud_at * loud.max(1e-12)).sqrt() as f32;
-                        if similarity > best_similarity {
-                            best_similarity = similarity;
-                            best = cand * DEC;
+                if at >= heard.coarse_base && at + len <= coarse_end {
+                    let loud_at = heard.corr(at, at, len).1.max(1e-12);
+                    for cand in around(centre / DEC, lo / DEC, hi / DEC) {
+                        if cand >= heard.coarse_base && cand + len <= coarse_end {
+                            let (dot, loud) = heard.corr(at, cand, len);
+                            let sim = dot / (loud_at * loud.max(1e-12)).sqrt();
+                            if sim > best_similarity {
+                                best_similarity = sim;
+                                best = cand * DEC + rem;
+                            }
                         }
                     }
                 }
-                let (mut fine, mut fine_similarity) = (best, f32::MIN);
-                let fine_lo = best.saturating_sub(DEC);
-                for c in around(
-                    best,
-                    fine_lo,
-                    (best + DEC).min(frames - win - 1).max(fine_lo),
-                ) {
-                    let v = heard.fine_corr(target.min(frames - overlap - 1), c, overlap);
-                    if v > fine_similarity {
-                        fine_similarity = v;
+                let (mut fine, mut fine_similarity) = (best, f64::NEG_INFINITY);
+                let fine_lo = best.saturating_sub(DEC).max(heard.base);
+                let fine_hi = (best + DEC).min(frames - win).max(fine_lo);
+                let fine_loud_at = heard.fine_corr(target, target, overlap).1.max(1e-12);
+                for c in around(best.clamp(fine_lo, fine_hi), fine_lo, fine_hi) {
+                    let (dot, loud) = heard.fine_corr(target, c, overlap);
+                    let sim = dot / (fine_loud_at * loud.max(1e-12)).sqrt();
+                    if sim > fine_similarity {
+                        fine_similarity = sim;
                         fine = c;
                     }
                 }
-                fine
+                (fine, fine_similarity as f32)
             }
         };
         // The search reaches further than the check above allows for (it leans, and goes by the
         // hop, not the window): near the end of the song a grain must still fit.
-        let chosen = chosen.min(frames - win);
+        let chosen = chosen.clamp(heard.base, frames - win);
         let (input, base) = (heard.input, heard.base);
-        for (i, &weight) in self.window[..win].iter().enumerate() {
+        if self.prev.is_none() {
+            // No previous grain to crossfade from: copy the first half at unity gain so the track
+            // starts without a fade-in dip or a normalisation click.
+            for i in 0..hop_out {
+                let (to, from) = ((out_pos + i - out_base) * 2, (chosen + i - base) * 2);
+                out[to] = input[from];
+                out[to + 1] = input[from + 1];
+            }
+        } else {
+            // Scale the overlap by the inverse expected RMS of the Hann crossfade for this
+            // grain's correlation: unity when perfectly aligned (r = 1), equal-power when
+            // uncorrelated (r = 0), avoiding 50 Hz amplitude modulation on dense music.
+            let r = similarity.clamp(0.0, 1.0);
+            let dip = 2.0 * (1.0 - r);
+            for (i, &w) in self.window[..hop_out].iter().enumerate() {
+                let (to, from) = ((out_pos + i - out_base) * 2, (chosen + i - base) * 2);
+                let gain = 1.0 / (1.0 - dip * w * (1.0 - w)).sqrt();
+                out[to] = (out[to] + input[from] * w) * gain;
+                out[to + 1] = (out[to + 1] + input[from + 1] * w) * gain;
+            }
+        }
+        for (offset, &weight) in self.window[hop_out..win].iter().enumerate() {
+            let i = hop_out + offset;
             let (to, from) = ((out_pos + i - out_base) * 2, (chosen + i - base) * 2);
             out[to] += input[from] * weight;
             out[to + 1] += input[from + 1] * weight;
@@ -2695,25 +3261,6 @@ impl Grains {
         self.prev = Some(chosen);
         self.k += 1;
         true
-    }
-
-    /// Evens out output frames `from..to` of `out` (which starts at output frame `out_base`), once
-    /// every grain over them is in: what the windows over each add up to (`win` is two hops: two
-    /// at most).
-    pub fn normalise(&self, out: &mut [f32], out_base: usize, from: usize, to: usize) {
-        let (hop_out, win, k) = (self.hop_out, self.win, self.k);
-        for i in from..to {
-            let last = (i / hop_out).min(k.saturating_sub(1));
-            let n: f32 = (last.saturating_sub(1)..=last)
-                .filter(|&g| g >= self.first && g < k && g * hop_out <= i && i < g * hop_out + win)
-                .map(|g| self.window[i - g * hop_out])
-                .sum();
-            if n > 1e-3 {
-                let at = (i - out_base) * 2;
-                out[at] /= n;
-                out[at + 1] /= n;
-            }
-        }
     }
 }
 
@@ -2746,7 +3293,6 @@ fn time_stretch(
     }
     let used = (grains.k * grains.hop_out + grains.hop_out).min(out_frames);
     out.truncate(used * 2);
-    grains.normalise(&mut out, 0, 0, used);
     out
 }
 
@@ -2815,6 +3361,214 @@ mod stretch_end_tests {
                 let out_frames = (frames as f64 / speed) as usize;
                 let _ = time_stretch(&samples, rate, |t| t * speed, out_frames);
             }
+        }
+    }
+
+    /// Relative amplitude of the 50 Hz (and 100 Hz) grain-rate envelope ripple.
+    fn grain_rate_buzz(samples: &[f32], sr: u32) -> f64 {
+        let step = (sr / 1000) as usize;
+        let frames = samples.len() / 2;
+        let blocks = frames / step;
+        let env: Vec<f64> = (0..blocks)
+            .map(|b| {
+                let start = b * step * 2;
+                let e: f64 = samples[start..start + step * 2]
+                    .iter()
+                    .map(|&s| f64::from(s) * f64::from(s))
+                    .sum();
+                (e / (step * 2) as f64).sqrt()
+            })
+            .collect();
+        let mean = env.iter().sum::<f64>() / env.len().max(1) as f64;
+        if mean < 1e-9 {
+            return 0.0;
+        }
+        let dft_mag = |freq_hz: f64| -> f64 {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, &v) in env.iter().enumerate() {
+                let angle = std::f64::consts::TAU * freq_hz * i as f64 / 1000.0;
+                let x = v - mean;
+                re += x * angle.cos();
+                im -= x * angle.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / env.len() as f64
+        };
+        (dft_mag(50.0).hypot(dft_mag(100.0))) / mean
+    }
+
+    fn max_channel_jump(samples: &[f32]) -> f32 {
+        let mut worst = 0.0f32;
+        for w in samples.as_chunks::<2>().0.windows(2) {
+            worst = worst
+                .max((w[1][0] - w[0][0]).abs())
+                .max((w[1][1] - w[0][1]).abs());
+        }
+        worst
+    }
+
+    #[test]
+    fn keep_pitch_preserves_stereo_phase_without_buzz() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 3;
+        // Anti-phase stereo harmonic tone: mono sum (L + R) is identically zero, so mono
+        // correlation cannot phase-align grains and causes severe 50 Hz cancellation buzz.
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let v = 0.55 * (std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.25 * (std::f32::consts::TAU * 440.0 * t).sin();
+            samples.push(v);
+            samples.push(-v);
+        }
+        let in_jump = max_channel_jump(&samples);
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            assert!(out.samples.iter().all(|s| s.is_finite()));
+            let mid = &out.samples[4000..out.samples.len() - 4000];
+            let buzz = grain_rate_buzz(mid, sr);
+            assert!(
+                buzz < 0.03,
+                "rate {rate}: 50 Hz grain buzz {buzz:.4} on anti-phase stereo signal"
+            );
+            let jump = max_channel_jump(mid);
+            assert!(
+                jump <= in_jump * 1.25,
+                "rate {rate}: sample jump {jump:.4} exceeds input {in_jump:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_pitch_starts_and_ends_without_normalisation_clicks() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 2;
+        // Cosine starts at +0.8 (like a mid-song preview snippet), exposing any start/end
+        // normalisation threshold cliff as a full-scale step click.
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let v = 0.8 * (std::f32::consts::TAU * 220.0 * t).cos();
+            samples.push(v);
+            samples.push(v);
+        }
+        let in_jump = max_channel_jump(&samples);
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            let jump = max_channel_jump(&out.samples);
+            assert!(
+                jump <= in_jump * 1.5,
+                "rate {rate}: click/discontinuity jump {jump:.4} vs input {in_jump:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_pitch_avoids_grain_rate_buzz_on_broadband_audio() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 3;
+        // Low-passed stereo noise (simulating cymbals / reverb / dense mix) where linear Hann
+        // crossfade dips -3 dB every 20 ms without correlation-adaptive gain.
+        let raw = noise(frames, 7);
+        let mut samples = vec![0.0f32; frames * 2];
+        let (mut bl, mut br) = (0.0f32, 0.0f32);
+        let mut peak = 0.0f32;
+        for i in 0..frames {
+            bl = 0.9 * bl + 0.1 * raw[i * 2];
+            br = 0.9 * br + 0.1 * raw[i * 2 + 1];
+            samples[i * 2] = bl;
+            samples[i * 2 + 1] = br;
+            peak = peak.max(bl.abs()).max(br.abs());
+        }
+        for s in &mut samples {
+            *s = *s / peak * 0.85;
+        }
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            let mid = &out.samples[4000..out.samples.len() - 4000];
+            let buzz = grain_rate_buzz(mid, sr);
+            assert!(
+                buzz < 0.05,
+                "rate {rate}: 50 Hz grain buzz {buzz:.4} on broadband stereo audio"
+            );
+            let out_peak = mid.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(
+                out_peak <= 1.05,
+                "rate {rate}: excessive peak {out_peak:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_pitch_keeps_multi_harmonic_signal_clean_across_rates() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 3;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let env = 0.3 + 0.7 * (0.5 - 0.5 * (std::f32::consts::TAU * 2.0 * t).cos());
+            let l = env
+                * (0.30 * (std::f32::consts::TAU * 110.0 * t).sin()
+                    + 0.25 * (std::f32::consts::TAU * 220.0 * t).sin()
+                    + 0.20 * (std::f32::consts::TAU * 440.0 * t).sin()
+                    + 0.12 * (std::f32::consts::TAU * 1320.0 * t).sin());
+            let r = env
+                * (0.30 * (std::f32::consts::TAU * 110.0 * t + 0.4).sin()
+                    + 0.25 * (std::f32::consts::TAU * 220.0 * t + 0.8).sin()
+                    + 0.20 * (std::f32::consts::TAU * 440.0 * t + 1.2).sin()
+                    + 0.12 * (std::f32::consts::TAU * 1320.0 * t + 1.6).sin());
+            samples.push(l);
+            samples.push(r);
+        }
+        let in_jump = max_channel_jump(&samples);
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            assert!(out.samples.iter().all(|s| s.is_finite()));
+            let out_peak = out.samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(
+                out_peak <= 1.05,
+                "rate {rate}: excessive peak {out_peak:.3}"
+            );
+            let jump = max_channel_jump(&out.samples);
+            assert!(
+                jump <= in_jump * 1.5,
+                "rate {rate}: sample jump {jump:.4} exceeds input {in_jump:.4}"
+            );
         }
     }
 }

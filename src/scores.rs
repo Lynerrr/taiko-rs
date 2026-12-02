@@ -67,6 +67,30 @@ pub fn save(replay: &Replay, pp: Option<f64>) -> Result<ScoreRow, String> {
     Ok(row)
 }
 
+/// Failed plays' replays the player chose to keep, in the replays' folder: never indexed.
+pub const FAILED: &str = "failed";
+
+/// Writes a failed play's replay over the last one's (in the cache), to watch or export from its
+/// results; `keep_failed` saves it for good.
+pub fn save_last_failed(replay: &Replay) -> Result<PathBuf, String> {
+    let dir = crate::config::cache_dir().ok_or("no data folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("last-failed-play.json");
+    std::fs::write(&file, replay.to_json()?).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// Keeps the failed play's replay at `last` (from `save_last_failed`) with the other kept
+/// failed plays: no leaderboard, no pp.
+pub fn keep_failed(last: &Path) -> Result<PathBuf, String> {
+    let replay = load_replay(last)?;
+    let dir = dir().ok_or("no data folder")?.join(FAILED);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{}-{:016x}.json", replay.date, replay.map_hash));
+    std::fs::copy(last, &file).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 /// Works out the pp of saved scores from before pp (on a background thread): (replay file, pp)
 /// for each whose map is still there.
 pub fn backfill_pp(files: Vec<PathBuf>) -> std::sync::mpsc::Receiver<Vec<(PathBuf, f64)>> {

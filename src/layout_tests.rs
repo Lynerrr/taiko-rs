@@ -95,7 +95,7 @@ pub(crate) fn state() -> State {
         None,
         PathBuf::from("/nonexistent"),
         Vec::new(),
-        Some((rx, Arc::new(AtomicUsize::new(0)))),
+        Some((rx, Arc::default())),
         true,
         false,
     );
@@ -221,6 +221,7 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
             creator: LONG_NAME.into(),
         })),
         host_mods: false,
+        freestyle: false,
     });
     // A full lobby with a password.
     s.locked = true;
@@ -260,6 +261,7 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
             live: live.clone(),
             result: Some(result.clone()),
             spectator: i == 7,
+            picking: false,
             points: 12_345 * i,
             guessed: i % 2 == 0,
             tries: (i % 4) as u8,
@@ -269,6 +271,7 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
             } else {
                 Vec::new()
             },
+            difficulty: (i % 5 == 1).then(|| format!("{LONG_NAME} difficulty")),
         })
         .collect();
     s.results = Some(s.players.clone());
@@ -1349,6 +1352,7 @@ fn assert_every_screen_fits() {
             &room,
             false,
             Some(("downloading the map: 45% of 12.3 MB".into(), Some(0.45))),
+            None,
         )
     });
     check_draw("lobby, asking the host", &mut out, |c| {
@@ -1357,18 +1361,28 @@ fn assert_every_screen_fits() {
             &room,
             false,
             Some(("asking the host for the map...".into(), None)),
+            None,
         )
     });
     // An ordinary match: the host's mods for everyone (a row of badges), then free mods.
     let defense = room.map.as_mut().unwrap().defense.take();
     room.map.as_mut().unwrap().host_mods = true;
     check_draw("lobby, host's mods", &mut out, |c| {
-        multiplayer::draw_lobby(c, &room, true, None)
+        multiplayer::draw_lobby(c, &room, true, None, None)
     });
     room.map.as_mut().unwrap().host_mods = false;
     check_draw("lobby, free mods", &mut out, |c| {
-        multiplayer::draw_lobby(c, &room, true, None)
+        multiplayer::draw_lobby(c, &room, true, None, None)
     });
+    // Freestyle: each player's difficulty on their card and in the results.
+    room.map.as_mut().unwrap().freestyle = true;
+    check_draw("lobby, freestyle", &mut out, |c| {
+        multiplayer::draw_lobby(c, &room, true, None, None)
+    });
+    check_draw("results, freestyle", &mut out, |c| {
+        multiplayer::draw_results(c, &room)
+    });
+    room.map.as_mut().unwrap().freestyle = false;
     room.map.as_mut().unwrap().defense = defense;
     check_draw("match waiting", &mut out, |c| {
         multiplayer::draw_waiting(c, &room, None, false, Instant::now())

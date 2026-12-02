@@ -33,6 +33,8 @@ pub struct Look {
     /// The coloured flash on the hit target as a note is hit (Settings -> Skin): off, OKs don't
     /// light it up either.
     pub hit_flash: bool,
+    /// How hit notes fly off the drum (Settings -> View).
+    pub hit_fly_style: crate::config::HitFlyStyle,
     /// The lane the notes scroll on, and the drum's panel beside it, drawn pure black (Settings ->
     /// View): no kiai or Party tint, no skin's lane picture.
     pub black_lane: bool,
@@ -41,6 +43,9 @@ pub struct Look {
     pub true_notes: bool,
     /// The note colours of plays without Multiverse (Settings -> Skin).
     pub note_colours: multiverse::Colours,
+    /// The lane in this colour instead of its own or the skin's (the lobby's preview, in the
+    /// lobby's tones).
+    pub lane_colour: Option<u32>,
 }
 
 impl Default for Look {
@@ -48,9 +53,11 @@ impl Default for Look {
         Look {
             hide_great: true,
             hit_flash: true,
+            hit_fly_style: crate::config::HitFlyStyle::Arc,
             black_lane: false,
             true_notes: false,
             note_colours: multiverse::Colours::CLASSIC,
+            lane_colour: None,
         }
     }
 }

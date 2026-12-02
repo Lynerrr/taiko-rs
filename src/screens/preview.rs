@@ -83,13 +83,17 @@ impl State {
         }
     }
 
-    /// Plays the selected map from the start point picked on its timeline.
+    /// Plays the selected map from the start point picked on its timeline (up to the end point,
+    /// if one is set).
     pub(crate) fn play_from_marker(&mut self) {
-        let Some(i) = self.select.selected() else {
+        let Some(i) = self.select.selected().filter(|&i| i < self.library.len()) else {
             return;
         };
-        if let Some(t) = self.preview.marker(&self.library[i]) {
-            self.start_loading_from(i, Some(t));
+        let e = &self.library[i];
+        let from = self.preview.marker(e);
+        let to = self.preview.end_marker(e);
+        if from.is_some() || to.is_some() {
+            self.start_loading_slice(i, from, to);
         }
     }
 }
@@ -179,7 +183,10 @@ impl Screen for Preview {
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 let marked = state
                     .preview_target()
-                    .is_some_and(|i| state.preview.marker(&state.library[i]).is_some());
+                    .and_then(|i| state.library.get(i))
+                    .is_some_and(|e| {
+                        state.preview.marker(e).is_some() || state.preview.end_marker(e).is_some()
+                    });
                 let lobby = self.over_lobby();
                 if marked || lobby || state.picking_lobby_map {
                     state.preview_button(lobby);
@@ -227,12 +234,14 @@ impl Screen for Preview {
                     (true, true) => Some(("Start the match from", "Enter")),
                     (true, false) => None,
                 };
+                state.preview.hide_end = lobby || state.picking_lobby_map;
                 state.preview.draw_timeline(
                     canvas,
                     e,
                     [x + 12.0, y + 10.0, w - 24.0, 34.0],
                     button,
                 );
+                state.preview.hide_end = false;
                 // A thumb's over the timeline on a phone, where its times don't run into it.
                 let [bx, by, bw, bh] = if mobile::active() {
                     [x + w - 130.0, y - 50.0, 130.0, 44.0]

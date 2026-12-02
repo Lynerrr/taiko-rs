@@ -1,6 +1,9 @@
 # taiko.rs settings
 # keys = left rim, left centre, right centre, right rim
 keys = D, F, J, K
+# gamepad buttons for the same drums: L1, L2, R1, R2, South, East, North, West,
+# Up, Down, Left, Right, ..., #code (a button only this computer knows) or none
+pad_keys = L1, L2, R2, R1
 # previous / next playfield resolution preset
 preset_keys = F5, F6
 # touch columns left to right: KDDK, KKDD, DKKD or DDKK (K = rim, D = centre)
@@ -96,6 +99,8 @@ drum_menus = false
 alt_f4_leaves_map = false
 # the coloured flash on the hit target as notes are hit
 hit_flash = true
+# how hit notes fly off the drum: arc, right_arc, linear, drop, pop or off
+hit_fly_style = arc
 show_offset_hint = true
 offset_hint_ur_scaled = true
 # offset/UR line during play (Tab toggles)
@@ -133,6 +138,8 @@ editor_follow_timing = false
 # chats: star out swear words; a chime when a friend messages you
 chat_filter = true
 message_sound = true
+# multiplayer lobby: a sound and the taskbar flashing when everyone's ready, waits for you, or the match starts
+lobby_alerts = true
 # pop-ups: a friend starts a map / comes online / messages you, a global chat line mentions you, friend requests
 notify_playing = false
 notify_online = true

@@ -331,6 +331,149 @@ fn a_watched_replay_keeps_the_chart_unplayed() {
 }
 
 #[test]
+fn practice_end_marker_stops_early_restarts_slice_and_keeps_ranked_play_unaffected() {
+    let mut chart = maps::stream();
+    chart.name = "practice-end-slice";
+    let songs = Songs::new("practice-end-marker", &[chart]);
+    let mut cfg = harness::config();
+    cfg.instant_restart = true;
+    let mut state = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut state, &mut now);
+
+    let entry = state.select.selected().expect("map selected");
+    let hash = state.library[entry].hash();
+    let map = crate::beatmap::load(&state.library[entry].path).expect("load map");
+    let full_end = map.notes.last().unwrap().end_time;
+    let from = map.notes[16].time - 10.0;
+    let to = map.notes[31].time + 10.0;
+    assert!(to + 2000.0 < full_end, "end marker is well before map end");
+
+    // Prime preview with start + end markers, draw, and verify clearing via End button works.
+    state
+        .preview
+        .prime_with_markers(&state.library, entry, Some(from), Some(to));
+    now += Duration::from_millis(16);
+    frame(&mut state, now);
+    assert_eq!(state.preview.end_marker(&state.library[entry]), Some(to));
+
+    let (ex, ey) = state
+        .preview
+        .end_button_virtual()
+        .expect("clear-end button drawn");
+    let k = state.window_h / crate::render::VIRTUAL_HEIGHT;
+    state.mouse = (f64::from(ex * k), f64::from(ey * k));
+    state.mouse_button(true, None);
+    state.mouse_button(false, None);
+    assert_eq!(
+        state.preview.end_marker(&state.library[entry]),
+        None,
+        "clicking clear-end button clears the end marker"
+    );
+
+    // Right-clicking past start on the timeline sets an end marker; right-clicking at/before
+    // start clears it.
+    let [gx, gy, gw, gh] = state
+        .preview
+        .graph_rect_virtual()
+        .expect("timeline rect drawn");
+    state.mouse = (
+        f64::from((gx + gw * 0.8) * k),
+        f64::from((gy + gh / 2.0) * k),
+    );
+    state.right_button(true);
+    state.right_button(false);
+    assert!(
+        state
+            .preview
+            .end_marker(&state.library[entry])
+            .is_some_and(|t| t > from),
+        "right-clicking timeline after start sets end marker"
+    );
+    state.mouse = (f64::from((gx + 1.0) * k), f64::from((gy + gh / 2.0) * k));
+    state.right_button(true);
+    state.right_button(false);
+    assert_eq!(
+        state.preview.end_marker(&state.library[entry]),
+        None,
+        "right-clicking timeline at/before start clears end marker"
+    );
+
+    // Re-set end marker and start practice play via the preview's Play button.
+    state
+        .preview
+        .set_end_marker(&state.library[entry], to)
+        .expect("set end marker");
+    now += Duration::from_millis(16);
+    frame(&mut state, now);
+    let (px, py) = state
+        .preview
+        .play_button_virtual()
+        .expect("preview play button drawn");
+    state.mouse = (f64::from(px * k), f64::from(py * k));
+    state.mouse_button(true, None);
+    state.mouse_button(false, None);
+    assert!(wait_for(&mut state, &mut now, |s| scene_name(s) == "Play"));
+
+    assert_eq!(state.scene.song_play(), Some((entry, Some(from))));
+    assert_eq!(state.scene.song_play_end(), Some(to));
+    {
+        let g = game(&state).expect("active game");
+        assert!(!g.record(), "practice slice must be unranked");
+        assert!(g.end_time() <= to, "game stops at the end marker");
+    }
+
+    // Quick-retry (Ctrl+R) restarts the exact same [start, end] slice.
+    state.modifiers_ctrl = true;
+    press(&mut state, KeyCode::KeyR, now);
+    state.modifiers_ctrl = false;
+    assert!(wait_for(&mut state, &mut now, |s| scene_name(s) == "Play"));
+    assert_eq!(state.scene.song_play(), Some((entry, Some(from))));
+    assert_eq!(state.scene.song_play_end(), Some(to));
+
+    // Play through the slice: finishes at `to`, records no clear lamp, and no pp.
+    flows::play_out(&mut state, &mut now, &maps::presses(&map, Player::Perfect));
+    assert_eq!(scene_name(&state), "Results");
+    assert_eq!(
+        state.select.clears.get(hash),
+        None,
+        "practice slice does not record a clear lamp"
+    );
+    let r = state
+        .scene
+        .screen_as::<crate::screens::results::ResultsScreen>()
+        .expect("results screen");
+    assert_eq!(r.from, Some(from));
+    assert_eq!(r.to, Some(to));
+    assert!(r.results.no_pp.is_some(), "practice slice gives no pp");
+
+    // Retrying from results (Enter) also preserves the [start, end] slice.
+    press(&mut state, KeyCode::Enter, now);
+    assert!(wait_for(&mut state, &mut now, |s| scene_name(s) == "Play"));
+    assert_eq!(state.scene.song_play(), Some((entry, Some(from))));
+    assert_eq!(state.scene.song_play_end(), Some(to));
+
+    // Exiting to song select via Pause -> Quit and starting normally runs a full ranked play
+    // unaffected by markers.
+    press(&mut state, KeyCode::Escape, now);
+    press(&mut state, KeyCode::ArrowUp, now);
+    press(&mut state, KeyCode::Enter, now);
+    assert_eq!(scene_name(&state), "Select");
+    // Reset test clock to wall time before starting a fresh game so GameClock starts at 0.
+    let mut now = Instant::now();
+    flows::start_selected(&mut state, &mut now);
+    assert_eq!(state.scene.song_play(), Some((entry, None)));
+    assert_eq!(state.scene.song_play_end(), None);
+    assert!(game(&state).unwrap().record(), "normal play is ranked");
+    flows::play_out(&mut state, &mut now, &maps::presses(&map, Player::Perfect));
+    assert_eq!(
+        state.select.clears.get(hash),
+        Some(Lamp::Perfect),
+        "ranked full play records its clear lamp normally"
+    );
+}
+
+#[test]
 fn automatic_retry_keeps_the_failure_before_loading_the_next_attempt() {
     let songs = Songs::new("clear-auto-retry", &[maps::stream()]);
     let mut cfg = harness::config();

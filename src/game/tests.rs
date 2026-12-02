@@ -2098,6 +2098,117 @@ fn a_maps_text_and_pictures_are_drawn_while_their_clips_last() {
 }
 
 #[test]
+fn tko_clip_pictures_preload_before_their_timestamp_in_timeline_order() {
+    use crate::tko::clips::{Clip, Show, Target};
+    draw_with_defaults();
+    let dir = std::env::temp_dir().join(format!("taiko-rs-tko-pic-preload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write_png = |name: &str, rgba: [u8; 4]| {
+        let img = image::RgbaImage::from_pixel(16, 8, image::Rgba(rgba));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join(name), out.into_inner()).unwrap();
+    };
+    write_png("First.png", [255, 0, 0, 255]);
+    write_png("Second.png", [0, 255, 0, 255]);
+    write_png("Third.png", [0, 0, 255, 255]);
+    write_png("Kept.png", [255, 255, 0, 255]);
+    write_png("Old.png", [100, 100, 100, 255]);
+
+    let pic_clip = |file: &str, start: f64, end: f64, keep: bool| {
+        let mut clip = Clip::new(Target::Layer, start, end);
+        clip.keep = keep;
+        clip.layer.as_deref_mut().unwrap().show = Show::Picture { file: file.into() };
+        clip
+    };
+    // Deliberately unsorted in the vec to verify timeline ordering.
+    let g = crate::tko::gimmick::Gimmick {
+        clips: vec![
+            pic_clip("Third.png", 3000.0, 5000.0, false),
+            pic_clip("Old.png", 0.0, 500.0, false),
+            pic_clip("First.png", 2000.0, 4000.0, false),
+            pic_clip("Kept.png", 100.0, 200.0, true),
+            pic_clip("Second.png", 2500.0, 4500.0, false),
+        ],
+        ..Default::default()
+    };
+    let mut game = tko_game(Some(g), Mods::NONE);
+    let mut plain = tko_game(None, Mods::NONE);
+
+    // At t = 1000 ms (before First/Second/Third start, after Old ended, while Kept persists):
+    // draw_playfield requests upcoming pictures in timeline order via `pictures_preload`.
+    game.put_at(1000.0);
+    let mut pre = Canvas::default();
+    pre.clear(853.3);
+    game.draw_playfield(&mut pre, 1.0);
+    assert_eq!(
+        pre.pictures_preload,
+        vec![
+            "kept.png".to_string(),
+            "first.png".to_string(),
+            "second.png".to_string(),
+            "third.png".to_string(),
+        ],
+        "active/kept and upcoming clips preloaded in exact timeline order; finished clips excluded"
+    );
+
+    // Pictures decodes and uploads them off-thread before any of First/Second/Third starts.
+    let mut pics = crate::pictures::Pictures::default();
+    let mut budget = crate::UPLOAD_BUDGET;
+    for _ in 0..400 {
+        budget = crate::UPLOAD_BUDGET;
+        pics.update_within(
+            Some(&dir),
+            &pre.pictures_wanted,
+            &pre.pictures_preload,
+            &pre.picture_times,
+            &pre.picture_paths,
+            &mut budget,
+        );
+        if pics.slots().len() == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        pics.slots().len(),
+        4,
+        "all upcoming pictures ready in GPU slots before their timestamps"
+    );
+
+    // On the very first frame each clip starts, its picture renders immediately in exact order.
+    let mut count_extra_shapes = |t: f64| {
+        game.put_at(t);
+        plain.put_at(t);
+        let mut c = Canvas::default();
+        c.clear(853.3);
+        c.picture_slots = pics.slots();
+        game.draw_playfield(&mut c, 1.0);
+        let mut base = Canvas::default();
+        base.clear(853.3);
+        plain.draw_playfield(&mut base, 1.0);
+        c.shapes.len() - base.shapes.len()
+    };
+    assert_eq!(count_extra_shapes(2000.0), 2, "kept + first on frame 1");
+    assert_eq!(
+        count_extra_shapes(2500.0),
+        3,
+        "kept + first + second on frame 1"
+    );
+    assert_eq!(
+        count_extra_shapes(3000.0),
+        4,
+        "kept + first + second + third on frame 1"
+    );
+
+    // Leaving the map releases all map picture slots.
+    pics.update_within(None, &[], &[], &[], &[], &mut budget);
+    assert!(pics.slots().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_animated_picture_plays_from_the_start_of_its_layer() {
     use crate::tko::clips::{Clip, Show, Target};
     draw_with_defaults();
@@ -2769,4 +2880,266 @@ fn the_mods_line_is_the_acronyms_in_order_one_space_apart() {
         let want: Vec<&str> = mods.iter().map(|m| m.acronym()).collect();
         assert_eq!(play.mods_text(), want.join(" "), "{spec:?}");
     }
+}
+
+#[test]
+fn a_skins_oversized_hit_target_is_shrunk_to_the_notes_and_a_small_one_kept() {
+    use taiko_logic::sim::{BIG_R, NOTE_R};
+    let mut c = Canvas::default();
+    // A 384 px approach circle (made for osu!'s approach) and a 64 x 48 px big circle.
+    c.sprites[Sprite::HitTarget as usize] = Some([3.0, 3.0]);
+    c.sprites[Sprite::HitTargetBig as usize] = Some([0.5, 0.375]);
+    super::field::draw_hit_target(&mut c);
+    let half = |s: Sprite| {
+        c.shapes
+            .iter()
+            .find(|sh| sh.params[3] == crate::render::SPRITE_BASE + s as usize as f32)
+            .map(|sh| sh.half)
+    };
+    assert_eq!(half(Sprite::HitTarget), Some([NOTE_R, NOTE_R]));
+    assert_eq!(
+        half(Sprite::HitTargetBig),
+        Some([BIG_R * 0.5, BIG_R * 0.375])
+    );
+
+    // Wider than tall: fitted by its long side, its shape kept.
+    let mut c = Canvas::default();
+    c.sprites[Sprite::HitTarget as usize] = Some([2.0, 1.0]);
+    super::field::draw_hit_target(&mut c);
+    assert_eq!(
+        c.shapes.last().map(|sh| sh.half),
+        Some([NOTE_R, NOTE_R / 2.0])
+    );
+}
+
+#[test]
+fn hit_fly_pose_distinguishes_all_styles_and_durations() {
+    use crate::config::HitFlyStyle;
+    use taiko_logic::sim::{BIG_R, HIT_X, LANE_Y, NOTE_R};
+
+    assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Arc), 160.0);
+    assert_eq!(
+        super::field::hit_fly_duration_ms(HitFlyStyle::RightArc),
+        460.0
+    );
+    assert_eq!(
+        super::field::hit_fly_duration_ms(HitFlyStyle::Linear),
+        160.0
+    );
+    assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Drop), 600.0);
+    assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Pop), 180.0);
+    assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Off), 0.0);
+
+    let (ax, ay, ar, aa) = super::field::hit_fly_pose(HitFlyStyle::Arc, 0.5, false, 853.3).unwrap();
+    assert_eq!(ax, HIT_X);
+    assert!((ay - (LANE_Y - 60.0)).abs() < 1e-4, "arc ease-out y: {ay}");
+    assert!((ar - NOTE_R * 1.075).abs() < 1e-4, "arc radius: {ar}");
+    assert!((aa - 0.5).abs() < 1e-4);
+
+    let (lx, ly, lr, la) =
+        super::field::hit_fly_pose(HitFlyStyle::Linear, 0.5, false, 853.3).unwrap();
+    assert!((lx - HIT_X * 0.5).abs() < 1e-4, "linear x: {lx}");
+    assert!((ly - LANE_Y * 0.5).abs() < 1e-4, "linear y: {ly}");
+    assert_eq!(lr, NOTE_R, "linear keeps note radius");
+    assert!((la - 0.5).abs() < 1e-4);
+    assert!(lx < ax, "linear moves toward the top-left corner");
+
+    let (_, _, big_r, _) =
+        super::field::hit_fly_pose(HitFlyStyle::Linear, 0.25, true, 853.3).unwrap();
+    assert_eq!(big_r, BIG_R);
+
+    // RightArc: arcs upward and right toward the gauge across 4:3, 16:9, 21:9, and narrow widths.
+    let (r0x, r0y, r0r, r0a) =
+        super::field::hit_fly_pose(HitFlyStyle::RightArc, 0.0, false, 853.3).unwrap();
+    assert_eq!((r0x, r0y, r0r, r0a), (HIT_X, LANE_Y, NOTE_R, 1.0));
+    let mut mid_xs = Vec::new();
+    for w in [640.0_f32, 853.3, 1120.0] {
+        let (mx, my, mr, ma) =
+            super::field::hit_fly_pose(HitFlyStyle::RightArc, 0.5, false, w).unwrap();
+        assert!(mx > HIT_X, "right_arc moves right at width {w}: {mx}");
+        assert!(
+            my < LANE_Y - 100.0,
+            "right_arc peaks high above lane at width {w}: {my}"
+        );
+        assert!((mr - NOTE_R * 0.925).abs() < 1e-4);
+        assert_eq!(ma, 1.0, "right_arc keeps full alpha through mid-flight");
+        mid_xs.push(mx);
+
+        let (ex, ey, er, ea) =
+            super::field::hit_fly_pose(HitFlyStyle::RightArc, 1.0, false, w).unwrap();
+        assert!((ex - (w - 36.0)).abs() < 1e-4, "right_arc end_x: {ex}");
+        assert!((ey - 92.0).abs() < 1e-4, "right_arc end_y: {ey}");
+        assert!((er - NOTE_R * 0.85).abs() < 1e-4);
+        assert!(ea.abs() < 1e-5);
+    }
+    assert!(
+        mid_xs[0] < mid_xs[1] && mid_xs[1] < mid_xs[2],
+        "right_arc scales rightward reach with playfield width: {mid_xs:?}"
+    );
+    let (narrow_ex, _, _, _) =
+        super::field::hit_fly_pose(HitFlyStyle::RightArc, 1.0, false, 200.0).unwrap();
+    assert!((narrow_ex - (HIT_X + 120.0)).abs() < 1e-4);
+    let (_, _, _, late_a) =
+        super::field::hit_fly_pose(HitFlyStyle::RightArc, 0.91, false, 853.3).unwrap();
+    assert!(
+        (late_a - 0.5).abs() < 1e-4,
+        "right_arc fades in final 18%: {late_a}"
+    );
+    let (_, _, big_right_r, _) =
+        super::field::hit_fly_pose(HitFlyStyle::RightArc, 1.0, true, 853.3).unwrap();
+    assert!((big_right_r - BIG_R * 0.85).abs() < 1e-4);
+
+    // Drop: drifts left, rises in the first third, then drops below LANE_Y under gravity.
+    let (d0x, d0y, d0r, d0a) =
+        super::field::hit_fly_pose(HitFlyStyle::Drop, 0.0, false, 853.3).unwrap();
+    assert_eq!((d0x, d0y, d0r, d0a), (HIT_X, LANE_Y, NOTE_R, 1.0));
+    let (d_peak_x, d_peak_y, _, _) =
+        super::field::hit_fly_pose(HitFlyStyle::Drop, 1.0 / 3.0, false, 853.3).unwrap();
+    assert!(d_peak_x < HIT_X);
+    assert!(
+        (d_peak_y - (LANE_Y - 85.0)).abs() < 1e-3,
+        "drop peak y: {d_peak_y}"
+    );
+    let (d_mid_x, d_mid_y, _, _) =
+        super::field::hit_fly_pose(HitFlyStyle::Drop, 2.0 / 3.0, false, 853.3).unwrap();
+    assert!(d_mid_x < d_peak_x);
+    assert!(
+        (d_mid_y - (LANE_Y - 85.0 + 50.0)).abs() < 1e-3,
+        "drop accelerating y: {d_mid_y}"
+    );
+    let (d_end_x, d_end_y, d_end_r, d_end_a) =
+        super::field::hit_fly_pose(HitFlyStyle::Drop, 1.0, false, 853.3).unwrap();
+    assert!((d_end_x - (HIT_X - 110.0)).abs() < 1e-4);
+    assert!((d_end_y - (LANE_Y + 115.0)).abs() < 1e-4);
+    assert!(d_end_y > LANE_Y, "drop ends below LANE_Y: {d_end_y}");
+    assert!((d_end_r - NOTE_R * 0.8).abs() < 1e-4);
+    assert!(d_end_a.abs() < 1e-5);
+
+    // Pop: stays on the drum, expands, and fades quadratically.
+    let (px, py, pr, pa) = super::field::hit_fly_pose(HitFlyStyle::Pop, 0.5, false, 853.3).unwrap();
+    assert_eq!((px, py), (HIT_X, LANE_Y));
+    assert!((pr - NOTE_R * 1.275).abs() < 1e-4);
+    assert!((pa - 0.25).abs() < 1e-4);
+    let (p_end_x, p_end_y, p_end_r, p_end_a) =
+        super::field::hit_fly_pose(HitFlyStyle::Pop, 1.0, true, 853.3).unwrap();
+    assert_eq!((p_end_x, p_end_y), (HIT_X, LANE_Y));
+    assert!((p_end_r - BIG_R * 1.55).abs() < 1e-4);
+    assert!(p_end_a.abs() < 1e-5);
+
+    assert_eq!(
+        super::field::hit_fly_pose(HitFlyStyle::Off, 0.5, false, 853.3),
+        None
+    );
+}
+
+#[test]
+fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
+    use crate::config::HitFlyStyle;
+    use taiko_logic::sim::{HIT_X, LANE_Y, NOTE_R};
+
+    let mut map = beatmap::calibration_map(500.0, 0, 1);
+    map.notes[0].time = 1000.0;
+    map.notes[0].kind = Kind::Don;
+    let track = Arc::new(Track {
+        samples: Vec::new(),
+        rate: 1.0,
+        stream: None,
+    });
+    let mut play = Play::new(Game::new(map, track, None));
+    play.put_at(1000.0);
+    play.game.press_at(1, 1000.0, None);
+
+    let draw_at = |play: &mut Play, at: f64, style: HitFlyStyle, w: f32| {
+        play.put_at(at);
+        let mut c = Canvas::default();
+        c.clear(w);
+        with_look(
+            Look {
+                hit_fly_style: style,
+                ..Look::default()
+            },
+            || play.draw_playfield(&mut c, 1.0),
+        );
+        c
+    };
+    let has_circle_at = |c: &Canvas, x: f32, y: f32, r: f32| {
+        c.shapes.iter().any(|sh| {
+            (sh.center[0] - x).abs() < 0.5
+                && (sh.center[1] - y).abs() < 0.5
+                && (sh.half[0] - r).abs() < 0.5
+        })
+    };
+
+    // 80 ms after hit: halfway through 160 ms Arc/Linear, 4/9 through 180 ms Pop.
+    let arc = draw_at(&mut play, 1080.0, HitFlyStyle::Arc, 853.3);
+    let linear = draw_at(&mut play, 1080.0, HitFlyStyle::Linear, 853.3);
+    let pop = draw_at(&mut play, 1080.0, HitFlyStyle::Pop, 853.3);
+    let off = draw_at(&mut play, 1080.0, HitFlyStyle::Off, 853.3);
+
+    assert!(
+        has_circle_at(&arc, HIT_X, LANE_Y - 60.0, NOTE_R * 1.075),
+        "Arc should draw a flying note above the hit target"
+    );
+    assert!(
+        has_circle_at(&linear, HIT_X * 0.5, LANE_Y * 0.5, NOTE_R),
+        "Linear should draw a flying note heading toward the top-left corner"
+    );
+    let pop_r = NOTE_R * (1.0 + 0.55 * (80.0 / 180.0));
+    assert!(
+        has_circle_at(&pop, HIT_X, LANE_Y, pop_r),
+        "Pop should expand on the hit target"
+    );
+    assert!(!has_circle_at(&off, HIT_X, LANE_Y - 60.0, NOTE_R * 1.075));
+    assert!(!has_circle_at(&off, HIT_X * 0.5, LANE_Y * 0.5, NOTE_R));
+    assert!(!has_circle_at(&off, HIT_X, LANE_Y, pop_r));
+    assert!(
+        off.shapes.len() < arc.shapes.len()
+            && off.shapes.len() < linear.shapes.len()
+            && off.shapes.len() < pop.shapes.len(),
+        "Off should emit fewer shapes than active styles at 80 ms"
+    );
+
+    // 230 ms after hit: Arc/Linear/Pop have finished, while RightArc (460 ms) is halfway across.
+    let off_late = draw_at(&mut play, 1230.0, HitFlyStyle::Off, 853.3);
+    let arc_late = draw_at(&mut play, 1230.0, HitFlyStyle::Arc, 853.3);
+    let linear_late = draw_at(&mut play, 1230.0, HitFlyStyle::Linear, 853.3);
+    let pop_late = draw_at(&mut play, 1230.0, HitFlyStyle::Pop, 853.3);
+    assert_eq!(arc_late.shapes.len(), off_late.shapes.len());
+    assert_eq!(linear_late.shapes.len(), off_late.shapes.len());
+    assert_eq!(pop_late.shapes.len(), off_late.shapes.len());
+
+    let right_16_9 = draw_at(&mut play, 1230.0, HitFlyStyle::RightArc, 853.3);
+    let right_21_9 = draw_at(&mut play, 1230.0, HitFlyStyle::RightArc, 1120.0);
+    let mid_y = (LANE_Y + 92.0) * 0.5 - 115.0;
+    let mid_r = NOTE_R * 0.925;
+    assert!(
+        has_circle_at(&right_16_9, (HIT_X + (853.3 - 36.0)) * 0.5, mid_y, mid_r),
+        "RightArc should arc upward and rightward at 16:9"
+    );
+    assert!(
+        has_circle_at(&right_21_9, (HIT_X + (1120.0 - 36.0)) * 0.5, mid_y, mid_r),
+        "RightArc should adapt horizontal reach to wider playfields"
+    );
+
+    // Drop (600 ms): rises above LANE_Y at 200 ms (p = 1/3), then drops below LANE_Y at 500 ms (p = 5/6).
+    let drop_peak = draw_at(&mut play, 1200.0, HitFlyStyle::Drop, 853.3);
+    assert!(
+        has_circle_at(
+            &drop_peak,
+            HIT_X - 110.0 / 3.0,
+            LANE_Y - 85.0,
+            NOTE_R * (1.0 - 0.2 / 3.0)
+        ),
+        "Drop should peak above LANE_Y while drifting left"
+    );
+    let drop_fall = draw_at(&mut play, 1500.0, HitFlyStyle::Drop, 853.3);
+    assert!(
+        has_circle_at(
+            &drop_fall,
+            HIT_X - 110.0 * (5.0 / 6.0),
+            LANE_Y - 85.0 + 200.0 * 0.75 * 0.75,
+            NOTE_R * (1.0 - 0.2 * (5.0 / 6.0))
+        ),
+        "Drop should fall below LANE_Y under gravity at 500 ms"
+    );
 }

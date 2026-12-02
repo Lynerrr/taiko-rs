@@ -374,6 +374,23 @@ fn a_failed_play_ends_on_the_results_as_failed() {
 }
 
 #[test]
+fn a_toast_lasts_by_the_frames_clock_not_the_wall_clocks() {
+    let (mut s, _songs, mut now) = client("toast-clock", vec![maps::basics()]);
+    // Frames far ahead of the wall clock, as a slow machine's catching-up test frames are.
+    now += Duration::from_secs(10);
+    frame(&mut s, now);
+    s.toast("saved".into());
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "saved"), "shown as it comes");
+    now += Duration::from_millis(1400);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "saved"), "still up 1.4 s later");
+    now += Duration::from_millis(200);
+    frame(&mut s, now);
+    assert!(s.toast.is_none(), "gone after 1.5 s of frames");
+}
+
+#[test]
 fn settings_open_change_and_close_with_the_keyboard() {
     let (mut s, _songs, mut now) = client("settings", vec![maps::basics()]);
     let mut log = String::new();
@@ -1577,4 +1594,355 @@ fn the_speed_steps_from_song_select_and_the_preview() {
     assert!(shows(&c, "0.95x"), "the preview shows the speed");
     click(&mut s, KeyCode::BracketRight);
     assert!((s.cfg.rate - 1.0).abs() < 1e-9, "its + : {}", s.cfg.rate);
+}
+
+#[test]
+fn video_editor_target_size_and_quality_stay_clickable() {
+    let songs = Songs::new("video-target-click", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let replay: scores::Replay = serde_json::from_str(
+        r#"{"version":1,"map_hash":1,"map_path":"","map_label":"m","player":"p","date":0,"rate":1.0,"anti_mash":false,"score":0,"accuracy":1.0,"max_combo":0,"great":0,"ok":0,"miss":0,"ur":0.0,"inputs":[]}"#,
+    )
+    .unwrap();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    s.scene = screens::video_edit::VideoEdit::scene(
+        video::Editor::new(replay, rx, video::Settings::default()),
+        String::new(),
+    );
+
+    let click_rect = |s: &mut State, r: [f32; 4]| {
+        let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+        s.mouse = (
+            f64::from((r[0] + r[2] / 2.0) * k),
+            f64::from((r[1] + r[3] / 2.0) * k),
+        );
+        s.mouse_button(true, None);
+        s.mouse_button(false, None);
+    };
+    let click_key = |s: &mut State, key: KeyCode| {
+        let r = s
+            .hits
+            .iter()
+            .find(|h| h.hit == hit::Hit::Key(key))
+            .map(|h| h.rect)
+            .unwrap_or_else(|| panic!("a button for {key:?}"));
+        click_rect(s, r);
+    };
+    fn editor(s: &State) -> &video::Editor {
+        &s.scene
+            .screen_as::<screens::video_edit::VideoEdit>()
+            .expect("on VideoEdit")
+            .ed
+    }
+
+    // Start on default quality ("high"), cycle by clicking Quality (Q) to "target size".
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    click_key(&mut s, KeyCode::KeyQ);
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    click_key(&mut s, KeyCode::KeyQ);
+    assert!(
+        editor(&s).settings.crf().is_none(),
+        "cycled to target size quality"
+    );
+
+    // In target size mode, both Quality (Q) and the MB value (T) have their own clickable buttons.
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Quality: target size  (Q)"));
+    assert!(shows(&c, "10 MB  (T)"));
+    assert!(
+        s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyQ)),
+        "Quality button stays clickable in target size mode"
+    );
+    assert!(
+        s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyT)),
+        "Target MB button is clickable in target size mode"
+    );
+
+    // Click the target MB button, type a new size, and confirm by clicking its Enter button.
+    click_key(&mut s, KeyCode::KeyT);
+    assert_eq!(editor(&s).typing.as_deref(), Some(""));
+    press(&mut s, KeyCode::Digit2, now);
+    press(&mut s, KeyCode::Digit5, now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "25_ MB  (Enter)"));
+    let target_enter = s
+        .hits
+        .iter()
+        .filter(|h| h.hit == hit::Hit::Key(KeyCode::Enter))
+        .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+        .expect("target size confirm button")
+        .rect;
+    click_rect(&mut s, target_enter);
+    assert!(editor(&s).typing.is_none());
+    assert!((editor(&s).settings.target_mb - 25.0).abs() < 1e-9);
+
+    // Click Quality (Q) to leave target size mode with the mouse.
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "25 MB  (T)"));
+    click_key(&mut s, KeyCode::KeyQ);
+    assert!(editor(&s).typing.is_none());
+    assert!(
+        editor(&s).settings.crf().is_some(),
+        "clicking Quality leaves target size mode"
+    );
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert!(
+        !s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyT)),
+        "Target MB button hides on CRF presets"
+    );
+
+    // Even while typing a target size, clicking Quality (Q) exits typing and switches preset.
+    press(&mut s, KeyCode::KeyT, now);
+    assert!(editor(&s).typing.is_some());
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    click_key(&mut s, KeyCode::KeyQ);
+    assert!(editor(&s).typing.is_none());
+    assert!(editor(&s).settings.crf().is_some());
+}
+
+#[test]
+fn autoplay_shows_seek_bar_seeks_pauses_and_keeps_normal_play_untouched() {
+    let mut chart = maps::basics();
+    chart.objects = (0..40)
+        .map(|i| {
+            let t = 1_000 + i * 500;
+            if i % 2 == 0 {
+                maps::Obj::Don(t)
+            } else {
+                maps::Obj::Kat(t)
+            }
+        })
+        .collect();
+    let (mut s, _songs, mut now) = client("autoplay-seek-bar", vec![chart]);
+
+    // Normal gameplay (no Autoplay, no replay): no seek bar, Space/arrows do not hold/seek/change speed.
+    start_selected(&mut s, &mut now);
+    now += FRAME;
+    frame(&mut s, now);
+    assert!(
+        s.replay_bar.is_none(),
+        "normal gameplay has no seek/scrub bar"
+    );
+    assert!(s.touch_drums(), "normal gameplay uses touch drums");
+    let normal_t = harness::game(&s).unwrap().time();
+    press(&mut s, KeyCode::Space, now);
+    assert!(
+        !harness::game(&s).unwrap().held(),
+        "Space does not hold normal gameplay"
+    );
+    press(&mut s, KeyCode::ArrowRight, now);
+    assert!(
+        (harness::game(&s).unwrap().time() - normal_t).abs() < 50.0,
+        "ArrowRight does not seek normal gameplay"
+    );
+    press(&mut s, KeyCode::ArrowUp, now);
+    assert_eq!(
+        s.replay_speed_wanted, 1.0,
+        "ArrowUp does not change speed in normal gameplay"
+    );
+    // Quit normal play via pause menu (Esc, Up -> Quit, Enter).
+    press(&mut s, KeyCode::Escape, now);
+    press(&mut s, KeyCode::ArrowUp, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(scene_name(&s), "Select");
+
+    // Autoplay: seek bar is shown, Space and Pause button hold/resume, arrows and bar seek cleanly.
+    s.cfg.mods.toggle(mods::Mod::Autoplay);
+    start_selected(&mut s, &mut now);
+    now += FRAME;
+    frame(&mut s, now);
+    let bar = s
+        .replay_bar
+        .expect("autoplay draws the seek/scrub bar on PlayScreen");
+    assert!(
+        !s.touch_drums(),
+        "autoplay routes touch to the seek bar and controls"
+    );
+    assert!(
+        !harness::game(&s).unwrap().record(),
+        "autoplay never records or submits scores"
+    );
+    assert!(
+        !s.play.as_deref().unwrap().view.show_offset_hint,
+        "offset hint is hidden over the autoplay seek bar"
+    );
+
+    // Space pauses (holds) in place; advancing frames does not move time.
+    press(&mut s, KeyCode::Space, now);
+    assert!(harness::game(&s).unwrap().held(), "Space pauses autoplay");
+    let held_t = harness::game(&s).unwrap().time();
+    for _ in 0..10 {
+        now += FRAME;
+        frame(&mut s, now);
+    }
+    assert!(
+        (harness::game(&s).unwrap().time() - held_t).abs() < 1e-6,
+        "time stays frozen while autoplay is held"
+    );
+
+    // Space again resumes; advancing frames moves time forward.
+    press(&mut s, KeyCode::Space, now);
+    assert!(!harness::game(&s).unwrap().held(), "Space resumes autoplay");
+    for _ in 0..10 {
+        now += FRAME;
+        frame(&mut s, now);
+    }
+    assert!(
+        harness::game(&s).unwrap().time() > held_t,
+        "time advances again after resuming autoplay"
+    );
+
+    // Clicking the Pause button on the bar holds autoplay too.
+    let click_rect = |s: &mut State, r: [f32; 4], frac_x: f32| {
+        let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+        s.mouse = (
+            f64::from((r[0] + r[2] * frac_x) * k),
+            f64::from((r[1] + r[3] / 2.0) * k),
+        );
+        s.mouse_button(true, None);
+        s.mouse_button(false, None);
+    };
+    let pause_btn = s
+        .hits
+        .iter()
+        .find(|h| h.hit == hit::Hit::Key(KeyCode::Space))
+        .expect("autoplay bar draws a Pause/Play button")
+        .rect;
+    click_rect(&mut s, pause_btn, 0.5);
+    assert!(
+        harness::game(&s).unwrap().held(),
+        "clicking the Pause button holds autoplay"
+    );
+
+    // ArrowRight seeks forward 5s with zero misses and autoplayed greats.
+    let before_right = harness::game(&s).unwrap().time();
+    press(&mut s, KeyCode::ArrowRight, now);
+    let after_right = harness::game(&s).unwrap().time();
+    assert!(
+        after_right >= before_right + 4_900.0,
+        "ArrowRight seeks forward in autoplay ({before_right} -> {after_right})"
+    );
+    assert_eq!(
+        harness::game(&s).unwrap().stats().miss,
+        0,
+        "seeking forward in autoplay produces no misses"
+    );
+    assert!(
+        harness::game(&s).unwrap().stats().great > 0,
+        "seeking forward in autoplay scores skipped notes"
+    );
+
+    // ArrowLeft seeks backward 5s cleanly.
+    press(&mut s, KeyCode::ArrowLeft, now);
+    let after_left = harness::game(&s).unwrap().time();
+    assert!(
+        after_left <= after_right - 4_900.0,
+        "ArrowLeft seeks backward in autoplay ({after_right} -> {after_left})"
+    );
+    assert_eq!(harness::game(&s).unwrap().stats().miss, 0);
+
+    // Clicking 75% along the scrub bar jumps there with zero misses.
+    let (start, end) = harness::game(&s).unwrap().span();
+    let expected = start + 0.75 * (end - start);
+    click_rect(&mut s, bar, 0.75);
+    let after_click = harness::game(&s).unwrap().time();
+    assert!(
+        (after_click - expected).abs() < 250.0,
+        "clicking scrub bar at 75% jumps near {expected}, got {after_click}"
+    );
+    assert_eq!(harness::game(&s).unwrap().stats().miss, 0);
+    assert!(harness::game(&s).unwrap().stats().great > 0);
+
+    // ArrowUp / ArrowDown step playback speed in autoplay.
+    press(&mut s, KeyCode::ArrowUp, now);
+    assert!(
+        s.replay_speed_wanted > 1.0,
+        "ArrowUp increases autoplay playback speed"
+    );
+    press(&mut s, KeyCode::ArrowDown, now);
+    assert_eq!(
+        s.replay_speed_wanted, 1.0,
+        "ArrowDown decreases autoplay playback speed back to 1.0x"
+    );
+}
+
+#[test]
+fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
+    let data = std::env::temp_dir().join(format!("taiko-rs-failed-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    config::set_data_folder(Some(data.clone()));
+    let mut cfg = harness::config();
+    cfg.mods = Mods::parse("SD");
+    let songs = Songs::new("failed-replay", &[maps::basics()]);
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let scores_before = s.scores.len();
+    start_selected(&mut s, &mut now);
+    let map = harness::game(&s).unwrap().map().clone();
+    play_out(&mut s, &mut now, &maps::presses(&map, Player::Skips(10)));
+    let _ = wait_for(&mut s, &mut now, |s| scene_name(s) != "Play");
+    let results = |s: &State| {
+        s.scene
+            .screen_as::<crate::screens::results::ResultsScreen>()
+            .map(|r| {
+                (
+                    r.results.failed,
+                    r.results.replay.clone(),
+                    r.results.keep_replay,
+                )
+            })
+    };
+    let (failed, last, keep) = results(&s).expect("the failed play ends on the results");
+    assert!(failed && keep);
+    let last = last.expect("a failed play's replay is there to watch");
+    assert!(last.is_file(), "{}", last.display());
+    let kept_dir = data
+        .join(crate::scores::REPLAYS)
+        .join(crate::scores::FAILED);
+    assert!(!kept_dir.exists(), "nothing kept until the player asks");
+    assert_eq!(s.scores.len(), scores_before, "a failed play is no score");
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Watch replay  (R)"));
+    assert!(shows(&c, "Export video  (V)"));
+    assert!(shows(&c, "Save replay  (K)"));
+
+    press(&mut s, KeyCode::KeyK, now);
+    let (_, kept, keep) = results(&s).unwrap();
+    let kept = kept.unwrap();
+    assert!(!keep, "saved once");
+    assert_eq!(kept.parent(), Some(kept_dir.as_path()));
+    assert!(kept.is_file(), "{}", kept.display());
+    assert_eq!(s.scores.len(), scores_before, "kept, still no score");
+    assert!(
+        !crate::scores::load_index()
+            .iter()
+            .any(|row| row.file == kept),
+        "a kept failed play stays out of the score index"
+    );
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "Save replay  (K)"));
+
+    // Watched, it fails where the play did.
+    press(&mut s, KeyCode::KeyR, now);
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.replay().is_some())
+    }));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.failed_early())
+    }));
+    config::set_data_folder(None);
+    let _ = std::fs::remove_dir_all(data);
 }

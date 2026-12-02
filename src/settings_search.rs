@@ -37,10 +37,16 @@ fn words(item: Item) -> &'static str {
             "sound loud quiet mute audio звук громко тихо мьют音"
         }
         Item::MessageSound => "ping chat звук пинг",
+        Item::LobbyAlerts => {
+            "multiplayer ready notification sound flash taskbar мультиплеер готов уведомление звук"
+        }
         Item::BackgroundDim | Item::BackgroundDimBlack => {
             "background dark brightness фон темнее яркость"
         }
         Item::KiaiEffects | Item::HitFlash | Item::HideGreat => "effects flash эффекты вспышки",
+        Item::HitFlyStyle => {
+            "hit animation fly arc right linear corner bounce drop gravity pop burst notes effects анимация попадание вылет дуга вправо прямо угол отскок падение вспышка"
+        }
         Item::PreviewDrum => "drum preview song select барабан превью выбор песни",
         Item::FailRestart => {
             "auto restart retry sudden death perfect fail sd pf авто рестарт перезапуск провал"

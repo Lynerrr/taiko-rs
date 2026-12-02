@@ -14,6 +14,8 @@ pub(crate) struct ResultsScreen {
     pub(crate) gone: bool,
     /// The map time the play started from (played again from there).
     pub(crate) from: Option<f64>,
+    /// Optional practice end timestamp (played again up to there).
+    pub(crate) to: Option<f64>,
     /// Journey's Non-stop holds on these results: the player is reading them.
     pub(crate) held: bool,
     /// When Non-stop's countdown last started over: a medal being shown holds it, and it
@@ -23,11 +25,21 @@ pub(crate) struct ResultsScreen {
 
 impl ResultsScreen {
     pub(crate) fn scene(results: Box<Results>, entry: usize, from: Option<f64>) -> Scene {
+        Self::scene_slice(results, entry, from, None)
+    }
+
+    pub(crate) fn scene_slice(
+        results: Box<Results>,
+        entry: usize,
+        from: Option<f64>,
+        to: Option<f64>,
+    ) -> Scene {
         Scene::Other(Box::new(ResultsScreen {
             results,
             entry,
             gone: false,
             from,
+            to,
             held: false,
             count_from: None,
         }))
@@ -155,7 +167,7 @@ impl Screen for ResultsScreen {
             }
             KeyCode::KeyR if state.modifiers_ctrl => {
                 if !self.gone && self.entry < state.library.len() {
-                    state.retry_from(self.entry, self.from);
+                    state.retry_slice(self.entry, self.from, self.to);
                 }
             }
             KeyCode::KeyL | KeyCode::KeyN if results.vote_on.is_some() => {
@@ -177,6 +189,20 @@ impl Screen for ResultsScreen {
             }
             KeyCode::KeyS if state.playing_journey() => {
                 state.journey_save_current();
+            }
+            KeyCode::KeyK if results.keep_replay => {
+                if let Some(last) = results.replay.clone() {
+                    match scores::keep_failed(&last) {
+                        Ok(file) => {
+                            results.replay = Some(file);
+                            results.keep_replay = false;
+                            state.toast(
+                                tr!("replay saved", "リプレイを保存しました", "повтор сохранён").into(),
+                            );
+                        }
+                        Err(e) => state.toast(tr!("can't save the replay: {e}", "リプレイを保存できません: {e}", "не удаётся сохранить повтор: {e}"; [] [e])),
+                    }
+                }
             }
             KeyCode::KeyV if results.replay.is_some() => {
                 if let Some(file) = results.replay.clone() {
@@ -205,7 +231,7 @@ impl Screen for ResultsScreen {
                     state.journey.autostart =
                         state.cfg.journey_flow == crate::config::JourneyFlow::Nonstop;
                 } else if !self.gone && self.entry < state.library.len() {
-                    state.retry_from(self.entry, self.from);
+                    state.retry_slice(self.entry, self.from, self.to);
                 } else {
                     state.show_select();
                 }
@@ -388,10 +414,13 @@ fn send_play(unsent: score_outbox::Unsent, token: &str, again: bool) -> Sent {
 }
 
 /// "Artist - Title [Version]  1.10x  +HDHR  from 1:23" for a results screen.
-pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>) -> String {
-    let part = from
-        .map(|t| format!("  from {}", fmt_time(t)))
-        .unwrap_or_default();
+pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64>) -> String {
+    let part = match (from, to) {
+        (Some(f), Some(t)) => format!("  {} - {}", fmt_time(f), fmt_time(t)),
+        (Some(f), None) => format!("  from {}", fmt_time(f)),
+        (None, Some(t)) => format!("  to {}", fmt_time(t)),
+        (None, None) => String::new(),
+    };
     // A TJA chart says so: its scores stay on this computer.
     let tja = if matches!(m.windows, beatmap::WindowSource::Arcade { .. }) {
         "  · TJA"

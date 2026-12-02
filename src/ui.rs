@@ -227,6 +227,25 @@ impl<'a> ListLayout<'a> {
                 .count();
         first..last
     }
+
+    /// The open section whose heading has scrolled past the top of the list while its songs
+    /// remain in view, and its Y offset relative to `top` (`0.0` while pinned, negative as the
+    /// next section pushes it off the top).
+    fn sticky_section(&self, open: &[bool], scroll: f32) -> Option<(usize, f32)> {
+        if !self.headings || self.sections.is_empty() {
+            return None;
+        }
+        let si = self.tops.partition_point(|&t| t < scroll).checked_sub(1)?;
+        if !open[si] || scroll <= self.tops[si] + 0.5 {
+            return None;
+        }
+        let end = self.tops.get(si + 1).copied().unwrap_or(self.total);
+        if end <= scroll {
+            return None;
+        }
+        let y_off = (end - scroll - self.heading_h).min(0.0);
+        Some((si, y_off))
+    }
 }
 
 pub struct Select {
@@ -269,8 +288,8 @@ pub struct Select {
     /// The collections list offers to export the player's own to osu!'s `collection.db`
     /// (there's an osu! install, and collections of their own).
     pub can_export: bool,
-    /// Files read so far while the library is still being scanned.
-    pub scanning: Option<usize>,
+    /// How far the library scan is, while it runs.
+    pub scanning: Option<crate::library::ScanShown>,
     /// The folder dialog is open (from the button shown when there are no maps at all).
     pub picking_folder: bool,
     /// Speed modifier shown in the header ("" at 1.0x).
@@ -1516,14 +1535,46 @@ impl Select {
         }
     }
 
+    /// Where section `s`'s heading starts in the settled layout.
+    fn section_top(&self, s: usize) -> f32 {
+        let (song_h, diff_h, section_h) = self.row_heights();
+        let open: Vec<bool> = (0..self.sections.len())
+            .map(|i| self.section_open(i))
+            .collect();
+        let cursor_hidden = self.cursor_section().is_some_and(|si| !open[si]);
+        let extras = self
+            .group_of
+            .get(self.cursor)
+            .copied()
+            .filter(|_| !cursor_hidden)
+            .map(|g| (g, self.groups[g].len() as f32 * diff_h))
+            .into_iter()
+            .collect();
+        let layout = ListLayout::new(
+            &self.sections,
+            &open,
+            self.headings,
+            (song_h, section_h),
+            extras,
+        );
+        layout.tops.get(s).copied().unwrap_or(0.0)
+    }
+
     /// A click on heading `s`: opens it or closes it, the selection staying where it is and the
-    /// list staying where it's looking.
+    /// list staying where it's looking (when closing a sticky heading whose own row is scrolled
+    /// above the viewport, jumps back to that heading so it stays in view).
     pub fn click_section(&mut self, s: usize, library: &[Entry]) {
         let Some(label) = self.sections.get(s).map(|sec| sec.label.clone()) else {
             return;
         };
-        self.free(library, WHEEL_TAU);
         let open = !self.label_open(&label);
+        let top = (!open).then(|| self.section_top(s));
+        let scrolled_past = top.is_some_and(|t| self.anim.scroll > t + 0.5);
+        let free = self.free(library, WHEEL_TAU);
+        if let Some(t) = top.filter(|_| scrolled_past) {
+            free.now = t;
+            free.goal = t;
+        }
         self.set_open(&label, open);
         if self.auto_open.as_ref() == Some(&label) {
             self.auto_open = None;
@@ -2894,7 +2945,7 @@ impl Select {
                 222.0,
                 10.0,
                 rgba(0x8a8aa0, 1.0),
-                &format!("{n} files read"),
+                &n.label(),
             );
         } else if library.is_empty() && !cfg!(target_os = "android") {
             // Most likely osu! lives somewhere it wasn't looked for.
@@ -3341,9 +3392,82 @@ impl Select {
                 None => trunks.push((g, dx)),
             }
         }
+        let sticky = layout.sticky_section(&section_open, scroll);
+        let pointer_on_sticky = sticky.is_some_and(|(_, y_off)| {
+            let bottom_y = top + y_off + section_h;
+            c.hovered(20.0, top - 2.0, lw + 8.0, (bottom_y - (top - 2.0)).max(0.0))
+        });
+        let draw_section = |c: &mut Canvas,
+                            si: usize,
+                            y: f32,
+                            rh: f32,
+                            open: bool,
+                            hover: bool,
+                            holds_cursor: bool| {
+            let sec = &self.sections[si];
+            // Without a colour of its own a heading is neutral outside Legacy: the
+            // accent is the selection's.
+            let col = sec.colour.unwrap_or_else(|| {
+                if legacy {
+                    accent()
+                } else {
+                    crate::style::role::NEUTRAL
+                }
+            });
+            // A heading on the panel: its name on a pill of its colour, a line of it on.
+            if hover {
+                c.round_rect(
+                    [24.0, y],
+                    [lw, rh - 3.0],
+                    6.0,
+                    hover_fill(1.0),
+                    rgba(0, 0.0),
+                    0.0,
+                );
+            }
+            if holds_cursor {
+                crate::style::brackets_in(
+                    c,
+                    [21.0, y - 3.0, lw + 6.0, rh + 3.0],
+                    1.0,
+                    crate::style::role::primary(),
+                );
+            }
+            c.hit(24.0, y, lw, rh, Hit::SectionHeader(si));
+            let n = sec.groups.len();
+            let ty = y + 6.0 * hk;
+            c.text(32.0, ty, 7.0, rgba(col, 1.0), if open { "v" } else { ">" });
+            let label = fit(sec.label.clone(), 7.0, lw - 140.0);
+            let pw = Canvas::text_width(7.0, &label) + 14.0;
+            crate::style::pill(c, 44.0, y + 1.5, pw, rh - 6.0, col);
+            c.text(51.0, ty, 7.0, rgba(0xffffff, 1.0), &label);
+            let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
+            let after = c.text(
+                44.0 + pw + 8.0,
+                ty,
+                7.0,
+                rgba(0x8a8aa0, 1.0),
+                &fit(count, 7.0, lw - pw - 40.0),
+            );
+            let line_x = 44.0 + pw + 8.0 + after + 8.0;
+            if line_x < 16.0 + lw {
+                c.rect(
+                    line_x,
+                    y + rh / 2.0 - 1.5,
+                    16.0 + lw - line_x,
+                    1.0,
+                    rgba(col, 0.3),
+                );
+            }
+        };
         let mut lights = std::mem::take(&mut self.anim.card_light);
         let mut covers = std::mem::take(&mut self.anim.covers);
         for (row, ry, rh, alpha) in &rows {
+            if let Row::Section(si) = row
+                && sticky.is_some_and(|(s, _)| s == *si)
+            {
+                continue;
+            }
             let y = top + ry - self.scroll;
             // Drawn until wholly past an edge: the list's clip cuts the rest.
             if y + rh <= top || y >= bottom || *alpha < 0.02 {
@@ -3353,64 +3477,10 @@ impl Select {
             drawn += 1;
             match row {
                 Row::Section(si) => {
-                    let sec = &self.sections[*si];
-                    // Without a colour of its own a heading is neutral outside Legacy: the
-                    // accent is the selection's.
-                    let col = sec.colour.unwrap_or_else(|| {
-                        if legacy {
-                            accent()
-                        } else {
-                            crate::style::role::NEUTRAL
-                        }
-                    });
                     let open = section_open[*si];
-                    let hover = c.hovered(24.0, y, lw, rh - 2.0);
+                    let hover = !pointer_on_sticky && c.hovered(24.0, y, lw, rh - 2.0);
                     let holds_cursor = cursor_section == Some(*si) && !open;
-                    // A heading on the panel: its name on a pill of its colour, a line of it on.
-                    if hover {
-                        c.round_rect(
-                            [24.0, y],
-                            [lw, rh - 3.0],
-                            6.0,
-                            hover_fill(1.0),
-                            rgba(0, 0.0),
-                            0.0,
-                        );
-                    }
-                    if holds_cursor {
-                        crate::style::brackets_in(
-                            c,
-                            [21.0, y - 3.0, lw + 6.0, rh + 3.0],
-                            1.0,
-                            crate::style::role::primary(),
-                        );
-                    }
-                    c.hit(24.0, y, lw, *rh, Hit::SectionHeader(*si));
-                    let n = sec.groups.len();
-                    let ty = y + 6.0 * hk;
-                    c.text(32.0, ty, 7.0, rgba(col, 1.0), if open { "v" } else { ">" });
-                    let label = fit(sec.label.clone(), 7.0, lw - 140.0);
-                    let pw = Canvas::text_width(7.0, &label) + 14.0;
-                    crate::style::pill(c, 44.0, y + 1.5, pw, rh - 6.0, col);
-                    c.text(51.0, ty, 7.0, rgba(0xffffff, 1.0), &label);
-                    let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
-                    let after = c.text(
-                        44.0 + pw + 8.0,
-                        ty,
-                        7.0,
-                        rgba(0x8a8aa0, 1.0),
-                        &fit(count, 7.0, lw - pw - 40.0),
-                    );
-                    let line_x = 44.0 + pw + 8.0 + after + 8.0;
-                    if line_x < 16.0 + lw {
-                        c.rect(
-                            line_x,
-                            y + rh / 2.0 - 1.5,
-                            16.0 + lw - line_x,
-                            1.0,
-                            rgba(col, 0.3),
-                        );
-                    }
+                    draw_section(c, *si, y, *rh, open, hover, holds_cursor);
                 }
                 Row::Song(g) => {
                     let e = &library[self.visible[g.start]];
@@ -3419,7 +3489,7 @@ impl Select {
                         cursor_row = drawn - 1;
                     }
                     // Under the pointer by where the row is, not where its card has moved to.
-                    let hover = !open && c.hovered(24.0, y, lw, rh - 4.0);
+                    let hover = !open && !pointer_on_sticky && c.hovered(24.0, y, lw, rh - 4.0);
                     // The main menu's look: a card with the map's picture, its left edge on the
                     // list's wave (`list_wave`) and its right edge on the list's; one under the
                     // pointer comes out a little and brightens.
@@ -3620,7 +3690,7 @@ impl Select {
                             let label = "update";
                             let bw = Canvas::text_width(6.0, label) + 10.0;
                             let bx = x0 + rw - 12.0 - bw;
-                            let hover = c.hovered(bx, by, bw, bh);
+                            let hover = !pointer_on_sticky && c.hovered(bx, by, bw, bh);
                             c.round_rect(
                                 [bx, by],
                                 [bw, bh],
@@ -3712,7 +3782,7 @@ impl Select {
                             rgba(col, 0.0),
                             1.0,
                         );
-                    } else if c.hovered(dl, y, dw, rh - 3.0) {
+                    } else if !pointer_on_sticky && c.hovered(dl, y, dw, rh - 3.0) {
                         c.round_rect(
                             [dl, y],
                             [dw, rh - 3.0],
@@ -3896,6 +3966,36 @@ impl Select {
             let (dy, a) = crate::menu_shift::card_drop(f, cursor_row);
             c.transform_since(outline_start, [0.0, 0.0], 1.0, 0.0, dy);
             c.fade_since(outline_start, a, 1.0);
+        }
+        // Sticky header for the open section currently scrolled off the top of the viewport.
+        // Drawn after the rows and selection outline so scrolling items pass cleanly underneath,
+        // and inside the list clip so it never overlaps the search row or source tabs.
+        if let Some((si, y_off)) = sticky {
+            let sy = top + y_off;
+            let sticky_start = c.shapes.len();
+            let bg = if legacy {
+                rgba(crate::style::tone::PANEL, crate::style::tone::OVERLAY_ALPHA)
+            } else {
+                rgba(crate::style::PANEL_COLD, crate::style::tone::OVERLAY_ALPHA)
+            };
+            c.rect(20.0, sy - 2.0, lw + 8.0, section_h + 2.0, bg);
+            c.rect(
+                24.0,
+                sy + section_h - 1.0,
+                lw,
+                crate::style::tone::LINE,
+                rgba(crate::style::tone::EDGE, 0.7),
+            );
+            let hover_y = sy.max(top - 2.0);
+            let hover = c.hovered(24.0, hover_y, lw, (sy + section_h - hover_y).max(0.0));
+            draw_section(c, si, sy, section_h, true, hover, false);
+            if let Some(f) = arriving {
+                let (dy, a) = crate::menu_shift::card_drop(f, 0);
+                if dy != 0.0 || a < 1.0 {
+                    c.transform_since(sticky_start, [0.0, 0.0], 1.0, 0.0, dy);
+                    c.fade_since(sticky_start, a, 1.0);
+                }
+            }
         }
         // Rows scrolling past the edges slide under them instead of over the search row.
         c.clip_since(list_start, 20.0, top - 2.0, lw + 8.0, bottom - top + 4.0);
@@ -5308,6 +5408,8 @@ pub struct Results {
     pub watched: Option<String>,
     /// Failed: Sudden Death / Perfect, or the HP bar under half at the end.
     pub failed: bool,
+    /// `replay` is a failed play's, overwritten by the next fail unless the player keeps it.
+    pub keep_replay: bool,
     /// The play's performance points (kept plays only).
     pub pp: Option<f64>,
     /// The pp taken apart, like osu!'s performance breakdown (once worked out).
@@ -5374,6 +5476,7 @@ impl Results {
             rank: None,
             watched: None,
             failed: false,
+            keep_replay: false,
             pp: None,
             breakdown: None,
             no_pp: None,
@@ -5415,12 +5518,24 @@ impl Results {
         if let Some((st, windows)) = d.stats {
             // The counts stay the leaderboard's; the replay adds what it doesn't keep.
             let s = &mut self.stats;
-            (s.errors, s.error_offsets, s.roll_ticks, s.swells, s.strong) = (
+            (
+                s.errors,
+                s.error_offsets,
+                s.roll_ticks,
+                s.swells,
+                s.strong,
+                s.key_presses,
+                s.alternations,
+                s.last_press_left,
+            ) = (
                 st.errors,
                 st.error_offsets,
                 st.roll_ticks,
                 st.swells,
                 st.strong,
+                st.key_presses,
+                st.alternations,
+                st.last_press_left,
             );
             self.windows = windows;
             self.partial = false;
@@ -5554,6 +5669,7 @@ impl Results {
                 text,
             );
         }
+        self.draw_alternation(c, cx);
         self.draw_vote(c, cx);
         let hint = if let Some(o) = &self.opened {
             let place = if o.online { "online" } else { "local" };
@@ -5637,6 +5753,9 @@ impl Results {
             ));
             buttons.push(("Export video  (V)", Hit::Key(KeyCode::KeyV), false));
         }
+        if self.keep_replay {
+            buttons.push(("Save replay  (K)", Hit::Key(KeyCode::KeyK), false));
+        }
         let back = if self.opened.is_some() {
             "Back  (Esc)"
         } else if self.journey {
@@ -5689,6 +5808,56 @@ impl Results {
             chevron(c, ax, cy + ch / 2.0 + bob, down, rgba(pink, a));
         }
         c.hit(x0, cy, cw, ch, Hit::Key(key));
+    }
+
+    /// Alternation rate and per-key press counts (LK/LD/RD/RK) under the main stat columns.
+    fn draw_alternation(&self, c: &mut Canvas, cx: f32) {
+        let s = &self.stats;
+        let alt = if self.partial {
+            "ALT -".to_string()
+        } else {
+            match s.alternation_rate() {
+                Some(pct) => format!("ALT {pct:.0}%"),
+                None => "ALT -".to_string(),
+            }
+        };
+        let key_label = |name: &str, count: u32| {
+            if self.partial {
+                format!("{name} -")
+            } else {
+                format!("{name} {count}")
+            }
+        };
+        let items = [
+            (0xc8c8d8, alt),
+            (crate::game::KAT, key_label("LK", s.key_presses[0])),
+            (crate::game::DON, key_label("LD", s.key_presses[1])),
+            (crate::game::DON, key_label("RD", s.key_presses[2])),
+            (crate::game::KAT, key_label("RK", s.key_presses[3])),
+        ];
+        let max_w = (c.width - 48.0).min(360.0);
+        let mut size = 9.0_f32;
+        let mut gap = 12.0_f32;
+        let measure = |sz: f32, g: f32| -> f32 {
+            items
+                .iter()
+                .map(|(_, text)| Canvas::text_width(sz, text))
+                .sum::<f32>()
+                + g * (items.len() - 1) as f32
+        };
+        let mut total = measure(size, gap);
+        if total > max_w && total > 0.0 {
+            let scale = max_w / total;
+            size = (size * scale).max(6.0);
+            gap = (gap * scale).max(4.0);
+            total = measure(size, gap);
+        }
+        let mut x = cx - total / 2.0;
+        let y = 356.0 + (9.0 - size) / 2.0;
+        for (col, text) in &items {
+            let w = c.text(x, y, size, rgba(*col, 1.0), text);
+            x += w + gap;
+        }
     }
 
     /// Like and Not for me, right of the stats, in the main menu's look: one panel, the two

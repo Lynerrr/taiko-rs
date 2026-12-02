@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 const SNAP_THRESHOLD_MS: f64 = 40.0;
 /// How quickly drift is corrected; long enough that buffer jitter is invisible.
 const CORRECTION_TIME_CONSTANT_MS: f64 = 150.0;
+/// Maximum time to hold at the start/seek position waiting for the first audio callback before
+/// falling back to the CPU monotonic clock (prevents a permanent stall if audio output dies).
+const AUDIO_WAIT_TIMEOUT_MS: f64 = 500.0;
 
 pub struct GameClock {
     time: f64,
@@ -17,6 +20,8 @@ pub struct GameClock {
     synced: bool,
     /// Hold still until the first audio position arrives instead of running ahead and snapping back.
     wait_for_audio: bool,
+    /// Time (ms) already spent holding for the first audio position.
+    waited_ms: f64,
     /// The error of a reading too far off to steer toward, waiting for the next to confirm it. A
     /// lone bad timestamp (some Windows drivers report them) would otherwise throw the clock
     /// seconds ahead, and every note on the way would be missed before it came on screen.
@@ -30,6 +35,7 @@ impl GameClock {
             at: Instant::now(),
             synced: false,
             wait_for_audio,
+            waited_ms: 0.0,
             jump: None,
         }
     }
@@ -59,7 +65,15 @@ impl GameClock {
                     (predicted + err * k).max(predicted - dt * 0.5)
                 }
             }
-            None if self.wait_for_audio && !self.synced => self.time,
+            None if self.wait_for_audio && !self.synced => {
+                self.waited_ms += dt;
+                if self.waited_ms >= AUDIO_WAIT_TIMEOUT_MS {
+                    self.wait_for_audio = false;
+                    self.time + (self.waited_ms - AUDIO_WAIT_TIMEOUT_MS)
+                } else {
+                    self.time
+                }
+            }
             None => predicted,
         };
         self.time
@@ -272,19 +286,33 @@ pub struct FrameRate {
 
 impl FrameRate {
     /// Counts a frame of the screen that came up at `screen`, drawn under frame cap `cap`
-    /// (0 = none); returns the new answer when it changes.
+    /// (0 = none); `held` is true while a temporary cap (pause menu, unfocused window) is
+    /// holding the rate down. Returns the new answer when it changes.
     pub fn frame(
         &mut self,
         now: Instant,
         uncapped: bool,
         screen: Instant,
         cap: u32,
+        held: bool,
     ) -> Option<bool> {
+        if !uncapped {
+            self.window = None;
+            self.trying = false;
+            return std::mem::take(&mut self.fast).then_some(false);
+        }
+        if held {
+            // A temporary cap (pause menu or unfocused window) shouldn't tear down the frame
+            // queue or re-arm a swapchain rebuild when gameplay resumes.
+            self.window = None;
+            return None;
+        }
         if cap != self.cap {
             self.cap = cap;
+            self.window = None;
             self.tried_on = None;
         }
-        if !uncapped {
+        if cap > 0 && (cap as f64) < FAST_FPS {
             self.window = None;
             self.trying = false;
             return std::mem::take(&mut self.fast).then_some(false);
@@ -531,6 +559,23 @@ mod tests {
         assert_eq!(c.update(at(50), Some(5_050.0)), 5_050.0);
     }
 
+    #[test]
+    fn clock_falls_back_to_monotonic_time_when_audio_never_arrives_and_resyncs_later() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut c = GameClock::new(1_000.0, true);
+        c.at = start;
+        // Holds briefly while waiting for the first audio callback.
+        assert_eq!(c.update(at(100), None), 1_000.0);
+        assert_eq!(c.update(at(400), None), 1_000.0);
+        // Once the wait timeout expires, advances smoothly instead of stalling forever.
+        assert!((c.update(at(550), None) - 1_050.0).abs() < 0.1);
+        assert!((c.update(at(650), None) - 1_150.0).abs() < 0.1);
+        // If audio recovers later, the clock still syncs to the first audio position.
+        assert_eq!(c.update(at(700), Some(1_220.0)), 1_220.0);
+        assert!((c.update(at(750), Some(1_270.0)) - 1_270.0).abs() < 0.1);
+    }
+
     /// `fps` frames a second for `secs`, from `t`, on a screen that comes up then: every answer
     /// it gave.
     fn run(r: &mut FrameRate, t: &mut Instant, fps: f64, secs: f64, uncapped: bool) -> Vec<bool> {
@@ -551,7 +596,7 @@ mod tests {
         (0..(fps * secs) as u32)
             .filter_map(|_| {
                 *t += step;
-                r.frame(*t, uncapped, screen, 0)
+                r.frame(*t, uncapped, screen, 0, false)
             })
             .collect()
     }
@@ -594,11 +639,60 @@ mod tests {
         let unfocused: Vec<bool> = (0..60)
             .filter_map(|_| {
                 t += step;
-                r.frame(t, true, song, 30)
+                r.frame(t, true, song, 30, false)
             })
             .collect();
         assert_eq!(unfocused, [false]);
         assert_eq!(on_screen(&mut r, &mut t, 4000.0, 1.2, true, song), [true]);
+    }
+
+    #[test]
+    fn temporary_cap_pause_keeps_queue_without_rebuilding_on_resume() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, song), [true]);
+        let step = Duration::from_secs_f64(1.0 / 144.0);
+        let paused: Vec<bool> = (0..288)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 144, true)
+            })
+            .collect();
+        assert!(paused.is_empty());
+        assert!(on_screen(&mut r, &mut t, 4000.0, 2.0, true, song).is_empty());
+    }
+
+    #[test]
+    fn temporary_cap_after_failed_try_does_not_retry_on_resume() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        assert_eq!(
+            on_screen(&mut r, &mut t, 1500.0, 1.2, true, song),
+            [true, false]
+        );
+        let step = Duration::from_secs_f64(1.0 / 144.0);
+        let paused: Vec<bool> = (0..288)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 144, true)
+            })
+            .collect();
+        assert!(paused.is_empty());
+        assert!(on_screen(&mut r, &mut t, 1500.0, 5.0, true, song).is_empty());
+    }
+
+    #[test]
+    fn configured_cap_below_fast_fps_never_tries_queue() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        let step = Duration::from_secs_f64(1.0 / 1200.0);
+        let changes: Vec<bool> = (0..3600)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 1200, false)
+            })
+            .collect();
+        assert!(changes.is_empty());
     }
 
     #[test]
