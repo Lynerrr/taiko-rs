@@ -1087,6 +1087,10 @@ impl Play {
         if black {
             lane_col = rgba(0x000000, 1.0);
         }
+        let own_lane = playfield_look().lane_colour;
+        if let Some(col) = own_lane {
+            lane_col = rgba(col, 1.0);
+        }
         if geo.bent() {
             // In short pieces along the way: edges first, so the lane's inside covers their joins.
             const PIECE: f32 = 8.0;
@@ -1128,7 +1132,11 @@ impl Play {
             let (lane_x, lane_w) = if turns { (-w, 3.0 * w) } else { (0.0, w) };
             let glow = if kiai { 0.75 + 0.25 * pulse } else { 0.0 };
             // Radar's lane is its own dark one.
-            if black || radar || !skin_lane(c, lane_x, lane_w, skin_lane_tint, glow) {
+            if black
+                || radar
+                || own_lane.is_some()
+                || !skin_lane(c, lane_x, lane_w, skin_lane_tint, glow)
+            {
                 draw_lane(c, lane_x, lane_w, lane_col, edge_col);
             }
         }

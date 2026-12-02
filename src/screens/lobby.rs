@@ -207,6 +207,8 @@ impl Screen for Lobby {
                     }
                     (None, None) => {
                         m.defense = Some(net::Defense::DEFAULT);
+                        // Defense plays one chart together.
+                        m.freestyle = false;
                         tr!(
                             "Defense co-op on: 1-5 change its rules",
                             "ディフェンス協力 オン: 1-5でルール変更",
@@ -272,6 +274,41 @@ impl Screen for Lobby {
                         "free mods: everyone picks their own (F: yours for all)",
                         "フリーMOD: 各自で選ぶ (F: 全員にあなたのMOD)",
                         "свободные моды: каждый выбирает сам (F: твои у всех)"
+                    )
+                };
+                s.client.send(net::ClientMsg::SelectMap(m));
+                state.toast(text.into());
+            }
+            // V: freestyle, each player on a difficulty of the set they pick, or back to the
+            // host's for all.
+            KeyCode::KeyV if s.is_host() && !s.in_match => {
+                let Some(mut m) = s.map.clone() else {
+                    state.toast("pick a map first (M)".into());
+                    return;
+                };
+                if m.defense.is_some() {
+                    state.toast(
+                        tr!(
+                            "Defense plays one difficulty together",
+                            "ディフェンスは全員同じ難易度",
+                            "в Обороне у всех одна сложность"
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+                m.freestyle = !m.freestyle;
+                let text = if m.freestyle {
+                    tr!(
+                        "freestyle: everyone picks a difficulty, the best accuracy wins",
+                        "フリースタイル: 各自で難易度を選び、精度で勝負",
+                        "фристайл: каждый выбирает сложность, побеждает точность"
+                    )
+                } else {
+                    tr!(
+                        "everyone plays your difficulty",
+                        "全員があなたの難易度で遊ぶ",
+                        "все играют твою сложность"
                     )
                 };
                 s.client.send(net::ClientMsg::SelectMap(m));
@@ -371,11 +408,35 @@ impl Screen for Lobby {
                 }
             }
             Some(s) => {
-                let shown = s.map_entry.and_then(|i| state.library.get(i)).map(|entry| {
+                let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
+                let difficulties = match s.map_entry.filter(|_| freestyle) {
+                    Some(host) => library::freestyle_choices(&state.library, host)
+                        .into_iter()
+                        .map(|i| {
+                            let stars = state.map_stats(i).map_or(-1.0, |st| st.stars);
+                            (i, state.library[i].meta.version.clone(), stars)
+                        })
+                        .collect::<Vec<_>>(),
+                    None => Vec::new(),
+                };
+                let mut difficulties = difficulties;
+                difficulties.sort_by(|a, b| match (a.2 >= 0.0, b.2 >= 0.0) {
+                    (true, true) => a.2.total_cmp(&b.2),
+                    (x, y) => y.cmp(&x),
+                });
+                let playing = s.difficulty.filter(|_| freestyle).or(s.map_entry);
+                let own_stats = s
+                    .difficulty
+                    .filter(|_| freestyle)
+                    .map(|i| (state.library[i].meta.version.clone(), state.map_stats(i)));
+                let shown = playing.and_then(|i| state.library.get(i)).map(|entry| {
                     multiplayer::LobbyPreview {
                         entry,
+                        playing: playing.unwrap_or_default(),
                         preview: &mut state.preview,
                         scroll_speed: state.cfg.scroll_speed,
+                        difficulties,
+                        own: own_stats,
                     }
                 });
                 multiplayer::draw_lobby(canvas, s, s.have_map, frame.lobby_download.clone(), shown);

@@ -231,6 +231,8 @@ pub enum Hit {
     BoardWebsite,
     /// Lobby: give the host role to this player.
     GiveHost(u32),
+    /// Freestyle lobby: play this difficulty of the set (library index).
+    LobbyDifficulty(usize),
     /// Lobby host: takes this player (id) out of the lobby.
     Kick(u32),
     /// The friends overlay: its chip, its panel (swallows clicks), a tab, a row, a row's button, and a

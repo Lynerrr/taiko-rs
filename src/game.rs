@@ -41,6 +41,9 @@ pub struct Look {
     pub true_notes: bool,
     /// The note colours of plays without Multiverse (Settings -> Skin).
     pub note_colours: multiverse::Colours,
+    /// The lane in this colour instead of its own or the skin's (the lobby's preview, in the
+    /// lobby's tones).
+    pub lane_colour: Option<u32>,
 }
 
 impl Default for Look {
@@ -51,6 +54,7 @@ impl Default for Look {
             black_lane: false,
             true_notes: false,
             note_colours: multiverse::Colours::CLASSIC,
+            lane_colour: None,
         }
     }
 }

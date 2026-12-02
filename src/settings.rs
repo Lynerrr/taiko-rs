@@ -3064,8 +3064,9 @@ pub fn back_button(c: &mut Canvas, y: f32, label: &str, hit: Hit) -> f32 {
     w
 }
 
-/// Top of a screen: the way back, what the screen is, and `right_text` to the side.
-fn header(c: &mut Canvas, active: usize, right_text: &str) {
+/// Top of a screen: the way back, what the screen is, and `right_text` to the side. Hands back
+/// where `right_text` went, as `[x, y, w, h]`.
+fn header(c: &mut Canvas, active: usize, right_text: &str) -> [f32; 4] {
     let w = back_button(
         c,
         21.0,
@@ -3084,22 +3085,21 @@ fn header(c: &mut Canvas, active: usize, right_text: &str) {
     let used = crate::style::title(c, x, title_y, title_size, accent(), title);
     let right = c.width - crate::mobile::pick(24.0, 0.0);
     let room = right - (x + used + 16.0);
-    if Canvas::text_width(8.0, right_text) <= room {
+    let tw = Canvas::text_width(8.0, right_text);
+    if tw <= room {
         let y = crate::mobile::pick(28.0, 16.0);
         c.text_right(right, y, 8.0, rgba(0x9a9ab0, 1.0), right_text);
+        [right - tw, y, tw, 8.0]
     } else {
-        c.text(
-            x,
-            45.0,
-            6.0,
-            rgba(0x9a9ab0, 1.0),
-            &Canvas::fit(6.0, c.width - 110.0 - x, right_text),
-        );
+        let shown = Canvas::fit(6.0, c.width - 110.0 - x, right_text);
+        let w = c.text(x, 45.0, 6.0, rgba(0x9a9ab0, 1.0), &shown);
+        [x, 45.0, w, 6.0]
     }
 }
 
-/// Top bar shared by the song list, settings and multiplayer: logo plus the three tabs.
-pub fn tab_bar(c: &mut Canvas, active: usize, right_text: &str) {
+/// Top bar shared by the song list, settings and multiplayer: logo plus the three tabs. Hands
+/// back where `right_text` went, as `[x, y, w, h]`.
+pub fn tab_bar(c: &mut Canvas, active: usize, right_text: &str) -> [f32; 4] {
     if !crate::render::legacy_menu() {
         return header(c, active, right_text);
     }
@@ -3167,15 +3167,13 @@ pub fn tab_bar(c: &mut Canvas, active: usize, right_text: &str) {
     // clear of the friends chip in the top-right corner.
     let right = c.width - 24.0;
     let room = right - (x + 4.0 + Canvas::text_width(8.0, "Tab") + 16.0);
-    if Canvas::text_width(8.0, right_text) <= room {
+    let tw = Canvas::text_width(8.0, right_text);
+    if tw <= room {
         c.text_right(right, 28.0, 8.0, rgba(0x9a9ab0, 1.0), right_text);
+        [right - tw, 28.0, tw, 8.0]
     } else {
-        c.text(
-            x0 + 2.0,
-            45.0,
-            6.0,
-            rgba(0x9a9ab0, 1.0),
-            &Canvas::fit(6.0, c.width - 110.0 - x0, right_text),
-        );
+        let shown = Canvas::fit(6.0, c.width - 110.0 - x0, right_text);
+        let w = c.text(x0 + 2.0, 45.0, 6.0, rgba(0x9a9ab0, 1.0), &shown);
+        [x0 + 2.0, 45.0, w, 6.0]
     }
 }

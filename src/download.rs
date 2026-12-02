@@ -3877,6 +3877,7 @@ mod tests {
             defense: None,
             stats: None,
             host_mods: false,
+            freestyle: false,
         };
         let site = lobby_set(&m, |h| (h == m.hash).then_some(12)).unwrap();
         assert_eq!(site.id, 12);

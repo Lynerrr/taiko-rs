@@ -221,6 +221,7 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
             creator: LONG_NAME.into(),
         })),
         host_mods: false,
+        freestyle: false,
     });
     // A full lobby with a password.
     s.locked = true;
@@ -270,6 +271,7 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
             } else {
                 Vec::new()
             },
+            difficulty: (i % 5 == 1).then(|| format!("{LONG_NAME} difficulty")),
         })
         .collect();
     s.results = Some(s.players.clone());
@@ -1372,6 +1374,15 @@ fn assert_every_screen_fits() {
     check_draw("lobby, free mods", &mut out, |c| {
         multiplayer::draw_lobby(c, &room, true, None, None)
     });
+    // Freestyle: each player's difficulty on their card and in the results.
+    room.map.as_mut().unwrap().freestyle = true;
+    check_draw("lobby, freestyle", &mut out, |c| {
+        multiplayer::draw_lobby(c, &room, true, None, None)
+    });
+    check_draw("results, freestyle", &mut out, |c| {
+        multiplayer::draw_results(c, &room)
+    });
+    room.map.as_mut().unwrap().freestyle = false;
     room.map.as_mut().unwrap().defense = defense;
     check_draw("match waiting", &mut out, |c| {
         multiplayer::draw_waiting(c, &room, None, false, Instant::now())

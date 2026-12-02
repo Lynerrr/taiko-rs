@@ -1520,6 +1520,29 @@ pub(crate) fn find_map(library: &[Entry], m: &net::MapInfo) -> Option<usize> {
         .position(|e| e.meta.version == m.version && e.hash() == m.hash)
 }
 
+/// Freestyle: the difficulties a player can pick for the lobby map at `host` (library indices):
+/// the osu! maps in its set's folder that play its music, the host's among them. A TJA chart has
+/// only itself.
+pub(crate) fn freestyle_choices(library: &[Entry], host: usize) -> Vec<usize> {
+    let Some(h) = library.get(host) else {
+        return Vec::new();
+    };
+    if h.is_tja() {
+        return vec![host];
+    }
+    let folder = h.path.parent();
+    library
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            !e.is_tja()
+                && e.path.parent() == folder
+                && e.meta.audio_file.eq_ignore_ascii_case(&h.meta.audio_file)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The map an online score was played on: only maps of its set or with its name are hashed
 /// (hashing reads the file).
 pub(crate) fn find_score_map(library: &[Entry], s: &online::OnlineScore) -> Option<usize> {

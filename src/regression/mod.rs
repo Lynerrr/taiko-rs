@@ -27,6 +27,7 @@ mod gameplay;
 mod glyphs;
 mod journey;
 mod lens;
+mod lobby_browser;
 mod map_delete;
 mod map_links;
 mod menu_aliasing;

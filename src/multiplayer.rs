@@ -12,6 +12,7 @@ use crate::net::{self, Client, Final, Live, MapInfo, PlayerInfo, Server, Status}
 use crate::online;
 use crate::render::{accent, rgba};
 use crate::{multiverse, shapeshift};
+use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::KeyCode;
 
 pub struct Session {
@@ -30,6 +31,8 @@ pub struct Session {
     pub have_map: bool,
     /// Our library entry for the lobby map.
     pub map_entry: Option<usize>,
+    /// Freestyle: the difficulty of the set we picked to play (library index). None: the host's.
+    pub difficulty: Option<usize>,
     /// Presses of the current match already sent to the room.
     pub inputs_sent: usize,
     /// Lobby chat: (name, line), oldest first; and lines not seen yet.
@@ -86,6 +89,7 @@ impl Session {
             reported_map: None,
             have_map: false,
             map_entry: None,
+            difficulty: None,
             inputs_sent: 0,
             chat: Vec::new(),
             chat_unread: 0,
@@ -435,10 +439,10 @@ impl Menu {
                     Row::NewSlots,
                     Row::HostOnline,
                 ]);
-                rows.extend([Row::LogOut, Row::ChangePassword]);
                 if self.has_email == Some(false) {
                     rows.push(Row::LinkEmail);
                 }
+                rows.extend([Row::ChangePassword, Row::LogOut]);
             }
             (false, _) => rows.extend([
                 Row::User,
@@ -669,12 +673,15 @@ fn server_label(server: &str) -> &str {
         .unwrap_or(server)
 }
 
-/// What a menu row shows: a text field (label left, its value or a placeholder right, a caret
-/// when selected), a stepper (label left, `< value >` right) or an action (its label centred).
+/// What a menu row shows: a text field (label left, its value or a placeholder after it, a caret
+/// when selected), the same with the value against the right edge as a stepper's, a stepper
+/// (label left, `< value >` right), an action (its label centred) or the card's main action.
 enum RowLook<'a> {
     Field(crate::text_input::Field, &'a str, &'a str, bool),
+    FieldRight(crate::text_input::Field, &'a str, &'a str, bool),
     Stepper(&'a str),
     Action,
+    Primary,
 }
 
 /// One row of the multiplayer menu, `h` tall.
@@ -690,26 +697,56 @@ fn menu_row(
     label: &str,
     look: RowLook,
 ) {
-    let bg = if sel {
-        0x34344a
-    } else if c.hovered(x, y, w, h) {
-        0x262634
+    let hover = c.hovered(x, y, w, h);
+    let primary = matches!(look, RowLook::Primary);
+    let (fill, border) = if primary {
+        // A tint of the accent under white text reads whatever accent the player picked.
+        let strength = if sel {
+            0.34
+        } else if hover {
+            0.28
+        } else {
+            0.22
+        };
+        (rgba(accent(), strength), rgba(accent(), 1.0))
     } else {
-        0x1d1d27
+        let bg = if sel {
+            0x34344a
+        } else if hover {
+            0x262634
+        } else {
+            0x1d1d27
+        };
+        (rgba(bg, 1.0), rgba(0x2a2a38, 1.0))
     };
-    c.round_rect([x, y], [w, h], 7.0, rgba(bg, 1.0), rgba(0x2a2a38, 1.0), 1.0);
+    c.round_rect([x, y], [w, h], 7.0, fill, border, 1.0);
     if sel {
         crate::style::selector(c, "multiplayer", [x - 3.0, y - 3.0, w + 6.0, h + 6.0]);
     }
     c.hit(x, y, w, h, Hit::MpRow(i));
     let ty = y + h / 2.0 - 4.5;
+    let value_right = matches!(look, RowLook::FieldRight(..));
     match look {
-        RowLook::Field(field, value, hint, secret) => {
+        RowLook::Field(field, value, hint, secret)
+        | RowLook::FieldRight(field, value, hint, secret) => {
             c.text(x + 12.0, ty, 9.0, rgba(0x9a9ab0, 1.0), label);
             let room = w - 34.0 - Canvas::text_width(9.0, label);
+            let span = if value_right {
+                let shown = if value.is_empty() {
+                    Canvas::fit(9.0, room, hint)
+                } else if secret {
+                    "*".repeat(value.graphemes(true).count())
+                } else {
+                    value.to_string()
+                };
+                // Room for the caret after the last character.
+                (Canvas::text_width(9.0, &shown) + 2.0).min(room)
+            } else {
+                room
+            };
             c.input(
                 field,
-                [x + w - 12.0 - room, ty, room, 11.0],
+                [x + w - 12.0 - span, ty, span, 11.0],
                 9.0,
                 value,
                 hint,
@@ -726,29 +763,156 @@ fn menu_row(
             c.text_right(x + w - 26.0, ty, 9.0, rgba(0xffffff, 1.0), value);
             c.text_right(x + w - 34.0 - vw, ty, 9.0, rgba(arrows, 1.0), "<");
         }
-        RowLook::Action => {
+        RowLook::Action | RowLook::Primary => {
             let size = Canvas::fit_size(11.0, 7.0, w - 16.0, label);
             c.text_centered(
                 x + w / 2.0,
                 y + h / 2.0 - size / 2.0,
                 size,
-                rgba(if sel { 0xffffff } else { 0xc8c8d8 }, 1.0),
+                rgba(if sel || primary { 0xffffff } else { 0xc8c8d8 }, 1.0),
                 label,
             );
         }
     }
 }
 
-/// A card of the menu, the song select's look: dark, a thin border.
+/// A card of the menu, as the room's panels: deep enough that a busy background doesn't muddy
+/// its text, with a hairline edge.
 fn card(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
     c.round_rect(
         [x, y],
         [w, h],
         8.0,
-        rgba(0x15151d, 0.86),
-        rgba(0x2a2a38, 1.0),
+        rgba(PANEL_FILL, PANEL_ALPHA),
+        PANEL_EDGE,
         1.0,
     );
+}
+
+/// A card's heading: quiet, so the accent is left for the screen's title, the selection and the
+/// main button.
+fn card_heading(c: &mut Canvas, x: f32, y: f32, text: &str) {
+    c.text(x, y + 1.0, HEADER_SIZE, HEADER_INK, text);
+}
+
+/// A small button for what F5 does, its right edge at `right`; hands back its width.
+fn refresh_chip(c: &mut Canvas, right: f32, y: f32) -> f32 {
+    let (h, size) = (
+        crate::mobile::pick(13.0, 20.0),
+        crate::mobile::pick(6.5, 8.0),
+    );
+    let label = tr!("Refresh", "更新", "Обновить");
+    let w = Canvas::text_width(size, label) + 12.0;
+    let x = right - w;
+    let hover = c.hovered(x, y, w, h);
+    c.round_rect(
+        [x, y],
+        [w, h],
+        4.0,
+        [1.0, 1.0, 1.0, if hover { 0.1 } else { 0.04 }],
+        [1.0, 1.0, 1.0, if hover { 0.3 } else { 0.14 }],
+        1.0,
+    );
+    c.hit(x, y, w, h, Hit::Key(KeyCode::F5));
+    c.text(
+        x + 6.0,
+        y + (h - size) / 2.0,
+        size,
+        rgba(if hover { 0xffffff } else { 0x9a9ab0 }, 1.0),
+        label,
+    );
+    w
+}
+
+/// The empty list's Refresh button, with its key on a keycap, centred on `cx`: what F5 does.
+fn refresh_button(c: &mut Canvas, cx: f32, y: f32, h: f32) {
+    let size = crate::mobile::pick(7.5, 9.0);
+    let key_size = (size * 0.85).round();
+    let label = tr!("Refresh", "更新", "Обновить");
+    let label_w = Canvas::text_width(size, label);
+    let key_w = Canvas::text_width(key_size, "F5") + 8.0;
+    let w = 12.0 + label_w + 7.0 + key_w + 5.0;
+    let x = (cx - w / 2.0).round();
+    let hover = c.hovered(x, y, w, h);
+    c.round_rect(
+        [x, y],
+        [w, h],
+        5.0,
+        [1.0, 1.0, 1.0, if hover { 0.1 } else { 0.04 }],
+        [1.0, 1.0, 1.0, if hover { 0.3 } else { 0.14 }],
+        1.0,
+    );
+    c.hit(x, y, w, h, Hit::Key(KeyCode::F5));
+    c.text(
+        x + 12.0,
+        y + (h - size) / 2.0,
+        size,
+        rgba(if hover { 0xffffff } else { 0xc8c8d8 }, 1.0),
+        label,
+    );
+    let kx = x + 12.0 + label_w + 7.0;
+    c.round_rect(
+        [kx, y + 4.0],
+        [key_w, h - 8.0],
+        3.0,
+        [1.0, 1.0, 1.0, 0.06],
+        [1.0, 1.0, 1.0, 0.25],
+        1.0,
+    );
+    c.text_centered(
+        kx + key_w / 2.0,
+        y + (h - key_size) / 2.0,
+        key_size,
+        rgba(0x9a9ab0, 1.0),
+        "F5",
+    );
+}
+
+/// A dark fade in from the bottom edge (and the top's, `top`), so the key hints and the
+/// buttons there (and the header) stay readable over a bright background.
+fn edge_scrims(c: &mut Canvas, top: bool) {
+    const BANDS: usize = 12;
+    const BAND_H: f32 = 6.0;
+    let bottom = c.height;
+    for k in 0..BANDS {
+        let t = 1.0 - k as f32 / BANDS as f32;
+        let ink = rgba(0x07080d, 0.5 * t * t);
+        c.rect(0.0, bottom - (k + 1) as f32 * BAND_H, c.width, BAND_H, ink);
+        if top {
+            c.rect(0.0, k as f32 * BAND_H, c.width, BAND_H, ink);
+        }
+    }
+}
+
+/// Key hints centred along `y` as compact pairs, the key bright and what it does muted; smaller
+/// when they don't fit in `room`.
+fn key_hints(c: &mut Canvas, y: f32, room: f32, pairs: &[(&str, &str)]) {
+    const GAP: &str = "  ·  ";
+    let line = pairs
+        .iter()
+        .map(|(key, action)| format!("{key} {action}"))
+        .collect::<Vec<_>>()
+        .join(GAP);
+    let size = Canvas::fit_size(8.0, 6.0, room, &line);
+    let width = Canvas::text_width(size, &line);
+    if width > room {
+        c.text_centered(
+            c.width / 2.0,
+            y,
+            size,
+            rgba(0x6f6f86, 1.0),
+            &Canvas::fit(size, room, &line),
+        );
+        return;
+    }
+    let mut x = c.width / 2.0 - width / 2.0;
+    for (n, (key, action)) in pairs.iter().enumerate() {
+        if n > 0 {
+            x += c.text(x, y, size, rgba(0x55556a, 1.0), GAP);
+        }
+        x += c.text(x, y, size, rgba(0xc8c8d8, 1.0), key);
+        x += c.text(x, y, size, rgba(0x6f6f86, 1.0), &format!(" {action}"));
+    }
 }
 
 /// A small padlock (a locked lobby), `size` tall at (x, y).
@@ -774,15 +938,34 @@ fn padlock(c: &mut Canvas, x: f32, y: f32, size: f32, colour: u32) {
 /// The multiplayer menu. Logged out, the account's card (log in, or a form to make one, get a
 /// lost password back...). Logged in, the server's lobbies on the left (a padlock on the ones
 /// with a password, how full they are) and the account and a new lobby's settings on the
-/// right; joining a locked lobby asks for its password first.
+/// right; joining a locked lobby asks for its password first. The header says whether the
+/// server answers; its address shows only under the pointer.
 pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: bool) {
     let w = c.width;
-    let state = match &menu.online {
-        Some(Ok(())) => tr!("online", "オンライン", "онлайн"),
-        Some(Err(_)) => tr!("no connection", "接続なし", "нет связи"),
-        None => tr!("connecting...", "接続中...", "подключение..."),
+    let (state, light) = match &menu.online {
+        Some(Ok(())) => (tr!("Online", "オンライン", "Онлайн"), 0x86E05A),
+        Some(Err(_)) => (tr!("Offline", "オフライン", "Не в сети"), 0xE5484D),
+        None => (
+            tr!("Connecting...", "接続中...", "Подключение..."),
+            0xFFD34D,
+        ),
     };
-    crate::settings::tab_bar(c, 2, &format!("{}   {state}", server_label(server)));
+    let [sx, sy, sw, sh] = crate::settings::tab_bar(c, 2, state);
+    let dot = (sh * 0.3).max(2.0);
+    c.circle(
+        sx - dot - 4.0,
+        sy + sh / 2.0 - 0.5,
+        dot,
+        rgba(light, 1.0),
+        rgba(light, 1.0),
+        0.0,
+    );
+    let status_hovered = c.hovered(
+        sx - 2.0 * dot - 8.0,
+        sy - 4.0,
+        sw + 2.0 * dot + 12.0,
+        sh + 8.0,
+    );
     let rows = menu.rows();
     let cursor = menu.cursor.min(rows.len() - 1);
     let in_lobbies = menu.account.is_some() && menu.form == Form::Main;
@@ -792,6 +975,7 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
         (false, _) => draw_account(c, menu, &rows, cursor),
     }
 
+    edge_scrims(c, false);
     let room = w - 48.0;
     let msg = if busy { "connecting..." } else { status };
     let size = Canvas::fit_size(9.0, 6.5, room, msg);
@@ -802,20 +986,40 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
         rgba(0xFFD34D, 1.0),
         &Canvas::fit(size, room, msg),
     );
+    let navigate = ("↑↓", tr!("Navigate", "移動", "Навигация"));
+    let select = ("Enter", tr!("Select", "決定", "Выбрать"));
+    let back = ("Esc", tr!("Back", "戻る", "Назад"));
     let hints = match (in_lobbies, menu.joining.is_some()) {
-        (true, true) => "type the password   Enter join   Esc cancel",
-        (true, false) => {
-            "Up/Down select   Left/Right lobbies or new lobby   Enter join / change   F5 refresh   Tab or Esc back"
-        }
-        _ => "Up/Down select   type to edit   Enter   Tab or Esc back",
+        (true, true) => vec![
+            ("Enter", tr!("Join", "参加", "Войти")),
+            ("Esc", tr!("Cancel", "キャンセル", "Отмена")),
+        ],
+        (true, false) => vec![
+            navigate,
+            select,
+            ("F5", tr!("Refresh", "更新", "Обновить")),
+            back,
+        ],
+        _ => vec![navigate, select, back],
     };
-    c.text_centered(
-        w / 2.0,
-        462.0,
-        8.0,
-        rgba(0x55556a, 1.0),
-        &Canvas::fit_hints(8.0, room, hints),
-    );
+    key_hints(c, 462.0, room, &hints);
+
+    if status_hovered {
+        let address = server_label(server);
+        let tw = Canvas::text_width(7.0, address);
+        let (bw, bh) = (tw + 12.0, 15.0);
+        let bx = (sx + sw - bw).max(4.0);
+        let by = sy + sh + 6.0;
+        c.round_rect(
+            [bx, by],
+            [bw, bh],
+            4.0,
+            rgba(PANEL_FILL, 0.96),
+            [1.0, 1.0, 1.0, 0.14],
+            1.0,
+        );
+        c.text(bx + 6.0, by + 4.0, 7.0, rgba(0xc8c8d8, 1.0), address);
+    }
 }
 
 /// Logged out (or in one of the account's forms): its card, in the middle.
@@ -828,14 +1032,17 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         crate::mobile::pick(30.0, 46.0),
         crate::mobile::pick(38.0, 52.0),
     );
+    // Drawn first to sit under the rows, sized to them once they're laid out below.
+    let card_shape = c.shapes.len();
     card(c, x - 14.0, top, col + 28.0, bottom - top);
     let heading = menu.title().unwrap_or(tr!(
         "ONLINE ACCOUNT",
         "オンラインアカウント",
         "ОНЛАЙН-АККАУНТ"
     ));
-    c.text(x, top + 12.0, 9.0, rgba(accent(), 1.0), heading);
+    card_heading(c, x, top + 12.0, heading);
     let mut y = top + 32.0;
+    let mut steps_end = 0.0f32;
     let steps = |c: &mut Canvas, y: f32| {
         for (k, line) in menu.steps().iter().enumerate() {
             let size = Canvas::fit_size(7.0, 6.0, col, line);
@@ -953,7 +1160,7 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     col,
                     rh,
                     tr!("LOG IN", "ログイン", "ВОЙТИ"),
-                    RowLook::Action,
+                    RowLook::Primary,
                 );
                 y += step;
             }
@@ -980,6 +1187,7 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                 );
                 y += crate::mobile::pick(34.0, 52.0);
                 steps(c, y);
+                steps_end = y + 4.0 + crate::mobile::pick(14.0, 20.0) + 8.0;
                 y += crate::mobile::pick(34.0, 48.0);
             }
             Row::Forgot if menu.form == Form::Main => {}
@@ -1024,9 +1232,15 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                 );
                 y += crate::mobile::pick(32.0, 46.0);
                 steps(c, y);
+                steps_end = y + 4.0 + crate::mobile::pick(14.0, 20.0) + 8.0;
             }
             _ => {}
         }
+    }
+    let h = (y.max(steps_end) + 14.0 - top).min(bottom - top);
+    if let Some(sh) = c.shapes.get_mut(card_shape) {
+        sh.center[1] = top + h / 2.0;
+        sh.half[1] = h / 2.0;
     }
 }
 
@@ -1046,16 +1260,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
 
     // The lobbies.
     card(c, lx, top, lw, bottom - top);
-    c.text(
-        lx + 14.0,
-        top + 12.0,
-        9.0,
-        rgba(accent(), 1.0),
-        tr!("LOBBIES", "ロビー", "ЛОББИ"),
-    );
+    card_heading(c, lx + 14.0, top + 12.0, tr!("LOBBIES", "ロビー", "ЛОББИ"));
     let count = menu.rooms.len();
+    let chip = refresh_chip(c, lx + lw - 14.0, top + crate::mobile::pick(9.0, 6.0));
     c.text_right(
-        lx + lw - 14.0,
+        lx + lw - 14.0 - chip - 8.0,
         top + 13.0,
         7.0,
         rgba(0x6f6f86, 1.0),
@@ -1081,22 +1290,51 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         .map(|p| p.saturating_sub(shown - 1))
         .unwrap_or(0);
     if lobby_rows.is_empty() {
-        let msg = match &menu.online {
-            Some(Err(e)) => e.clone(),
-            _ => tr!(
-                "Nobody is hosting right now: open a lobby on the right.",
-                "今はロビーがありません: 右で作ろう。",
-                "Сейчас никто не хостит: создай лобби справа."
-            )
-            .to_string(),
+        let (title, subtitle) = match &menu.online {
+            Some(Err(e)) => (
+                tr!(
+                    "Can't reach the server",
+                    "サーバーにつながりません",
+                    "Сервер недоступен"
+                ),
+                e.clone(),
+            ),
+            _ => (
+                tr!(
+                    "No open lobbies",
+                    "開いているロビーはありません",
+                    "Открытых лобби нет"
+                ),
+                tr!(
+                    "Create one on the right or press F5 to refresh",
+                    "右で作るか、F5で更新",
+                    "Создай лобби справа или обнови по F5"
+                )
+                .to_string(),
+            ),
         };
+        let (cx, room) = (lx + lw / 2.0, lw - 28.0);
+        let button_h = crate::mobile::pick(18.0, 26.0);
+        let (title_h, subtitle_y, button_y) = (10.0, 18.0, 39.0);
+        let block = button_y + button_h;
+        let y = ((list_top + bottom) / 2.0 - block / 2.0).round();
+        let size = Canvas::fit_size(title_h, 7.0, room, title);
         c.text_centered(
-            lx + lw / 2.0,
-            list_top + 60.0,
-            8.0,
-            rgba(0x6f6f86, 1.0),
-            &Canvas::fit(8.0, lw - 28.0, &msg),
+            cx,
+            y,
+            size,
+            rgba(0xe0e0ee, 1.0),
+            &Canvas::fit(size, room, title),
         );
+        let size = Canvas::fit_size(7.0, 6.0, room, &subtitle);
+        c.text_centered(
+            cx,
+            y + subtitle_y,
+            size,
+            rgba(0x8a8aa0, 1.0),
+            &Canvas::fit(size, room, &subtitle),
+        );
+        refresh_button(c, cx, y + button_y, button_h);
     }
     for (n, &(i, k)) in lobby_rows.iter().enumerate().skip(first).take(shown) {
         let Some(r) = menu.rooms.get(k) else { continue };
@@ -1186,80 +1424,125 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         );
     }
 
-    // The account.
-    let has_link = rows.contains(&Row::LinkEmail);
-    let account_h = crate::mobile::pick(1.0, 1.4) * if has_link { 108.0 } else { 80.0 };
-    card(c, rx, top, rw, account_h);
-    c.text(
-        rx + 14.0,
-        top + 12.0,
-        9.0,
-        rgba(accent(), 1.0),
-        tr!("ACCOUNT", "アカウント", "АККАУНТ"),
-    );
+    // The account, logged in: one quiet row (the name, then what can be done with it), so the
+    // new lobby under it stands out. Narrow, the actions go under the name.
+    let pad = 14.0;
+    let actions: Vec<(usize, &str)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match r {
+            Row::LinkEmail => Some((i, tr!("Link an email", "メールを登録", "Привязать почту"))),
+            Row::ChangePassword => Some((
+                i,
+                tr!("Change password", "パスワード変更", "Сменить пароль"),
+            )),
+            Row::LogOut => Some((i, tr!("Log out", "ログアウト", "Выйти"))),
+            _ => None,
+        })
+        .collect();
+    const GAP: &str = "  ·  ";
+    let width = |size: f32, line: &[(usize, &str)]| {
+        line.iter()
+            .map(|(_, label)| Canvas::text_width(size, label))
+            .sum::<f32>()
+            + Canvas::text_width(size, GAP) * line.len().saturating_sub(1) as f32
+    };
     let who = menu.account.as_deref().unwrap_or("");
-    c.text(
-        rx + 14.0,
-        top + crate::mobile::pick(27.0, 30.0),
-        8.0,
-        rgba(0xc8c8d8, 1.0),
-        &Canvas::fit(
-            8.0,
-            rw - 28.0,
-            &tr!("logged in as {who}", "{who} でログイン中", "ты вошёл как {who}"; [] [who]),
-        ),
+    let (line_h, name_size) = (
+        crate::mobile::pick(30.0, 42.0),
+        crate::mobile::pick(8.0, 9.0),
     );
-    let half = (rw - 28.0 - 8.0) / 2.0;
-    let mut y = top + crate::mobile::pick(44.0, 50.0);
-    for (i, r) in rows.iter().enumerate() {
-        match *r {
-            Row::LogOut => {
-                half_row(
-                    c,
-                    i == cursor,
-                    i,
-                    rx + 14.0,
-                    y,
-                    half,
-                    tr!("LOG OUT", "ログアウト", "ВЫЙТИ"),
-                );
-                half_row(
-                    c,
-                    i + 1 == cursor,
-                    i + 1,
-                    rx + 22.0 + half,
-                    y,
-                    half,
-                    tr!("CHANGE PASSWORD", "パスワード変更", "СМЕНИТЬ ПАРОЛЬ"),
-                );
-                y += crate::mobile::pick(30.0, 46.0);
+    let size = crate::mobile::pick(7.0, 8.5);
+    let room = rw - 2.0 * pad;
+    let name_min = Canvas::text_width(name_size, who).min(60.0);
+    let one_line = name_min + 16.0 + width(size, &actions) <= room;
+    let mut lines: Vec<Vec<(usize, &str)>> = Vec::new();
+    for &action in &actions {
+        match lines.last_mut() {
+            Some(line)
+                if one_line || width(size, &[line.as_slice(), &[action]].concat()) <= room =>
+            {
+                line.push(action)
             }
-            Row::LinkEmail => {
-                half_row(
+            _ => lines.push(vec![action]),
+        }
+    }
+    let second = crate::mobile::pick(17.0, 28.0);
+    let account_h = if one_line {
+        line_h
+    } else {
+        line_h + second * lines.len() as f32
+    };
+    card(c, rx, top, rw, account_h);
+    let name_y = top + (line_h - name_size) / 2.0;
+    let name_room = if one_line {
+        room - width(size, &actions) - 16.0
+    } else {
+        room
+    };
+    c.text(
+        rx + pad,
+        name_y,
+        name_size,
+        rgba(0xffffff, 1.0),
+        &Canvas::fit(name_size, name_room, who),
+    );
+    let hit_h = crate::mobile::pick(16.0, 28.0);
+    for (k, line) in lines.iter().enumerate() {
+        let y = if one_line {
+            top + (line_h - size) / 2.0
+        } else {
+            name_y + second * (k + 1) as f32
+        };
+        let mut ax = rx + rw - pad - width(size, line);
+        for (n, &(i, label)) in line.iter().enumerate() {
+            if n > 0 {
+                ax += c.text(ax, y, size, rgba(0x55556a, 1.0), GAP);
+            }
+            let label_w = Canvas::text_width(size, label);
+            let area = [ax - 4.0, y + size / 2.0 - hit_h / 2.0, label_w + 8.0, hit_h];
+            let sel = i == cursor;
+            if sel {
+                crate::style::selector(
                     c,
-                    i == cursor,
-                    i,
-                    rx + 14.0,
-                    y,
-                    rw - 28.0,
-                    tr!("LINK AN EMAIL", "メールを登録", "ПРИВЯЗАТЬ ПОЧТУ"),
+                    "multiplayer",
+                    [area[0] - 3.0, area[1] - 3.0, area[2] + 6.0, area[3] + 6.0],
                 );
             }
-            _ => {}
+            let hover = c.hovered(area[0], area[1], area[2], area[3]);
+            c.hit(area[0], area[1], area[2], area[3], Hit::MpRow(i));
+            let colour = if sel {
+                0xffffff
+            } else if hover {
+                0xe0e0ee
+            } else {
+                0x8a8aa0
+            };
+            ax += c.text(ax, y, size, rgba(colour, 1.0), label);
         }
     }
 
-    // A new lobby.
+    // A new lobby, its card as tall as what's in it.
+    let (row_h, row_step, last_step) = (
+        crate::mobile::pick(28.0, 42.0),
+        crate::mobile::pick(34.0, 48.0),
+        crate::mobile::pick(38.0, 50.0),
+    );
+    let (button_h, button_gap) = (crate::mobile::pick(32.0, 46.0), 7.0);
+    let (note_gap, note_h) = (8.0, 7.0);
     let ny = top + account_h + 12.0;
-    card(c, rx, ny, rw, bottom - ny);
-    c.text(
-        rx + 14.0,
+    let mut new_h = 32.0 + 2.0 * row_step + last_step + button_gap + button_h + pad;
+    if !phone {
+        new_h += note_gap + note_h;
+    }
+    card(c, rx, ny, rw, new_h);
+    card_heading(
+        c,
+        rx + pad,
         ny + 12.0,
-        9.0,
-        rgba(accent(), 1.0),
         tr!("NEW LOBBY", "ロビーを作る", "НОВОЕ ЛОББИ"),
     );
-    let (fx, fw) = (rx + 14.0, rw - 28.0);
+    let (fx, fw) = (rx + pad, rw - 2.0 * pad);
     let mut y = ny + 32.0;
     for (i, r) in rows.iter().enumerate() {
         let sel = i == cursor;
@@ -1277,11 +1560,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(28.0, 42.0),
+                    row_h,
                     tr!("Mode", "モード", "Режим"),
                     RowLook::Stepper(mode),
                 );
-                y += crate::mobile::pick(34.0, 48.0);
+                y += row_step;
             }
             Row::NewPassword => {
                 menu_row(
@@ -1291,16 +1574,16 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(28.0, 42.0),
+                    row_h,
                     tr!("Password", "パスワード", "Пароль"),
-                    RowLook::Field(
+                    RowLook::FieldRight(
                         crate::text_input::Field::Account(4),
                         &menu.new_password,
                         tr!("none: open to all", "なし: 誰でも", "нет: для всех"),
                         true,
                     ),
                 );
-                y += crate::mobile::pick(34.0, 48.0);
+                y += row_step;
             }
             Row::NewSlots => {
                 let slots = menu.slots().to_string();
@@ -1311,13 +1594,15 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(28.0, 42.0),
+                    row_h,
                     tr!("Players", "人数", "Игроков"),
                     RowLook::Stepper(&slots),
                 );
-                y += crate::mobile::pick(38.0, 50.0);
+                y += last_step;
             }
             Row::HostOnline => {
+                // Apart from the settings above it: the card's one way on.
+                y += button_gap;
                 menu_row(
                     c,
                     sel,
@@ -1325,11 +1610,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(32.0, 46.0),
+                    button_h,
                     tr!("OPEN LOBBY", "ロビーを開く", "ОТКРЫТЬ ЛОББИ"),
-                    RowLook::Action,
+                    RowLook::Primary,
                 );
-                y += 40.0;
+                y += button_h + note_gap;
             }
             _ => {}
         }
@@ -1348,7 +1633,7 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         )
     };
     if !phone {
-        let size = Canvas::fit_size(7.0, 6.0, fw, note);
+        let size = Canvas::fit_size(note_h, 6.0, fw, note);
         c.text_centered(
             rx + rw / 2.0,
             y,
@@ -1682,15 +1967,39 @@ fn chat_rows(
     out
 }
 
+fn host_button_width(label: &str) -> f32 {
+    Canvas::text_width(6.5, label) + crate::mobile::pick(10.0, 16.0)
+}
+
+/// How much of a player's card the host's kick and host buttons take, with their gap.
+fn host_buttons_width() -> f32 {
+    host_button_width("kick") + host_button_width("host") + 12.0
+}
+
 /// The lobby map as we have it, for its picture and the live preview under it.
 pub struct LobbyPreview<'a> {
+    /// The difficulty we play (`playing` in the library).
     pub entry: &'a Entry,
+    pub playing: usize,
     pub preview: &'a mut crate::preview::Preview,
     pub scroll_speed: f64,
+    /// Freestyle: the set's difficulties we can pick, as (library index, name, stars below zero
+    /// while not known).
+    pub difficulties: Vec<(usize, String, f32)>,
+    /// Freestyle: the name and numbers of the difficulty we picked, when not the host's.
+    pub own: Option<(String, Option<Box<net::MapStats>>)>,
 }
 
 /// How much of the map's background the lobby's panels let through.
-const PANEL_ALPHA: f32 = 0.8;
+const PANEL_ALPHA: f32 = 0.87;
+/// The lobby's panels: deep blue-black, a hairline round them.
+const PANEL_FILL: u32 = 0x10121a;
+const PANEL_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.06];
+/// The panels' headers: one calm label, the accent kept for what's picked and Start.
+const HEADER_SIZE: f32 = 7.5;
+const HEADER_INK: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
+/// The preview's lane in the lobby: a cool dark, the panels' own tone.
+const LOBBY_LANE: u32 = 0x161a26;
 /// Ready, as the players' cards and the Ready button show it.
 const READY_GREEN: u32 = 0x86E05A;
 /// Not ready yet: the Ready button's colour until it's pressed.
@@ -1708,6 +2017,11 @@ pub fn draw_lobby(
     shown: Option<LobbyPreview>,
 ) {
     let w = c.width;
+    // The map's picture further back, darker still along the top and the bottom edges, so the
+    // header and the buttons don't sit straight on it.
+    let screen_h = c.height;
+    c.rect(0.0, 0.0, w, screen_h, rgba(0x07080d, 0.3));
+    edge_scrims(c, true);
     let right = format!("{}   ping {:.0} ms", s.label, s.client.rtt_ms);
     crate::settings::tab_bar(c, 2, &right);
     let phone = crate::mobile::active();
@@ -1731,8 +2045,8 @@ pub fn draw_lobby(
         [lx, top],
         [lw, map_h],
         8.0,
-        rgba(if hover { 0x1c1c27 } else { 0x15151d }, PANEL_ALPHA),
-        rgba(0x2a2a38, 1.0),
+        rgba(if hover { 0x171a25 } else { PANEL_FILL }, PANEL_ALPHA),
+        PANEL_EDGE,
         1.0,
     );
     if can_preview {
@@ -1746,12 +2060,28 @@ pub fn draw_lobby(
     if let Some(path) = &picture {
         let rect = [lx + 1.0, top + 1.0, lw - 2.0, BANNER_H + 24.0];
         c.picture_cover_round_top(path, rect, rect, [0.62, 0.62, 0.62, 1.0], 7.0, Some(0.45));
+        // A curtain from the left, so the title and the difficulties read on a bright picture:
+        // two sweeps over each other hold it near-black across the left half, then let the
+        // picture through on the right.
+        let deep = |a: f32| [0.03, 0.04, 0.07, a];
+        let (at, size) = ([rect[0], rect[1]], [rect[2], rect[3]]);
+        c.shade_eased_fade_down(at, size, 7.0, deep(0.78), deep(0.33), 0.45);
+        c.shade_eased_fade_down(at, size, 7.0, deep(0.6), deep(0.0), 0.45);
     }
     // On a desktop the title sits on the bottom of the picture.
     let t0 = if phone { top } else { top + BANNER_H - 50.0 };
     match &s.map {
         Some(m) => {
-            let stats = m.stats.as_ref();
+            let own = shown.as_ref().and_then(|p| p.own.clone());
+            let choices = shown
+                .as_ref()
+                .map(|p| p.difficulties.clone())
+                .unwrap_or_default();
+            let playing = shown.as_ref().map(|p| p.playing);
+            let stats = match &own {
+                Some((_, st)) => st.as_deref(),
+                None => m.stats.as_deref(),
+            };
             let stars = stats.and_then(|st| (st.stars >= 0.0).then_some(st.stars));
             let pill = crate::style::star_pill(c, lx + lw - 14.0, top + 12.0, 9.0, stars);
             c.text(
@@ -1768,29 +2098,34 @@ pub fn draw_lobby(
                 rgba(0xc8c8d8, 1.0),
                 &Canvas::fit(8.0, iw, &m.artist),
             );
-            let version = Canvas::fit(7.5, iw * 0.6, &m.version);
-            let vw = Canvas::text_width(7.5, &version) + 10.0;
-            c.round_rect(
-                [ix, t0 + 39.5],
-                [vw, 13.5],
-                3.0,
-                rgba(accent(), 0.12),
-                rgba(accent(), 1.0),
-                1.0,
-            );
-            c.text(ix + 5.0, t0 + 42.5, 7.5, rgba(0xffffff, 1.0), &version);
-            if let Some(st) = stats {
-                let by = tr!("by", "作", "от");
-                let bx = ix + vw + 8.0;
-                c.text(bx, t0 + 42.5, 7.5, rgba(0x8a8aa0, 1.0), by);
-                let cx = bx + Canvas::text_width(7.5, by) + 5.0;
-                c.text(
-                    cx,
-                    t0 + 42.5,
-                    7.5,
-                    rgba(0xffffff, 1.0),
-                    &Canvas::fit(7.5, (ix + iw - cx).max(0.0), &st.creator),
+            if m.freestyle && choices.len() > 1 {
+                draw_difficulty_choices(c, [ix, t0 + 39.5, iw], &choices, playing);
+            } else {
+                let name = own.as_ref().map_or(m.version.as_str(), |(v, _)| v.as_str());
+                let version = Canvas::fit(7.5, iw * 0.6, name);
+                let vw = Canvas::text_width(7.5, &version) + 10.0;
+                c.round_rect(
+                    [ix, t0 + 39.5],
+                    [vw, 13.5],
+                    3.0,
+                    rgba(accent(), 0.12),
+                    rgba(accent(), 1.0),
+                    1.0,
                 );
+                c.text(ix + 5.0, t0 + 42.5, 7.5, rgba(0xffffff, 1.0), &version);
+                if let Some(st) = stats {
+                    let by = tr!("by", "作", "от");
+                    let bx = ix + vw + 8.0;
+                    c.text(bx, t0 + 42.5, 7.5, rgba(0x8a8aa0, 1.0), by);
+                    let cx = bx + Canvas::text_width(7.5, by) + 5.0;
+                    c.text(
+                        cx,
+                        t0 + 42.5,
+                        7.5,
+                        rgba(0xffffff, 1.0),
+                        &Canvas::fit(7.5, (ix + iw - cx).max(0.0), &st.creator),
+                    );
+                }
             }
             // At the match rate.
             let rate = m.rate.max(0.01) as f32;
@@ -1823,40 +2158,23 @@ pub fn draw_lobby(
                 c.text(sx + nw, t0 + 58.0, 8.0, rgba(0xffffff, 1.0), value);
                 sx += nw + vw + 14.0;
             }
-            // The match's mods as badges (who picks them first), then where it starts.
-            let mut mx = ix;
-            let forced = m.host_mods && m.defense.is_none();
-            if forced {
-                let label = tr!("HOST'S MODS", "ホストのMOD", "МОДЫ ХОСТА");
-                c.text(mx, t0 + 73.0, 7.0, rgba(accent(), 1.0), label);
-                mx += Canvas::text_width(7.0, label) + 6.0;
-            }
+            // The match's mods and where it starts, after the numbers (who picks the mods is in
+            // the room's settings).
             let played = Mods::from_list(&m.mods);
-            if played.iter().next().is_some() {
-                mx += mod_badges(c, mx, t0 + 71.0, played, ix + iw - mx) + 8.0;
-            } else if forced {
-                let none = tr!("none", "なし", "нет");
-                c.text(mx, t0 + 73.0, 7.0, rgba(0xffffff, 1.0), none);
-                mx += Canvas::text_width(7.0, none) + 8.0;
-            }
-            let mut extra = Vec::new();
-            if !forced && m.defense.is_none() {
-                extra.push(tr!("free mods", "フリーMOD", "свободные моды").to_string());
+            if played.iter().next().is_some() && sx < ix + iw {
+                sx += mod_badges(c, sx, t0 + 56.5, played, ix + iw - sx) + 10.0;
             }
             if let Some(t) = m.from {
                 let (min, sec) = ((t / 1000.0) as u64 / 60, (t / 1000.0) as u64 % 60);
-                extra.push(tr!("from {min}:{sec:02}", "{min}:{sec:02}から", "с {min}:{sec:02}"; [] [min, sec]));
+                let from = tr!("from {min}:{sec:02}", "{min}:{sec:02}から", "с {min}:{sec:02}"; [] [min, sec]);
+                c.text(
+                    sx,
+                    t0 + 59.0,
+                    6.5,
+                    rgba(0x9a9ab0, 1.0),
+                    &Canvas::fit(6.5, (ix + iw - sx).max(0.0), &from),
+                );
             }
-            if m.defense.is_some() {
-                extra.push(tr!("DEFENSE co-op", "ディフェンス協力", "ОБОРОНА кооп").to_string());
-            }
-            c.text(
-                mx,
-                t0 + 73.0,
-                7.0,
-                rgba(0x9a9ab0, 1.0),
-                &Canvas::fit(7.0, (ix + iw - mx).max(0.0), &extra.join("    ")),
-            );
             // How it is for us: being fetched, about to change, missing, or there to preview.
             let (note, colour) = match (&download, have_map) {
                 (Some((d, _)), _) => (d.clone(), 0xFFD34D),
@@ -1901,13 +2219,18 @@ pub fn draw_lobby(
                 }
             } else {
                 // The timeline writes its time and peak under the graph: room is left for them.
-                let lane = [ix, t0 + 86.0, iw, 36.0];
-                let graph = [ix, t0 + 126.0, iw, 14.0];
+                // Room between the numbers and the preview.
+                let lane = [ix, t0 + 74.0, iw, 38.0];
+                let graph = [ix, t0 + 116.0, iw, 14.0];
                 let playing = match shown {
-                    Some(p) if have_map && download.is_none() => {
-                        p.preview
-                            .draw_embedded_preview(c, p.entry, lane, graph, p.scroll_speed)
-                    }
+                    Some(p) if have_map && download.is_none() => p.preview.draw_embedded_preview(
+                        c,
+                        p.entry,
+                        lane,
+                        graph,
+                        p.scroll_speed,
+                        Some(LOBBY_LANE),
+                    ),
                     _ => {
                         let r = crate::style::radius::SMALL;
                         crate::style::tile(c, lane, r, crate::style::Surface::Raised);
@@ -1974,16 +2297,16 @@ pub fn draw_lobby(
         [lx, py],
         [lw, ph],
         8.0,
-        rgba(0x15151d, PANEL_ALPHA),
-        rgba(0x2a2a38, 1.0),
+        rgba(PANEL_FILL, PANEL_ALPHA),
+        PANEL_EDGE,
         1.0,
     );
     let (count, slots) = (s.players.len(), s.slots);
     c.text(
         ix,
-        py + 10.0,
-        9.0,
-        rgba(accent(), 1.0),
+        py + 11.0,
+        HEADER_SIZE,
+        HEADER_INK,
         &tr!("PLAYERS  {count}/{slots}", "プレイヤー  {count}/{slots}", "ИГРОКИ  {count}/{slots}"; [] [count, slots]),
     );
     let ready = s.players.iter().filter(|p| p.ready && p.has_map).count();
@@ -2013,14 +2336,9 @@ pub fn draw_lobby(
             py + 28.0 + row as f32 * (cell_h + 4.0),
         );
         let me = Some(p.id) == my_id;
-        c.round_rect(
-            [x, y],
-            [cell_w, cell_h],
-            6.0,
-            rgba(if me { 0x2b2b3d } else { 0x1d1d27 }, 1.0),
-            rgba(0x2a2a38, 1.0),
-            1.0,
-        );
+        // A surface of its own, no outline: the status strip tells the cards apart.
+        let card_fill = rgba(0xffffff, if me { 0.08 } else { 0.04 });
+        c.round_rect([x, y], [cell_w, cell_h], 6.0, card_fill, rgba(0, 0.0), 0.0);
         let (_, edge) = status_text(p, s.map.is_some());
         c.round_rect(
             [x + 2.0, y + 4.0],
@@ -2030,25 +2348,15 @@ pub fn draw_lobby(
             rgba(0, 0.0),
             0.0,
         );
-        // Right: the host's buttons (hand the role over, take them out), or the status.
-        let mut name_end = x + cell_w - 8.0;
-        if host && !me {
-            for (label, hit) in [("kick", Hit::Kick(p.id)), ("host", Hit::GiveHost(p.id))] {
-                let bw = Canvas::text_width(6.5, label) + crate::mobile::pick(10.0, 16.0);
-                let bh = crate::mobile::pick(14.0, 34.0);
-                name_end -= bw;
-                c.button(
-                    name_end,
-                    y + (cell_h - bh) / 2.0,
-                    bw,
-                    bh,
-                    label,
-                    6.5,
-                    hit,
-                    false,
-                );
-                name_end -= 6.0;
-            }
+        // Right: the status. The host's buttons (hand the role over, take them out) take its
+        // place on a phone, and on a desktop come up over the card's right end while it's
+        // hovered, so the name and the difficulty keep the card's width.
+        let line_end = x + cell_w - 11.0;
+        let mut name_end = line_end;
+        let host_buttons = host && !me;
+        let show_buttons = host_buttons && (phone || c.hovered(x, y, cell_w, cell_h));
+        if host_buttons && phone {
+            name_end -= host_buttons_width();
         } else {
             let (st, colour) = status_text(p, s.map.is_some());
             // A phone has the height: the name keeps the row's width.
@@ -2063,8 +2371,8 @@ pub fn draw_lobby(
             x + 8.0
         } else {
             let r = (cell_h / 2.0 - 4.0).min(10.0);
-            c.avatar(&p.name, x + 10.0 + r, y + cell_h / 2.0, r, edge, 1.0);
-            x + 16.0 + 2.0 * r
+            c.avatar(&p.name, x + 12.0 + r, y + cell_h / 2.0, r, edge, 1.0);
+            x + 18.0 + 2.0 * r
         };
         let ny = y + crate::mobile::pick(5.0, 6.0);
         let room = name_end - nx - 4.0;
@@ -2086,70 +2394,120 @@ pub fn draw_lobby(
                 c.text_centered(hx + tw / 2.0, ny + 1.0, 6.0, rgba(0xffffff, 1.0), tag);
             }
         }
-        // The host's buttons take the status's place: it goes here, in its colour (ready in
-        // green) as everyone else sees it on the right.
+        // Under the name: the difficulty they play in freestyle, then their mods. On a phone the
+        // host's buttons take the status's place, so it goes first here.
         let (mut ux, uy) = (nx, y + crate::mobile::pick(18.0, 25.0));
-        if host && !me {
+        let line_end = if phone { name_end } else { line_end };
+        if host_buttons && phone {
             let (st, colour) = status_text(p, s.map.is_some());
             c.text(ux, uy, 6.0, rgba(colour, 1.0), st);
             ux += Canvas::text_width(6.0, st) + 10.0;
+        }
+        if let Some(m) = s.map.as_ref().filter(|m| m.freestyle) {
+            let name = p.difficulty.as_deref().unwrap_or(&m.version);
+            // Cards cut short for a full room take it a size smaller to stay inside.
+            let (size, dy) = if cell_h >= 29.0 {
+                (7.0, -0.5)
+            } else {
+                (6.0, 0.0)
+            };
+            let name = Canvas::fit(size, (line_end - ux - 4.0).max(0.0), name);
+            c.text(ux, uy + dy, size, rgba(0xc8c8d8, 1.0), &name);
+            ux += Canvas::text_width(size, &name) + 8.0;
         }
         mod_badges(
             c,
             ux,
             uy - 2.5,
             Mods::from_list(&p.mods),
-            (name_end - ux - 4.0).max(0.0),
+            (line_end - ux - 4.0).max(0.0),
         );
+        if show_buttons {
+            let mut bx = line_end;
+            let bh = crate::mobile::pick(14.0, 34.0);
+            if !phone {
+                // Over the status and whatever runs under it.
+                let cover = host_buttons_width() + 6.0;
+                c.round_rect(
+                    [x + cell_w - cover - 6.0, y + 1.0],
+                    [cover + 5.0, cell_h - 2.0],
+                    5.0,
+                    rgba(0x1a1c25, 1.0),
+                    rgba(0, 0.0),
+                    0.0,
+                );
+            }
+            for (label, hit) in [("kick", Hit::Kick(p.id)), ("host", Hit::GiveHost(p.id))] {
+                let bw = host_button_width(label);
+                bx -= bw;
+                c.button(bx, y + (cell_h - bh) / 2.0, bw, bh, label, 6.5, hit, false);
+                bx -= 6.0;
+            }
+        }
     }
 
-    // The room's settings.
+    // The room's settings, the host's to click (their keys are in the hints).
     let defense = s.map.as_ref().and_then(|m| m.defense);
-    let mut settings: Vec<(String, String, Option<KeyCode>)> = Vec::new();
+    struct Setting {
+        label: String,
+        value: String,
+        key: KeyCode,
+    }
+    let mut settings: Vec<Setting> = Vec::new();
     let password = match &s.edit_password {
         Some(typed) => format!("{typed}_"),
         None if s.locked => tr!("set", "あり", "есть").to_string(),
         None => tr!("none: open to all", "なし: 誰でも", "нет: для всех").to_string(),
     };
-    settings.push((
-        tr!("Password", "パスワード", "Пароль").into(),
-        password,
-        Some(KeyCode::KeyK),
-    ));
-    settings.push((
-        tr!("Players", "人数", "Игроков").into(),
-        s.slots.to_string(),
-        Some(KeyCode::KeyL),
-    ));
+    settings.push(Setting {
+        label: tr!("Password", "パスワード", "Пароль").into(),
+        value: password,
+        key: KeyCode::KeyK,
+    });
+    settings.push(Setting {
+        label: tr!("Players", "人数", "Игроков").into(),
+        value: s.slots.to_string(),
+        key: KeyCode::KeyL,
+    });
     if let Some(m) = &s.map {
-        settings.push((
-            tr!("Match rate", "速度", "Скорость").into(),
-            format!("{:.2}x", m.rate),
-            Some(KeyCode::BracketRight),
-        ));
+        settings.push(Setting {
+            label: tr!("Match rate", "速度", "Скорость").into(),
+            value: format!("{:.2}x", m.rate),
+            key: KeyCode::BracketRight,
+        });
     }
     let mode = if defense.is_some() {
         tr!("Defense co-op", "ディフェンス協力", "Оборона (кооп)")
     } else {
         tr!("Match", "対戦", "Матч")
     };
-    settings.push((
-        tr!("Mode", "モード", "Режим").into(),
-        mode.into(),
-        Some(KeyCode::KeyC),
-    ));
-    // Who picks the mods (in Defense always the host).
+    settings.push(Setting {
+        label: tr!("Mode", "モード", "Режим").into(),
+        value: mode.into(),
+        key: KeyCode::KeyC,
+    });
+    // Who picks the mods and the difficulty (in Defense always the host).
     if let Some(m) = s.map.as_ref().filter(|m| m.defense.is_none()) {
         let who = if m.host_mods {
             tr!("host's for all", "全員ホストの", "хоста у всех")
         } else {
             tr!("free", "フリー", "свободные")
         };
-        settings.push((
-            tr!("Mods", "MOD", "Моды").into(),
-            who.into(),
-            Some(KeyCode::KeyF),
-        ));
+        settings.push(Setting {
+            label: tr!("Mods", "MOD", "Моды").into(),
+            value: who.into(),
+            key: KeyCode::KeyF,
+        });
+        let who = if m.freestyle {
+            tr!("each their own", "各自で選ぶ", "каждый свою")
+        } else {
+            tr!("host's for all", "全員ホストの", "хоста у всех")
+        };
+        settings.push(Setting {
+            label: tr!("Difficulty", "難易度", "Сложность").into(),
+            value: who.into(),
+            key: KeyCode::KeyV,
+        });
     }
     if let Some(d) = defense {
         let keys = [
@@ -2160,24 +2518,30 @@ pub fn draw_lobby(
             KeyCode::Digit5,
         ];
         for (o, key) in net::DefenseOption::ALL.into_iter().zip(keys) {
-            settings.push((format!("  {}", o.name()), o.value(&d), Some(key)));
+            settings.push(Setting {
+                label: o.name().to_string(),
+                value: o.value(&d),
+                key,
+            });
         }
     }
+    // A row each: its key in a column of its own (not on a phone), its name, and what it's set
+    // to on the right, bright where it's away from the usual.
     let row_h = crate::mobile::pick(18.0, 34.0);
     let room_h = 30.0 + settings.len() as f32 * row_h + 8.0;
     c.round_rect(
         [rx, top],
         [rw, room_h],
         8.0,
-        rgba(0x15151d, PANEL_ALPHA),
-        rgba(0x2a2a38, 1.0),
+        rgba(PANEL_FILL, PANEL_ALPHA),
+        PANEL_EDGE,
         1.0,
     );
     c.text(
         rx + 14.0,
-        top + 10.0,
-        9.0,
-        rgba(accent(), 1.0),
+        top + 11.0,
+        HEADER_SIZE,
+        HEADER_INK,
         tr!("ROOM", "ルーム", "КОМНАТА"),
     );
     if s.locked {
@@ -2188,6 +2552,7 @@ pub fn draw_lobby(
         KeyCode::KeyL => "L",
         KeyCode::KeyC => "C",
         KeyCode::KeyF => "F",
+        KeyCode::KeyV => "V",
         KeyCode::BracketRight => "[ ]",
         KeyCode::Digit1 => "1",
         KeyCode::Digit2 => "2",
@@ -2195,33 +2560,36 @@ pub fn draw_lobby(
         KeyCode::Digit4 => "4",
         _ => "5",
     };
-    for (k, (label, value, key)) in settings.iter().enumerate() {
+    for (k, st) in settings.iter().enumerate() {
         let y = top + 28.0 + k as f32 * row_h;
         let (x, w2) = (rx + 8.0, rw - 16.0);
-        let editing = k == 0 && s.edit_password.is_some();
+        let editing = st.key == KeyCode::KeyK && s.edit_password.is_some();
+        let ty = y + (row_h - 2.0 - 7.5) / 2.0 - 1.0;
         if host {
-            let hovered = c.hovered(x, y, w2, row_h - 2.0);
-            if hovered || editing {
+            if c.hovered(x, y, w2, row_h - 2.0) || editing {
                 c.round_rect(
                     [x, y],
                     [w2, row_h - 2.0],
                     5.0,
-                    rgba(0x262634, 1.0),
+                    rgba(0xffffff, 0.06),
                     rgba(0, 0.0),
                     0.0,
                 );
             }
-            if let Some(key) = key {
-                c.hit(x, y, w2, row_h - 2.0, Hit::Key(*key));
-                if !phone {
-                    c.text(x + 6.0, y + 4.0, 6.5, rgba(0x55556a, 1.0), key_name(*key));
-                }
+            c.hit(x, y, w2, row_h - 2.0, Hit::Key(st.key));
+            if !phone {
+                c.text(
+                    x + 6.0,
+                    ty + 1.0,
+                    6.0,
+                    rgba(0x55556a, 1.0),
+                    key_name(st.key),
+                );
             }
         }
-        let ty = y + (row_h - 2.0 - 7.5) / 2.0 - 1.0;
         let tx = x + crate::mobile::pick(30.0, 6.0);
-        c.text(tx, ty, 7.5, rgba(0x9a9ab0, 1.0), label);
-        let label_w = Canvas::text_width(7.5, label);
+        c.text(tx, ty, 7.5, [1.0, 1.0, 1.0, 0.55], &st.label);
+        let label_w = Canvas::text_width(7.5, &st.label);
         if editing {
             c.input(
                 crate::text_input::Field::LobbyPassword,
@@ -2238,26 +2606,16 @@ pub fn draw_lobby(
                 true,
                 true,
             );
-        } else if host && key.is_some() {
-            let shown = Canvas::fit(7.5, (w2 - 60.0 - label_w).max(8.0), value);
-            let vw = Canvas::text_width(7.5, &shown) + 14.0;
-            let vx = x + w2 - 4.0 - vw;
-            c.round_rect(
-                [vx, ty - 3.0],
-                [vw, 13.5],
-                4.0,
-                rgba(0x0e0e14, 0.9),
-                rgba(0x3a3a4c, 1.0),
-                1.0,
-            );
-            c.text_centered(vx + vw / 2.0, ty, 7.5, rgba(0xffffff, 1.0), &shown);
         } else {
+            // Bright, but for an open room's empty password.
+            let open = st.key == KeyCode::KeyK && !s.locked;
+            let ink = [1.0, 1.0, 1.0, if open { 0.55 } else { 0.9 }];
             c.text_right(
                 x + w2 - 6.0,
                 ty,
                 7.5,
-                rgba(if editing { 0xFFD34D } else { 0xffffff }, 1.0),
-                &Canvas::fit(7.5, w2 - 46.0 - label_w, value),
+                ink,
+                &Canvas::fit(7.5, w2 - 46.0 - label_w, &st.value),
             );
         }
     }
@@ -2270,15 +2628,15 @@ pub fn draw_lobby(
             [rx, cy],
             [rw, ch],
             8.0,
-            rgba(0x15151d, PANEL_ALPHA),
-            rgba(0x2a2a38, 1.0),
+            rgba(PANEL_FILL, PANEL_ALPHA),
+            PANEL_EDGE,
             1.0,
         );
         c.text(
             rx + 14.0,
-            cy + 10.0,
-            8.0,
-            rgba(0x4fb4ff, 1.0),
+            cy + 11.0,
+            HEADER_SIZE,
+            HEADER_INK,
             tr!("CHAT", "チャット", "ЧАТ"),
         );
         // The line to write on, along the bottom of the box.
@@ -2287,23 +2645,14 @@ pub fn draw_lobby(
         let iy = cy + ch - ih - 6.0;
         let focused = s.chat_input.is_some();
         let hover = c.hovered(ix, iy, iw, ih);
-        c.round_rect(
-            [ix, iy],
-            [iw, ih],
-            4.0,
-            rgba(0x0e0e14, 0.9),
-            rgba(
-                if focused {
-                    crate::render::accent()
-                } else if hover {
-                    0x6a6a88
-                } else {
-                    0x2a2a38
-                },
-                1.0,
-            ),
-            1.0,
-        );
+        let edge = if focused {
+            rgba(crate::render::accent(), 1.0)
+        } else if hover {
+            rgba(0x6a6a88, 1.0)
+        } else {
+            [1.0, 1.0, 1.0, 0.08]
+        };
+        c.round_rect([ix, iy], [iw, ih], 4.0, [1.0, 1.0, 1.0, 0.05], edge, 1.0);
         match &s.chat_input {
             Some(typed) => {
                 c.input(
@@ -2317,17 +2666,22 @@ pub fn draw_lobby(
                     true,
                 );
             }
+            None if phone => {
+                let tap = tr!("Tap to write", "タップで書く", "Написать");
+                c.text(ix + 8.0, iy + text_y, 7.0, rgba(0x6f6f86, 1.0), tap);
+            }
             None => {
+                let kw = keycap(c, ix + 6.0, iy + ih / 2.0, "T", false);
                 c.text(
-                    ix + 8.0,
+                    ix + 12.0 + kw,
                     iy + text_y,
                     7.0,
                     rgba(0x6f6f86, 1.0),
-                    if phone {
-                        tr!("Tap to write", "タップで書く", "Написать")
-                    } else {
-                        tr!("T - write", "T - 書く", "T - написать")
-                    },
+                    tr!(
+                        "Write a message...",
+                        "メッセージを書く...",
+                        "Написать сообщение..."
+                    ),
                 );
             }
         }
@@ -2335,6 +2689,19 @@ pub fn draw_lobby(
         let line_h = crate::mobile::pick(11.0, 18.0);
         let lines = ((ch - 30.0 - ih - 6.0) / line_h).max(0.0) as usize;
         let (x0, room, colour) = (rx + 14.0, rw - 28.0, rgba(0xdedeea, 1.0));
+        if s.chat.is_empty() && lines > 0 {
+            c.text_centered(
+                rx + rw / 2.0,
+                cy + 26.0 + (lines as f32 * line_h) / 2.0 - 4.0,
+                7.0,
+                rgba(0x55556a, 1.0),
+                tr!(
+                    "no messages yet",
+                    "まだメッセージはありません",
+                    "сообщений пока нет"
+                ),
+            );
+        }
         let rows = chat_rows(&s.chat, lines, room, |name| {
             crate::social::styled_name_width(name, CHAT_SIZE).min(room * 0.6)
         });
@@ -2344,8 +2711,9 @@ pub fn draw_lobby(
                 // The name as chat shows it everywhere (tags and shimmer), then what they said.
                 ChatRow::First { from, said } => {
                     let from = &s.chat[*from].0;
+                    let name = rgba(0x8fc8ff, 1.0);
                     let nw =
-                        crate::social::styled_name(c, x0, ly, CHAT_SIZE, from, colour, room * 0.6);
+                        crate::social::styled_name(c, x0, ly, CHAT_SIZE, from, name, room * 0.6);
                     c.text(x0 + nw, ly, CHAT_SIZE, colour, said);
                 }
                 ChatRow::More(said) => {
@@ -2474,7 +2842,7 @@ pub fn draw_lobby(
             }
         }
     } else {
-        action_lane(c, s, have_map, download.is_some());
+        action_lane(c, s, have_map, download.is_some(), lx + lw);
     }
     if let Some(r) = s.results.as_ref().filter(|_| phone) {
         let finished: Vec<(&PlayerInfo, &Final)> = r
@@ -2503,6 +2871,18 @@ pub fn draw_lobby(
                     winners[0]
                 )
             };
+            // Freestyle is won on accuracy.
+            let best_accuracy = finished
+                .iter()
+                .filter(|_| s.map.as_ref().is_some_and(|m| m.freestyle))
+                .max_by(|a, b| a.1.accuracy.total_cmp(&b.1.accuracy));
+            let text = best_accuracy.map_or(text, |(p, f)| {
+                format!(
+                    "Last match winner: {} with {:.2}% (freestyle)",
+                    p.name,
+                    f.accuracy * 100.0
+                )
+            });
             let size = Canvas::fit_size(8.0, 6.5, w - 48.0, &text);
             c.text_centered(
                 w / 2.0,
@@ -2515,11 +2895,52 @@ pub fn draw_lobby(
     }
 }
 
+/// Freestyle: the set's difficulties as chips along `[x, y, w]` (the one we play lit), a click
+/// plays one; those past `w` are counted at the end.
+fn draw_difficulty_choices(
+    c: &mut Canvas,
+    [x, y, w]: [f32; 3],
+    choices: &[(usize, String, f32)],
+    playing: Option<usize>,
+) {
+    const SIZE: f32 = 7.5;
+    const H: f32 = 13.5;
+    let mut cx = x;
+    // Names alone: the stars of the one we play are in the corner already.
+    for (k, (i, name, _)) in choices.iter().enumerate() {
+        let on = playing == Some(*i);
+        let label = Canvas::fit(SIZE, w * 0.45, name);
+        let cw = Canvas::text_width(SIZE, &label) + 10.0;
+        let more = format!("+{}", choices.len() - k);
+        if cx + cw > x + w - Canvas::text_width(SIZE, &more) - 4.0 && k + 1 < choices.len()
+            || cx + cw > x + w
+        {
+            c.text(cx, y + 3.0, SIZE, rgba(0x8a8aa0, 1.0), &more);
+            break;
+        }
+        let hover = c.hovered(cx, y, cw, H);
+        let fill = if on {
+            rgba(accent(), 0.25)
+        } else if hover {
+            rgba(0xffffff, 0.08)
+        } else {
+            rgba(0, 0.0)
+        };
+        let edge = rgba(if on { accent() } else { 0x4a4a5e }, 1.0);
+        c.round_rect([cx, y], [cw, H], 3.0, fill, edge, 1.0);
+        let ink = if on || hover { 0xffffff } else { 0xc8c8d8 };
+        c.text(cx + 5.0, y + 3.0, SIZE, rgba(ink, 1.0), &label);
+        c.hit(cx, y, cw, H, Hit::LobbyDifficulty(*i));
+        cx += cw + 4.0;
+    }
+}
+
 /// Under the lobby, as song select's lane: Leave and the other actions as icon blocks from the
 /// left (those that don't fit are left to their keys), our own mods, and the main action (Ready,
 /// red until we're ready and green after, or the host's Start) as the lane's end. The keys go on
 /// a line under it.
-fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
+/// `column_end`: where the players' column ends; the buttons left of the main one keep within it.
+fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool, column_end: f32) {
     use crate::style::{self, Icon};
     let w = c.width;
     let (y, h) = (424.0, 30.0);
@@ -2536,32 +2957,45 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
         tr!("Spectate", "観戦", "Смотреть")
     };
     let mods_word = tr!("Mods", "Mod", "Моды");
-    let mut blocks: Vec<(Option<&'static Icon>, &str, Hit, bool)> = vec![(
+    // (icon, label, its key, hit, lit)
+    type Block<'a> = (Option<&'static Icon>, &'a str, &'static str, Hit, bool);
+    type MainAction<'a> = (String, &'a str, Hit, Option<&'static Icon>, Option<u32>);
+    let mut blocks: Vec<Block> = vec![(
         Some(&style::BACK),
         tr!("Leave", "退出", "Выйти"),
+        "Esc",
         Hit::Key(KeyCode::Escape),
         false,
     )];
-    // The main action, and its colour when not the accent's.
-    let mut main: Option<(String, Hit, Option<u32>)> = None;
+    // The main action: its label, key, hit, icon, and its colour when not the accent's.
+    let mut main: Option<MainAction> = None;
     let ready_colour = Some(if me_ready { READY_GREEN } else { NOT_READY_RED });
-    let hint: String;
+    // A line under the buttons only for what they don't say themselves.
+    let mut note: Option<&str> = None;
     if s.in_match {
         let me_playing = s.me().is_some_and(|p| p.status != Status::Lobby);
         if !me_playing && have_map {
-            main = Some((spectate_word.into(), Hit::Key(KeyCode::KeyS), None));
+            main = Some((
+                spectate_word.into(),
+                "S",
+                Hit::Key(KeyCode::KeyS),
+                None,
+                None,
+            ));
         }
-        hint = "A match is in progress; you'll join the next one.".into();
+        note = Some("A match is in progress; you'll join the next one.");
     } else if s.is_host() {
         blocks.push((
             Some(&style::SEARCH),
-            tr!("Pick map", "曲を選ぶ", "Карта"),
+            tr!("Map", "曲を選ぶ", "Карта"),
+            "M",
             Hit::Key(KeyCode::KeyM),
             false,
         ));
         blocks.push((
             Some(&style::PLAY),
             tr!("Preview", "プレビュー", "Превью"),
+            "P",
             Hit::Key(KeyCode::KeyP),
             false,
         ));
@@ -2569,25 +3003,32 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
             blocks.push((
                 Some(&style::SLIDERS),
                 mods_word,
+                "F1",
                 Hit::Key(KeyCode::F1),
                 false,
             ));
-            blocks.push((None, ready_word, Hit::Key(KeyCode::Space), me_ready));
+            blocks.push((
+                None,
+                ready_word,
+                "Space",
+                Hit::Key(KeyCode::Space),
+                me_ready,
+            ));
         }
-        blocks.push((None, spectate_word, Hit::Key(KeyCode::KeyS), me_spectator));
+        blocks.push((
+            None,
+            spectate_word,
+            "S",
+            Hit::Key(KeyCode::KeyS),
+            me_spectator,
+        ));
         main = Some((
             tr!("Start", "開始", "Старт").into(),
+            "Enter",
             Hit::Key(KeyCode::Enter),
+            Some(&style::PLAY),
             None,
         ));
-        hint = if s.chat_input.is_some() {
-            "type a message   Enter send   Esc cancel"
-        } else if s.edit_password.is_some() {
-            "type the new password   Enter save (empty: none)   Esc cancel"
-        } else {
-            "M pick map   P preview   Enter start   Space ready   T chat   S spectate   [ ] rate   F host mods   C defense (1-5 its rules)   K password   L players   F1 mods"
-        }
-        .into();
     } else if s.map.is_some() && !have_map {
         let host_word = if downloading {
             tr!("Downloading...", "ダウンロード中...", "Скачивается...")
@@ -2597,6 +3038,7 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
         blocks.push((
             Some(&style::FOLDER),
             host_word,
+            "D",
             Hit::Key(KeyCode::KeyD),
             true,
         ));
@@ -2604,15 +3046,16 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
             blocks.push((
                 Some(&style::SEARCH),
                 tr!("From the mirrors", "ミラーから", "С зеркал"),
+                "M",
                 Hit::Key(KeyCode::KeyM),
                 false,
             ));
         }
-        hint = "D get it from the host   M from the mirrors   T chat   Esc leave".into();
     } else {
         blocks.push((
             Some(&style::PLAY),
             tr!("Preview", "プレビュー", "Превью"),
+            "P",
             Hit::Key(KeyCode::KeyP),
             false,
         ));
@@ -2622,19 +3065,33 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
             blocks.push((
                 Some(&style::SLIDERS),
                 mods_word,
+                "F1",
                 Hit::Key(KeyCode::F1),
                 false,
             ));
-            main = Some((ready_word.into(), Hit::Key(KeyCode::Space), ready_colour));
+            main = Some((
+                ready_word.into(),
+                "Space",
+                Hit::Key(KeyCode::Space),
+                None,
+                ready_colour,
+            ));
         }
-        blocks.push((None, spectate_word, Hit::Key(KeyCode::KeyS), me_spectator));
-        hint = if s.chat_input.is_some() {
-            "type a message   Enter send   Esc cancel".into()
-        } else if me_spectator {
-            "you'll watch the next match from its start".into()
-        } else {
-            "Space ready   P preview   F1 mods   T chat   S spectate   Esc leave".into()
-        };
+        blocks.push((
+            None,
+            spectate_word,
+            "S",
+            Hit::Key(KeyCode::KeyS),
+            me_spectator,
+        ));
+        if me_spectator {
+            note = Some("you'll watch the next match from its start");
+        }
+    }
+    if s.chat_input.is_some() {
+        note = Some("type a message   Enter send   Esc cancel");
+    } else if s.edit_password.is_some() {
+        note = Some("type the new password   Enter save (empty: none)   Esc cancel");
     }
     let (left, right) = (24.0, w - 24.0);
     let main_x = if main.is_some() {
@@ -2642,45 +3099,186 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
     } else {
         right
     };
-    let mid = y + h / 2.0;
-    // A block button's rect starts 6 left of where it's put.
-    let mut x = left + 6.0;
-    for (icon, label, hit, lit) in blocks {
-        let bw = match icon {
-            Some(_) => style::icon_button_width(label, None, 8.0),
-            None => Canvas::text_width(8.0, label) + 20.0,
-        };
-        if x - 6.0 + bw > main_x - 8.0 {
+    // The biggest labels that keep the row within the players' column (other languages run
+    // longer), down to a floor; past that it loses buttons from the right.
+    let end = column_end.min(main_x - 8.0);
+    let fits = |size: f32, icons: bool| {
+        let row: f32 = blocks
+            .iter()
+            .map(|(icon, label, key, ..)| {
+                let icon = icon.filter(|_| icons);
+                action_button_width(icon, label, key, size) + ACTION_GAP
+            })
+            .sum();
+        left + row - ACTION_GAP <= end
+    };
+    // A little smaller first, then without the icons, then as small as it goes.
+    let sizes = |from: f32, to: f32| {
+        let steps = ((from - to) / 0.25).round() as usize;
+        (0..=steps).map(move |k| from - k as f32 * 0.25)
+    };
+    let (size, icons) = sizes(ACTION_SIZE, 7.0)
+        .map(|size| (size, true))
+        .chain(sizes(ACTION_SIZE, ACTION_MIN_SIZE).map(|size| (size, false)))
+        .find(|&(size, icons)| fits(size, icons))
+        .unwrap_or((ACTION_MIN_SIZE, false));
+    let mut x = left;
+    for (icon, label, key, hit, lit) in blocks {
+        let icon = icon.filter(|_| icons);
+        if x + action_button_width(icon, label, key, size) > end {
             break;
         }
-        x += match icon {
-            Some(icon) => style::block_button(c, [x, mid], icon, label, None, 8.0, lit, hit, h),
-            None => style::word_button(c, [x, mid], label, 8.0, lit, hit, h),
-        } + 6.0;
+        x += action_button(c, [x, y, h], icon, label, key, size, lit, hit, None) + ACTION_GAP;
     }
     if let Some(me) = s.me().filter(|p| !p.spectator && !p.mods.is_empty()) {
         mod_badges(
             c,
             x + 4.0,
-            mid - 5.5,
+            y + h / 2.0 - 5.5,
             Mods::from_list(&me.mods),
-            (main_x - x - 12.0).max(0.0),
+            (end - x - 4.0).max(0.0),
         );
     }
-    if let Some((label, hit, colour)) = main {
-        let rect = [main_x, y, right - main_x, h];
-        match colour {
-            Some(col) => style::lane_end_button_in(c, "lobby-main", rect, &label, hit, true, col),
-            None => style::lane_end_button(c, "lobby-main", rect, &label, hit, true),
-        }
+    if let Some((label, key, hit, icon, colour)) = main {
+        let fill = colour.unwrap_or_else(accent);
+        let main_w = right - main_x;
+        action_button(
+            c,
+            [main_x, y, h],
+            icon,
+            &label,
+            key,
+            ACTION_SIZE,
+            false,
+            hit,
+            Some((fill, main_w)),
+        );
     }
-    c.text_centered(
-        w / 2.0,
-        462.0,
-        7.0,
-        rgba(0x6f6f86, 1.0),
-        &Canvas::fit_hints(7.0, w - 48.0, &hint),
+    if let Some(note) = note {
+        c.text_centered(
+            w / 2.0,
+            462.0,
+            7.0,
+            rgba(0x8a8aa0, 1.0),
+            &Canvas::fit(7.0, w - 48.0, note),
+        );
+    }
+}
+
+const ACTION_SIZE: f32 = 8.0;
+const ACTION_MIN_SIZE: f32 = 6.5;
+const ACTION_ICON: f32 = 10.0;
+const ACTION_PAD: f32 = 7.0;
+const ACTION_GAP: f32 = 5.0;
+const KEYCAP_SIZE: f32 = 5.5;
+
+fn keycap_width(key: &str) -> f32 {
+    Canvas::text_width(KEYCAP_SIZE, key) + 6.0
+}
+
+/// A key's small cap, its left edge at `x`, its middle at `mid`: outlined and muted on a
+/// plain surface, a dark see-through pill on a solid colour (`on_colour`), whatever the
+/// colour is. Returns its width.
+fn keycap(c: &mut Canvas, x: f32, mid: f32, key: &str, on_colour: bool) -> f32 {
+    let kw = keycap_width(key);
+    let (fill, edge, ink) = if on_colour {
+        ([0.0, 0.0, 0.0, 0.22], rgba(0, 0.0), [1.0, 1.0, 1.0, 0.85])
+    } else {
+        (rgba(0, 0.0), rgba(0x4a4a5e, 1.0), rgba(0x8a8aa0, 1.0))
+    };
+    let line = if on_colour { 0.0 } else { 1.0 };
+    c.round_rect([x, mid - 5.5], [kw, 11.0], 3.0, fill, edge, line);
+    c.text(
+        x + 3.0,
+        mid - KEYCAP_SIZE / 2.0 - 0.5,
+        KEYCAP_SIZE,
+        ink,
+        key,
     );
+    kw
+}
+
+/// How wide `action_button` makes a button of its own size, its label `size` big.
+fn action_button_width(
+    icon: Option<&'static crate::style::Icon>,
+    label: &str,
+    key: &str,
+    size: f32,
+) -> f32 {
+    let icon_w = if icon.is_some() {
+        ACTION_ICON + 4.0
+    } else {
+        0.0
+    };
+    2.0 * ACTION_PAD + icon_w + Canvas::text_width(size, label) + 5.0 + keycap_width(key)
+}
+
+/// A lobby action: its icon, its label, then its key in a small cap. `fill`: a solid colour of
+/// its own and the width to take (the main action); else the block buttons' tones and as wide
+/// as it needs. Returns its width.
+#[allow(clippy::too_many_arguments)]
+fn action_button(
+    c: &mut Canvas,
+    [x, y, h]: [f32; 3],
+    icon: Option<&'static crate::style::Icon>,
+    label: &str,
+    key: &str,
+    size: f32,
+    lit: bool,
+    hit: Hit,
+    fill: Option<(u32, f32)>,
+) -> f32 {
+    use crate::style;
+    let own = action_button_width(icon, label, key, size);
+    let w = fill.map_or(own, |(_, w)| w);
+    let hover = c.hovered(x, y, w, h);
+    let (bg, edge) = match fill {
+        Some((col, _)) => {
+            let col = if hover {
+                crate::menu::tint(col, 0xffffff, 0.12)
+            } else {
+                col
+            };
+            (rgba(col, 1.0), rgba(col, 1.0))
+        }
+        None => {
+            let (bg, edge) = style::block_tones(hover, lit);
+            (rgba(bg, 1.0), rgba(edge, 1.0))
+        }
+    };
+    c.round_rect(
+        [x, y],
+        [w, h],
+        style::radius::CONTROL,
+        bg,
+        edge,
+        style::tone::LINE,
+    );
+    let solid = fill.is_some();
+    let ink = if solid || hover || lit {
+        0xffffff
+    } else {
+        0xe8e8f2
+    };
+    // The main action's content sits in its middle.
+    let mut cx = x + if solid { (w - own) / 2.0 } else { 0.0 } + ACTION_PAD;
+    let mid = y + h / 2.0;
+    if let Some(icon) = icon {
+        style::icon(
+            c,
+            icon,
+            [cx + ACTION_ICON / 2.0, mid],
+            ACTION_ICON,
+            ink,
+            1.0,
+        );
+        cx += ACTION_ICON + 4.0;
+    }
+    c.text(cx, mid - size / 2.0, size, rgba(ink, 1.0), label);
+    cx += Canvas::text_width(size, label) + 5.0;
+    keycap(c, cx, mid, key, solid);
+    c.hit(x, y, w, h, hit);
+    w
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2877,7 +3475,11 @@ pub fn draw_scoreboard(c: &mut Canvas, s: &Session, my_live: &Live) {
             )
         })
         .collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.1.score));
+    if s.map.as_ref().is_some_and(|m| m.freestyle) {
+        rows.sort_by(|a, b| b.1.accuracy.total_cmp(&a.1.accuracy));
+    } else {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1.score));
+    }
     let x = 18.0;
     let h = 16.0;
     let lines: Vec<(String, u32)> = rows
@@ -2941,8 +3543,13 @@ pub fn draw_results(c: &mut Canvas, s: &Session) {
             .collect(),
     };
     let defense = s.map.as_ref().and_then(|m| m.defense);
+    let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
     let (title, title_col) = match (final_results, defense) {
         (Some(_), Some(d)) => defense_verdict(d, s.team, &rows),
+        (Some(_), None) if freestyle => (
+            "MATCH RESULTS - FREESTYLE, BY ACCURACY".to_string(),
+            0xffffff,
+        ),
         (Some(_), None) => ("MATCH RESULTS".to_string(), 0xffffff),
         (None, _) => (
             "waiting for other players to finish...".to_string(),
@@ -2966,8 +3573,11 @@ pub fn draw_results(c: &mut Canvas, s: &Session) {
             .as_ref()
             .map_or(p.live.great + p.live.ok, |r| r.great + r.ok)
     };
+    let accuracy = |p: &PlayerInfo| p.result.as_ref().map_or(p.live.accuracy, |r| r.accuracy);
     if defense.is_some() {
         rows.sort_by_key(|p| std::cmp::Reverse(hit(p)));
+    } else if freestyle {
+        rows.sort_by(|a, b| accuracy(b).total_cmp(&accuracy(a)));
     } else {
         rows.sort_by_key(|p| std::cmp::Reverse(score(p)));
     }
@@ -3045,6 +3655,14 @@ pub fn draw_results(c: &mut Canvas, s: &Session) {
                 ),
             }
         };
+        // Freestyle: who played which difficulty.
+        let line = match s.map.as_ref().filter(|_| freestyle) {
+            Some(m) => format!(
+                "{line}  [{}]",
+                p.difficulty.as_deref().unwrap_or(&m.version)
+            ),
+            None => line,
+        };
         c.text(
             x0 + 14.0,
             y + 8.0,
@@ -3082,6 +3700,7 @@ pub(crate) fn map_info(e: &Entry, rate: f64, mods: Mods) -> net::MapInfo {
         from: None,
         set_id: e.set_id(),
         host_mods: false,
+        freestyle: false,
     }
 }
 

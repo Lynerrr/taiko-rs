@@ -200,6 +200,7 @@ fn watched_play() -> online::SoloPlay {
             defense: None,
             stats: None,
             host_mods: false,
+            freestyle: false,
         },
         anti_mash: true,
     }

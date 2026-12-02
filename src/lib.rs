@@ -1275,7 +1275,10 @@ impl State {
         let lobby_rate = self.mp.as_ref().and_then(|s| {
             s.map
                 .as_ref()
-                .filter(|_| s.map_entry.is_some() && s.map_entry == self.preview_target())
+                .filter(|_| {
+                    let playing = s.difficulty.or(s.map_entry);
+                    playing.is_some() && playing == self.preview_target()
+                })
                 .map(|m| m.rate)
         });
         let lobby = self
@@ -2269,7 +2272,11 @@ impl State {
                 .is_some_and(|back| back.screen().is_some_and(|s| s.room_lobby())),
             Scene::Other(s) => s.over_lobby() || s.in_room() || s.spectating(),
         };
-        let lobby_map = self.mp.as_ref().and_then(|s| s.map_entry).filter(|_| lobby);
+        let lobby_map = self
+            .mp
+            .as_ref()
+            .and_then(|s| s.difficulty.or(s.map_entry))
+            .filter(|_| lobby);
         lobby_map.or_else(|| self.select.selected())
     }
 
@@ -8320,6 +8327,7 @@ impl State {
         // the mods.
         info.defense = self.lobby_defense();
         info.host_mods = self.lobby_host_mods();
+        info.freestyle = self.lobby_freestyle() && info.defense.is_none();
         let lobby_mods = self.cfg.mods.lobby(info.defense, info.host_mods);
         info.mods = lobby_mods.list();
         (info.multiverse, info.shapeshift) = mod_settings(lobby_mods);
@@ -8338,6 +8346,34 @@ impl State {
     }
 
     /// The lobby host took the mods for everyone (outside Defense, which always has them).
+    /// The lobby plays freestyle: it stays on from one map to the next.
+    fn lobby_freestyle(&self) -> bool {
+        self.mp
+            .as_ref()
+            .and_then(|s| s.map.as_ref())
+            .is_some_and(|m| m.freestyle)
+    }
+
+    /// Freestyle: play difficulty `i` of the lobby map's set (the host's own goes back to it).
+    fn pick_lobby_difficulty(&mut self, i: usize) {
+        let Some(s) = &mut self.mp else { return };
+        let Some(host) = s
+            .map_entry
+            .filter(|_| !s.in_match && s.map.as_ref().is_some_and(|m| m.freestyle))
+        else {
+            return;
+        };
+        if !library::freestyle_choices(&self.library, host).contains(&i) {
+            return;
+        }
+        let pick = (i != host).then_some(i);
+        if s.difficulty != pick {
+            s.difficulty = pick;
+            let name = pick.map(|i| self.library[i].meta.version.clone());
+            s.client.send(net::ClientMsg::Difficulty(name));
+        }
+    }
+
     fn lobby_host_mods(&self) -> bool {
         self.mp
             .as_ref()
@@ -12890,6 +12926,9 @@ impl State {
                     s.client.send(net::ClientMsg::HasMap(s.have_map));
                     s.ready = false;
                 }
+                if map_changed || !map.as_ref().is_some_and(|m| m.freestyle) {
+                    s.difficulty = None;
+                }
                 s.map = map;
                 let call = s.lobby_call();
                 let call_now = call.is_some() && call != s.called;
@@ -12928,7 +12967,14 @@ impl State {
                     return;
                 }
                 match find_map(&self.library, &map) {
-                    Some(i) => {
+                    Some(host) => {
+                        let i = s
+                            .difficulty
+                            .filter(|d| {
+                                map.freestyle
+                                    && library::freestyle_choices(&self.library, host).contains(d)
+                            })
+                            .unwrap_or(host);
                         self.stop_audio();
                         self.call_player_back(audio::Sfx::MatchStart);
                         self.picking_lobby_map = false;
@@ -12958,9 +13004,23 @@ impl State {
                 }
             }
             ServerMsg::MapRequested { from } => self.send_map_to(from),
-            ServerMsg::Spectate { map, at, players } => {
+            ServerMsg::Spectate {
+                map,
+                at,
+                mut players,
+            } => {
                 let Some(s) = &mut self.mp else { return };
                 s.contrib.clear();
+                // The players' presses only fit the notes of the difficulty they play: in
+                // freestyle, those on the host's.
+                if map.freestyle {
+                    players.retain(|(id, _)| {
+                        s.players
+                            .iter()
+                            .find(|p| p.id == *id)
+                            .is_none_or(|p| p.difficulty.is_none())
+                    });
+                }
                 match find_map(&self.library, &map) {
                     Some(i) => {
                         let start = s.client.local_instant(at);
@@ -13662,6 +13722,7 @@ impl State {
             black_lane: self.cfg.black_lane,
             true_notes: self.cfg.true_notes,
             note_colours: self.cfg.note_colours,
+            lane_colour: None,
         }));
         self.select.legacy = !self.cfg.main_menu;
         self.select.classic = self.cfg.legacy_menu && !self.select.legacy;
@@ -16446,6 +16507,7 @@ impl State {
                     self.toast(tr!("{name} is out of the lobby", "{name} をロビーから外しました", "{name} убран из лобби"; [] [name]));
                 }
             }
+            Hit::LobbyDifficulty(i) => self.pick_lobby_difficulty(i),
             Hit::GiveHost(id) => {
                 if let Some(s) = &self.mp {
                     s.client.send(net::ClientMsg::GiveHost(id));

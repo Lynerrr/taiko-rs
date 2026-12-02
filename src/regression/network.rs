@@ -40,6 +40,7 @@ fn map_info() -> net::MapInfo {
             creator: "mapper".into(),
         })),
         host_mods: true,
+        freestyle: true,
     }
 }
 
@@ -102,6 +103,8 @@ fn client_messages() -> Vec<ClientMsg> {
         },
         ClientMsg::Ping { t: 12.5 },
         ClientMsg::SelectMap(map_info()),
+        ClientMsg::Difficulty(Some("Hard".into())),
+        ClientMsg::Difficulty(None),
         ClientMsg::HasMap(true),
         ClientMsg::Ready(false),
         ClientMsg::StartMatch,
@@ -1328,6 +1331,7 @@ fn lobby_map(s: &State) -> net::MapInfo {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     }
 }
 
@@ -4242,6 +4246,7 @@ fn refreshing_the_library_in_a_lobby_re_resolves_the_lobby_map_entry() {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     };
     room.send(&room_msg(Some(map), false));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -4288,6 +4293,7 @@ fn leaving_or_disconnecting_aborts_in_progress_host_transfer() {
         defense: None,
         stats: None,
         host_mods: false,
+        freestyle: false,
     };
     room.send(&room_msg(Some(missing.clone()), false));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -4562,4 +4568,294 @@ fn the_lobby_previews_its_map_and_its_ready_button_turns_green_once_ready() {
     let fill = ready_fill(&c);
     assert!(fill[1] > fill[0] * 1.5, "ready: green ({fill:?})");
     assert!(harness::shows(&c, "Unready"));
+}
+
+/// Freestyle: a guest picks another difficulty of the set in the lobby, the room hears which,
+/// the match plays it, and the results go by accuracy.
+#[test]
+fn a_freestyle_guest_plays_the_difficulty_they_picked_and_accuracy_wins() {
+    let room = FakeRoom::new();
+    let mut songs = Songs::new("mp-freestyle", &[maps::basics()]);
+    let first = songs.paths[0].clone();
+    let hard = first.with_file_name("hard.osu");
+    let text = std::fs::read_to_string(&first).unwrap();
+    let version = text
+        .lines()
+        .find(|l| l.starts_with("Version:"))
+        .unwrap()
+        .to_string();
+    std::fs::write(&hard, text.replace(&version, "Version:Hard")).unwrap();
+    songs.paths.push(hard);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "regression room"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let host = s
+        .library
+        .iter()
+        .position(|e| e.meta.version != "Hard")
+        .unwrap();
+    let other = s
+        .library
+        .iter()
+        .position(|e| e.meta.version == "Hard")
+        .unwrap();
+    let e = &s.library[host];
+    let mut map = net::MapInfo {
+        hash: e.hash(),
+        artist: e.meta.artist.clone(),
+        title: e.meta.title.clone(),
+        version: e.meta.version.clone(),
+        ..lobby_map(&s)
+    };
+    map.freestyle = true;
+    room.send(&room_msg(Some(map.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host))
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    for i in [host, other] {
+        assert!(
+            c.hits
+                .iter()
+                .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(i)),
+            "the set's difficulties are there to pick"
+        );
+    }
+    assert!(harness::shows(&c, "each their own"));
+
+    s.click(crate::hit::Hit::LobbyDifficulty(other), None);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Difficulty(Some(v)) if v == "Hard"
+    )));
+    room.send(&ServerMsg::Prepare(map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpWait"));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    room.send(&ServerMsg::Start {
+        at: room.clock() + 200.0,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
+    assert_eq!(
+        harness::game(&s).unwrap().map().meta.version,
+        "Hard",
+        "the match plays the difficulty picked"
+    );
+
+    // The results: a better score doesn't beat better accuracy.
+    let finished = |id: u32, name: &str, score: u64, accuracy: f64| {
+        let mut p = player(id, name, id == 1);
+        p.result = Some(net::Final {
+            score,
+            accuracy,
+            max_combo: 10,
+            great: 10,
+            ok: 0,
+            miss: 0,
+            ur: 100.0,
+            quit: false,
+        });
+        p.difficulty = (id == 2).then(|| "Hard".to_string());
+        p
+    };
+    let mp = s.mp.as_mut().unwrap();
+    mp.results = Some(vec![
+        finished(1, "host", 900_000, 0.90),
+        finished(2, "me", 800_000, 0.99),
+    ]);
+    let mut c = crate::hit::Canvas {
+        audit: true,
+        ..Default::default()
+    };
+    c.clear(harness::WIDTH);
+    multiplayer::draw_results(&mut c, s.mp.as_ref().unwrap());
+    assert!(harness::shows(&c, "1  me"), "the best accuracy is first");
+    assert!(harness::shows(&c, "2  host"));
+    assert!(harness::shows(&c, "[Hard]"), "who played which difficulty");
+}
+
+#[test]
+fn the_host_turns_freestyle_on_with_v_and_defense_turns_it_off() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-freestyle-host", maps::basics(), &room);
+    let as_host = |map: net::MapInfo| ServerMsg::Room {
+        players: vec![player(2, "me", true), player(1, "guest", false)],
+        map: Some(map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    };
+    let map = lobby_map(&s);
+    room.send(&as_host(map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.map.is_some())
+    }));
+    press(&mut s, KeyCode::KeyV, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(m) if m.freestyle
+    )));
+    let mut on = map.clone();
+    on.freestyle = true;
+    room.send(&as_host(on));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|m| m.map.as_ref())
+            .is_some_and(|m| m.freestyle)
+    }));
+    now += Duration::from_millis(16);
+    assert!(harness::shows(&frame(&mut s, now), "each their own"));
+    press(&mut s, KeyCode::KeyC, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(m) if m.defense.is_some() && !m.freestyle
+    )));
+}
+
+/// A player's card keeps its width for their name and difficulty: the host's kick and host
+/// buttons only come up over it while it's under the pointer.
+#[test]
+fn the_host_sees_each_players_whole_difficulty_and_their_buttons_on_hover() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-freestyle-cards", maps::basics(), &room);
+    let mut map = lobby_map(&s);
+    map.freestyle = true;
+    let mut other = player(1, "guest", false);
+    other.difficulty = Some("Muzukashii".into());
+    other.mods = vec!["HD".into()];
+    room.send(&ServerMsg::Room {
+        players: vec![player(2, "me", true), other],
+        map: Some(map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.players.len() == 2)
+    }));
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let difficulty = c
+        .texts
+        .iter()
+        .find(|(_, t)| t == "Muzukashii")
+        .and_then(|(r, _)| c.shapes.get(r.start))
+        .map(|sh| sh.center)
+        .expect("the guest's whole difficulty on their card");
+    assert!(
+        !c.hits
+            .iter()
+            .any(|h| matches!(h.hit, crate::hit::Hit::Kick(1))),
+        "no kick button while the card isn't hovered"
+    );
+
+    let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+    s.mouse = (f64::from(difficulty[0] * k), f64::from(difficulty[1] * k));
+    // A frame hands back the hits of the one before it.
+    for _ in 0..2 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let c = frame(&mut s, now);
+    for hit in [crate::hit::Hit::Kick(1), crate::hit::Hit::GiveHost(1)] {
+        assert!(
+            c.hits.iter().any(|h| h.hit == hit),
+            "{hit:?} over the hovered card"
+        );
+    }
+}
+
+/// The lobby's buttons carry their own keys, so no line of hotkeys runs under them, and Start is
+/// a flat button in the accent like the rest.
+#[test]
+fn the_lobby_buttons_name_their_keys_and_start_is_a_flat_accent_button() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-lobby-keys", maps::basics(), &room);
+    room.send(&ServerMsg::Room {
+        players: vec![player(2, "me", true), player(1, "guest", false)],
+        map: Some(lobby_map(&s)),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.map.is_some())
+    }));
+    // A frame hands back the hits of the one before it.
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    for key in ["Esc", "M", "P", "F1", "Space", "S", "Enter"] {
+        assert!(
+            c.texts.iter().any(|(_, t)| t == key),
+            "the {key} key on its button"
+        );
+    }
+    assert!(
+        !harness::shows(&c, "pick map   P preview"),
+        "no line of hotkeys under the buttons"
+    );
+    assert!(
+        harness::shows(&c, "Write a message..."),
+        "the chat's own key cap"
+    );
+    // The buttons left of Start keep within the players' column.
+    let column_end = 24.0 + ((c.width - 64.0) * 0.6).max(300.0);
+    for h in c.hits.iter().filter(|h| h.rect[1] == 424.0) {
+        if h.hit != crate::hit::Hit::Key(KeyCode::Enter) {
+            assert!(
+                h.rect[0] + h.rect[2] <= column_end + 0.01,
+                "{:?} ends at {} past the column's {column_end}",
+                h.hit,
+                h.rect[0] + h.rect[2]
+            );
+        }
+    }
+    let start = c
+        .hits
+        .iter()
+        .find(|h| h.hit == crate::hit::Hit::Key(KeyCode::Enter))
+        .map(|h| h.rect)
+        .expect("a Start button");
+    let centre = [start[0] + start[2] / 2.0, start[1] + start[3] / 2.0];
+    let shape = c
+        .shapes
+        .iter()
+        .find(|sh| {
+            (sh.center[0] - centre[0]).abs() < 0.5
+                && (sh.center[1] - centre[1]).abs() < 0.5
+                && (sh.half[0] * 2.0 - start[2]).abs() < 0.5
+        })
+        .expect("Start's own shape");
+    let accent = crate::render::rgba(crate::render::accent(), 1.0);
+    assert!(
+        shape
+            .fill
+            .iter()
+            .zip(accent)
+            .take(3)
+            .all(|(a, b)| (a - b).abs() < 0.02),
+        "Start is filled with the accent: {:?}",
+        shape.fill
+    );
 }
