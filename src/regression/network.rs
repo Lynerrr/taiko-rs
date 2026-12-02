@@ -1623,6 +1623,65 @@ fn lobby_chat_seen_in_the_lobby_or_written_by_us_is_not_unread() {
     assert_eq!(unread(&s), 0, "read once the lobby is back");
 }
 
+/// Reading `# lobby chat` in the F9 sidebar while away from the lobby (or typing in the lobby
+/// chat box) never flashes an unread badge on the frame a line arrives.
+#[test]
+fn lobby_chat_open_in_sidebar_while_away_does_not_flash_unread() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-chat-sidebar-unread", maps::basics(), &room);
+    s.mp_menu.account = Some("me".into());
+    room.send(&room_msg(Some(lobby_map(&s)), false));
+    wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map.is_some())
+    });
+    let lines = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat.len());
+    let unread = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat_unread);
+    let say = |from: &str, text: &str| {
+        room.send(&ServerMsg::Chat {
+            from: from.into(),
+            text: text.into(),
+        })
+    };
+
+    // Send a message through the lobby CHAT panel and receive its echo.
+    s.key(KeyCode::KeyT, false, None, now, None);
+    for ch in "hello".chars() {
+        let t = ch.to_string();
+        s.key(KeyCode::KeyA, false, Some(&t), now, None);
+    }
+    s.key(KeyCode::Enter, false, None, now, None);
+    say("me", "hello");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 1));
+    assert_eq!(unread(&s), 0, "own line echoed in the lobby isn't unread");
+
+    // Away in song select, reading `# lobby chat` in the F9 sidebar.
+    s.picking_lobby_map = true;
+    s.show_select();
+    s.key(KeyCode::F9, false, None, now, None);
+    s.key(KeyCode::ArrowDown, false, None, now, None);
+    s.key(KeyCode::Enter, false, None, now, None);
+    assert!(s.social.open);
+    assert_eq!(s.social.row(true), crate::social::Row::Lobby);
+    assert!(s.social.in_conversation(true));
+
+    // A line from another player arrives while `# lobby chat` is open: unread must stay 0 on
+    // the very frame it arrives (no 1-frame badge flash before the next frame's `poll_social`).
+    say("host", "ready?");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 2));
+    assert_eq!(
+        unread(&s),
+        0,
+        "already reading # lobby chat in the F9 sidebar"
+    );
+
+    // Case-insensitive own-name check while away and sidebar closed.
+    s.key(KeyCode::F9, false, None, now, None);
+    assert!(!s.social.open);
+    say("ME", "omw");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 3));
+    assert_eq!(unread(&s), 0, "own line with different casing isn't unread");
+}
+
 /// A chat line longer than the lobby's chat box wraps onto the lines under it: every word of it
 /// is on screen, none of it cut off with "...".
 #[test]
