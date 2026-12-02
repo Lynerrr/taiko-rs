@@ -3049,3 +3049,133 @@ fn journey_rate_stepper_starts_from_a_recommended_rate_and_can_go_back_to_1x() {
     s.open_journey();
     assert!(!s.journey.rate_chosen);
 }
+
+#[test]
+fn journey_settings_marathon_modal_fits_inside_viewport_across_aspect_ratios() {
+    use crate::config::{JourneyFlow, MarathonGap};
+
+    let songs = Songs::new("journey-settings-modal-layout", &maps::all());
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    s.open_journey();
+    s.journey_go_offline();
+    s.journey_pick_level(2);
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+
+    // Open the Journey Settings modal through the real settings button hit.
+    s.click(hit::Hit::JourneySettings, None);
+    assert_eq!(s.journey.settings, Some(0));
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+
+    let text_y_bounds = |c: &Canvas, needle: &str| -> (f32, f32) {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut found = false;
+        for (range, text) in &c.texts {
+            if !text.contains(needle) || range.is_empty() {
+                continue;
+            }
+            found = true;
+            for sh in &c.shapes[range.clone()] {
+                min_y = min_y.min(sh.center[1] - sh.half[1]);
+                max_y = max_y.max(sh.center[1] + sh.half[1]);
+            }
+        }
+        assert!(
+            found,
+            "expected text containing {needle:?}, got {:?}",
+            c.texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()
+        );
+        (min_y, max_y)
+    };
+
+    // 4:3, 16:10, 16:9, 21:9 ultrawide.
+    let widths = [640.0_f32, 768.0, 853.3, 1120.0];
+    let vh = crate::render::VIRTUAL_HEIGHT;
+
+    for flow in JourneyFlow::ALL {
+        s.click(hit::Hit::JourneyFlow(flow), None);
+        if flow == JourneyFlow::Marathon {
+            now += Duration::from_millis(16);
+            frame(&mut s, now);
+            s.click(hit::Hit::MarathonGap(MarathonGap::Seamless), None);
+            assert_eq!(s.journey.settings, Some(5));
+        }
+
+        for &w in &widths {
+            now += Duration::from_millis(16);
+            let c = harness::frame_on(&mut s, now, w);
+
+            let modal = s
+                .hits
+                .iter()
+                .find(|h| h.hit == hit::Hit::JourneySettingsBody)
+                .expect("JourneySettingsBody hit rect")
+                .rect;
+            let [mx, my, mw, mh] = modal;
+            assert!(
+                mx >= 0.0 && mx + mw <= w,
+                "modal horizontally out of viewport for {flow:?} at w={w}: {modal:?}"
+            );
+            assert!(
+                my >= 0.0 && my + mh <= vh,
+                "modal vertically clipped for {flow:?} at w={w}: top={my:.1}, bottom={:.1}, vh={vh:.1}",
+                my + mh
+            );
+
+            // Every modal control hit (excluding the full-screen backdrop scrim) must stay inside
+            // the modal border.
+            for h in &s.hits {
+                let is_backdrop = h.hit == hit::Hit::JourneySettings
+                    && h.rect[0] == 0.0
+                    && h.rect[1] == 0.0
+                    && (h.rect[2] - w).abs() < 0.5
+                    && (h.rect[3] - vh).abs() < 0.5;
+                if is_backdrop {
+                    continue;
+                }
+                let [hx, hy, hw, hh] = h.rect;
+                assert!(
+                    hx >= mx && hx + hw <= mx + mw && hy >= my && hy + hh <= my + mh,
+                    "control {:?} ({:?}) escapes modal ({:?}) for {flow:?} at w={w}",
+                    h.hit,
+                    h.rect,
+                    modal
+                );
+            }
+
+            let (hint_min, hint_max) = text_y_bounds(&c, "Up/Down select");
+            assert!(
+                hint_min >= my && hint_max <= my + mh && hint_max <= vh,
+                "footer hint ({hint_min:.1}..{hint_max:.1}) clipped for {flow:?} at w={w} (modal {my:.1}..{:.1}, vh={vh:.1})",
+                my + mh
+            );
+
+            if flow == JourneyFlow::Marathon {
+                let (opts_min, opts_max) = text_y_bounds(&c, "MARATHON OPTIONS");
+                let (save_min, save_max) = text_y_bounds(&c, "Save maps");
+                let (desc_min, desc_max) = text_y_bounds(&c, "Seamless: no wheel.");
+                assert!(
+                    opts_min >= my && opts_max < save_min,
+                    "MARATHON OPTIONS ({opts_min:.1}..{opts_max:.1}) must sit above Save maps ({save_min:.1}..{save_max:.1})"
+                );
+                assert!(
+                    save_max < desc_min,
+                    "Save maps ({save_min:.1}..{save_max:.1}) overlaps description ({desc_min:.1}..{desc_max:.1})"
+                );
+                assert!(
+                    desc_max < hint_min,
+                    "description ({desc_min:.1}..{desc_max:.1}) overlaps footer hint ({hint_min:.1}..{hint_max:.1})"
+                );
+                assert!(
+                    desc_max <= my + mh && desc_max <= vh,
+                    "description ({desc_min:.1}..{desc_max:.1}) clipped for Marathon at w={w}"
+                );
+            }
+        }
+    }
+}
