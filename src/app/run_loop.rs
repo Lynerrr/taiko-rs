@@ -133,6 +133,8 @@ pub(crate) enum UserEvent {
     FileDrag(FileDrag),
     /// A window size was picked (`State::window_request`).
     WindowRequest,
+    /// The lobby called the player back (`State::want_attention`).
+    Attention,
     /// The first frame is built and about to be shown (or two seconds passed): show the window,
     /// which starts hidden on Windows so it isn't a white box while the graphics card gets going.
     FirstFrame,
@@ -425,6 +427,9 @@ pub(super) fn render_loop(
             // Picked from a scripted key or a frame: the window thread applies it.
             if s.window_request.is_some() {
                 let _ = proxy.send_event(UserEvent::WindowRequest);
+            }
+            if std::mem::take(&mut s.want_attention) {
+                let _ = proxy.send_event(UserEvent::Attention);
             }
             let hide = s.cursor_hidden(now);
             if hide != cursor_hidden {
@@ -1165,6 +1170,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Stopped => event_loop.exit(),
             UserEvent::FileDrag(drag) => lock(&self.state).file_drag(drag),
             UserEvent::WindowRequest => self.apply_window_request(),
+            UserEvent::Attention => {
+                if let Some(w) = &self.window {
+                    w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                }
+            }
             UserEvent::FirstFrame => {
                 #[cfg(windows)]
                 if let Some(w) = &self.window
@@ -1595,6 +1605,7 @@ impl State {
             monitor_modes: Vec::new(),
             monitor_size: (1920, 1080),
             window_request: None,
+            want_attention: false,
             window_resized_at: None,
         }
     }

@@ -1001,6 +1001,9 @@ struct State {
     monitor_size: (u32, u32),
     /// A window size picked in settings, for the window thread to apply.
     window_request: Option<(u32, u32)>,
+    /// The lobby called the player back: the window thread flashes the taskbar if the game is in
+    /// the background.
+    want_attention: bool,
     /// The window was resized by hand: its size is saved once it settles.
     window_resized_at: Option<Instant>,
 }
@@ -1090,6 +1093,20 @@ struct ShotView {
 }
 
 impl State {
+    /// The lobby wants the player: a sound, and the taskbar flashing while the game is in the
+    /// background (Settings > Online > Lobby alerts).
+    fn call_player_back(&mut self, sfx: audio::Sfx) {
+        if !self.cfg.lobby_alerts {
+            return;
+        }
+        if let Some(a) = &self.audio {
+            a.sfx_at(sfx, 1.0);
+        }
+        if !self.focused {
+            self.want_attention = true;
+        }
+    }
+
     fn toast(&mut self, text: String) {
         self.toast = Some(Toast::new(text, Duration::from_millis(1500)));
     }
@@ -3431,6 +3448,7 @@ impl State {
             Item::CrashReports => on(c.send_crash_reports),
             Item::ChatFilter => on(c.chat_filter),
             Item::MessageSound => on(c.message_sound),
+            Item::LobbyAlerts => on(c.lobby_alerts),
             Item::NotifyPlaying => on(c.notify_playing),
             Item::NotifyOnline => on(c.notify_online),
             Item::NotifyMessages => on(c.notify_messages),
@@ -3825,6 +3843,7 @@ impl State {
                 }
             }
             Item::MessageSound => self.cfg.message_sound = !self.cfg.message_sound,
+            Item::LobbyAlerts => self.cfg.lobby_alerts = !self.cfg.lobby_alerts,
             Item::NotifyPlaying => self.cfg.notify_playing = !self.cfg.notify_playing,
             Item::NotifyOnline => self.cfg.notify_online = !self.cfg.notify_online,
             Item::NotifyMessages => self.cfg.notify_messages = !self.cfg.notify_messages,
@@ -12865,6 +12884,9 @@ impl State {
                     s.ready = false;
                 }
                 s.map = map;
+                let call = s.lobby_call();
+                let call_now = call.is_some() && call != s.called;
+                s.called = call;
                 // Dropped from the match (e.g. load timeout) while waiting for it to start.
                 let dropped = s.me().is_some_and(|p| p.status == net::Status::Lobby);
                 if dropped
@@ -12879,6 +12901,9 @@ impl State {
                 // The old map's set is no use any more: the new one is asked for straight away.
                 if map_changed {
                     self.stop_host_transfer();
+                }
+                if call_now {
+                    self.call_player_back(audio::Sfx::LobbyCall);
                 }
             }
             ServerMsg::Prepare(map) => {
@@ -12898,6 +12923,7 @@ impl State {
                 match find_map(&self.library, &map) {
                     Some(i) => {
                         self.stop_audio();
+                        self.call_player_back(audio::Sfx::MatchStart);
                         self.picking_lobby_map = false;
                         self.preview.show_background_for(&self.library[i]);
                         // The host's speed mods, and our own others; in Defense, or when the

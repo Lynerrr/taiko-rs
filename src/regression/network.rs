@@ -1443,6 +1443,79 @@ fn a_guest_plays_a_whole_match() {
     assert_snapshot("network-guest-match", &log);
 }
 
+/// The lobby calls a player back (a sound, and the taskbar while the game is in the background):
+/// a guest once everyone else is ready and waits only for them, the host once every other player
+/// is ready, everyone in a match as it starts. Once each time it changes, and not when turned off.
+#[test]
+fn the_lobby_calls_a_player_back_when_everyone_waits_and_as_the_match_starts() {
+    use crate::multiplayer::LobbyCall;
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-call", maps::basics(), &room);
+    s.focused = false;
+    let map = lobby_map(&s);
+    let lobby = |me_ready: bool, me_host: bool| {
+        let mut me = player(2, "me", me_host);
+        me.ready = me_ready;
+        ServerMsg::Room {
+            players: vec![player(1, "host", !me_host), me],
+            map: Some(map.clone()),
+            in_match: false,
+            mapguessr: false,
+            common: None,
+            team: None,
+            locked: false,
+            slots: 16,
+        }
+    };
+    let call = |s: &State| s.mp.as_ref().and_then(|m| m.called);
+    // Sends `msg`, and a chat line after it to know when it's been taken.
+    let mut lines = 0;
+    let mut send = |s: &mut State, now: &mut Instant, msg: ServerMsg| {
+        room.send(&msg);
+        room.send(&ServerMsg::Chat {
+            from: "host".into(),
+            text: "-".into(),
+        });
+        lines += 1;
+        assert!(wait_for(s, now, |s| s
+            .mp
+            .as_ref()
+            .is_some_and(|m| m.chat.len() == lines)));
+    };
+
+    send(&mut s, &mut now, lobby(false, false));
+    assert_eq!(call(&s), Some(LobbyCall::WaitingForYou));
+    assert!(std::mem::take(&mut s.want_attention), "the taskbar flashes");
+    send(&mut s, &mut now, lobby(false, false));
+    assert!(!s.want_attention, "not called again for the same");
+
+    send(&mut s, &mut now, lobby(true, false));
+    assert_eq!(call(&s), None, "ready: nothing to call for");
+    send(&mut s, &mut now, lobby(false, true));
+    assert_eq!(call(&s), Some(LobbyCall::AllReady), "the host, to start");
+    assert!(std::mem::take(&mut s.want_attention));
+
+    s.focused = true;
+    send(&mut s, &mut now, lobby(true, false));
+    send(&mut s, &mut now, lobby(false, false));
+    assert_eq!(call(&s), Some(LobbyCall::WaitingForYou));
+    assert!(!s.want_attention, "in the foreground: the sound only");
+
+    s.focused = false;
+    s.cfg.lobby_alerts = false;
+    send(&mut s, &mut now, lobby(true, false));
+    send(&mut s, &mut now, lobby(false, false));
+    assert!(!s.want_attention, "turned off");
+
+    s.cfg.lobby_alerts = true;
+    room.send(&ServerMsg::Prepare(map.clone()));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    assert!(s.want_attention, "the match starts");
+}
+
 #[test]
 fn the_lobby_follows_the_room() {
     let room = FakeRoom::new();

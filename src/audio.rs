@@ -58,6 +58,10 @@ pub enum Sfx {
     MedalOni,
     /// A secret medal.
     MedalUra,
+    /// The lobby calls for the player: everyone's ready (to the host), everyone waits for them.
+    LobbyCall,
+    /// The lobby's match is starting.
+    MatchStart,
 }
 
 impl Sfx {
@@ -88,7 +92,7 @@ impl From<crate::game::Sound> for Sfx {
 }
 
 /// One sound per `Sfx`.
-pub type Sounds = [Arc<[f32]>; 12];
+pub type Sounds = [Arc<[f32]>; 14];
 
 enum Cmd {
     /// `base`: the song frame the track's first sample belongs at (a partial decode).
@@ -1923,6 +1927,8 @@ pub fn hitsound_set(rate: u32, custom: Custom) -> Sounds {
             muzukashii,
             oni,
             ura,
+            bells(rate, &LOBBY_CALL, 0.7),
+            bells(rate, &MATCH_START, 0.9),
         ]
         .map(Arc::from);
         let value = Arc::new(Builtin {
@@ -1988,10 +1994,21 @@ fn screech(rate: u32) -> Vec<f32> {
 /// A friend's message: two soft bell notes going up a fourth (E6, A6), made up rather than
 /// sampled.
 fn chime(rate: u32) -> Vec<f32> {
+    bells(rate, &[(0.0, 1318.5), (0.09, 1760.0)], 0.6)
+}
+
+/// The lobby calling: a major triad going up (C6, E6, G6), brighter than a message's chime so
+/// it's heard as something to act on.
+const LOBBY_CALL: [(f32, f32); 3] = [(0.0, 1046.5), (0.08, 1318.5), (0.16, 1568.0)];
+/// A match starting: a low G, then the C an octave and a half up.
+const MATCH_START: [(f32, f32); 2] = [(0.0, 784.0), (0.14, 2093.0)];
+
+/// Soft bell notes, each (start in seconds, frequency in Hz), over `len` seconds.
+fn bells(rate: u32, notes: &[(f32, f32)], len: f32) -> Vec<f32> {
     use std::f32::consts::TAU;
     let sr = rate as f32;
-    let mut out = vec![0.0f32; (sr * 0.6) as usize];
-    for (start, freq) in [(0.0, 1318.5), (0.09, 1760.0)] {
+    let mut out = vec![0.0f32; (sr * len) as usize];
+    for &(start, freq) in notes {
         let from = (start * sr) as usize;
         for (i, o) in out[from..].iter_mut().enumerate() {
             let t = i as f32 / sr;
