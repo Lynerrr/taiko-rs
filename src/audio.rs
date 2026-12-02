@@ -156,9 +156,267 @@ struct Stamp {
     epoch: u64,
 }
 
-pub struct Engine {
-    _stream: cpal::Stream,
+/// Initial delay before retrying a failed audio stream rebuild.
+const RECOVERY_INITIAL_BACKOFF: Duration = Duration::from_millis(100);
+/// Maximum delay between consecutive failed rebuild attempts.
+const RECOVERY_MAX_BACKOFF: Duration = Duration::from_secs(4);
+/// How long the audio callback must stay silent while polled in the foreground before assuming
+/// the stream silently stopped without firing an error callback.
+const CALLBACK_STALL_TIMEOUT: Duration = Duration::from_millis(750);
+
+/// Whether a cpal stream error means the output stream is dead and must be rebuilt.
+/// Non-fatal notices (`RealtimeDenied`, `Xrun`, `DeviceChanged`) leave the stream running.
+fn is_fatal_stream_error(kind: cpal::ErrorKind) -> bool {
+    !matches!(
+        kind,
+        cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged
+    )
+}
+
+/// Tracks stream health, stall detection, and exponential backoff for rebuilding a dead stream.
+struct StreamRecovery {
+    needs_rebuild: bool,
+    next_retry: Option<Instant>,
+    backoff: Duration,
+    last_callbacks: u64,
+    stalled_since: Option<Instant>,
+}
+
+impl StreamRecovery {
+    fn new() -> Self {
+        Self {
+            needs_rebuild: false,
+            next_retry: None,
+            backoff: RECOVERY_INITIAL_BACKOFF,
+            last_callbacks: 0,
+            stalled_since: None,
+        }
+    }
+
+    /// Resets retry backoff and the stall timer when returning from background, so a stream that
+    /// died while suspended recovers on the first foreground frame.
+    fn on_resume(&mut self) {
+        self.next_retry = None;
+        self.backoff = RECOVERY_INITIAL_BACKOFF;
+        self.stalled_since = None;
+    }
+
+    /// Advances health tracking for the current frame and returns true if the stream should be
+    /// rebuilt now.
+    fn should_rebuild(&mut self, now: Instant, error_flagged: bool, callbacks: u64) -> bool {
+        if error_flagged {
+            self.needs_rebuild = true;
+        } else if !self.needs_rebuild {
+            if callbacks != self.last_callbacks {
+                self.last_callbacks = callbacks;
+                self.stalled_since = None;
+            } else {
+                let since = *self.stalled_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= CALLBACK_STALL_TIMEOUT {
+                    self.needs_rebuild = true;
+                }
+            }
+        }
+        if !self.needs_rebuild {
+            return false;
+        }
+        self.next_retry.is_none_or(|at| now >= at)
+    }
+
+    fn on_rebuild_succeeded(&mut self) {
+        self.needs_rebuild = false;
+        self.next_retry = None;
+        self.backoff = RECOVERY_INITIAL_BACKOFF;
+        self.last_callbacks = 0;
+        self.stalled_since = None;
+    }
+
+    fn on_rebuild_failed(&mut self, now: Instant) {
+        self.needs_rebuild = true;
+        self.next_retry = Some(now + self.backoff);
+        self.backoff = (self.backoff * 2).min(RECOVERY_MAX_BACKOFF);
+    }
+}
+
+/// Shadow of the mixer's playback state, kept off the audio thread so a rebuilt stream can pick
+/// up the active song, position, pause state and custom hitsounds seamlessly.
+struct PlaybackState {
+    track: Option<Arc<Track>>,
+    base: i64,
+    anchor_frame: i64,
+    anchor_at: Instant,
+    paused: bool,
+    epoch: u64,
+    sounds: Option<Arc<Sounds>>,
+}
+
+impl PlaybackState {
+    fn new(now: Instant) -> Self {
+        Self {
+            track: None,
+            base: 0,
+            anchor_frame: 0,
+            anchor_at: now,
+            paused: false,
+            epoch: 0,
+            sounds: None,
+        }
+    }
+}
+
+/// Song frame a rebuilt mixer should resume from at `now`.
+fn resume_frame(playback: &PlaybackState, stamp: Stamp, rate: u32, now: Instant) -> i64 {
+    if playback.paused {
+        return if stamp.epoch == playback.epoch {
+            stamp.frame
+        } else {
+            playback.anchor_frame
+        };
+    }
+    let (base_frame, since) = if stamp.playing && stamp.epoch == playback.epoch {
+        (stamp.frame, now.saturating_duration_since(stamp.at))
+    } else {
+        (
+            playback.anchor_frame,
+            now.saturating_duration_since(playback.anchor_at),
+        )
+    };
+    base_frame + (since.as_secs_f64() * rate as f64).round() as i64
+}
+
+/// State seeded into a newly built `Mixer` when recovering from a lost stream.
+struct InitialMixer {
+    track: Option<Arc<Track>>,
+    base: i64,
+    frame: i64,
+    paused: bool,
+    epoch: u64,
+    sounds: Option<Arc<Sounds>>,
+    focus: f32,
+}
+
+struct OpenedStream {
+    stream: cpal::Stream,
     commands: Sender<Cmd>,
+    broken: Arc<AtomicBool>,
+    callbacks: Arc<AtomicU64>,
+    rate: u32,
+    description: String,
+    device_name: String,
+}
+
+fn open_output_stream(
+    buffer_frames: u32,
+    preferred_rate: Option<u32>,
+    stamp: Arc<Mutex<Stamp>>,
+    volume: Arc<[AtomicU32; 3]>,
+    initial: Option<&InitialMixer>,
+) -> Result<OpenedStream, String> {
+    let host = pick_host();
+    let device = host
+        .default_output_device()
+        .ok_or("no audio output device")?;
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let default_rate = supported.sample_rate();
+    let channels = supported.channels() as usize;
+    let sample_format = supported.sample_format();
+    let make_config = |rate: u32| {
+        let mut config: StreamConfig = supported.config();
+        config.sample_rate = rate;
+        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            config.buffer_size = cpal::BufferSize::Fixed(buffer_frames.clamp(*min, *max));
+        }
+        config
+    };
+
+    struct RawStream {
+        stream: cpal::Stream,
+        commands: Sender<Cmd>,
+        garbage: Receiver<Garbage>,
+        broken: Arc<AtomicBool>,
+        callbacks: Arc<AtomicU64>,
+    }
+
+    let open = |config: StreamConfig| -> Result<RawStream, String> {
+        let (commands, command_rx) = mpsc::channel();
+        let (garbage_tx, garbage) = mpsc::channel();
+        let broken = Arc::new(AtomicBool::new(false));
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let mixer = Mixer::new(
+            command_rx,
+            garbage_tx,
+            stamp.clone(),
+            volume.clone(),
+            callbacks.clone(),
+            config.sample_rate,
+            channels,
+            initial,
+        );
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer, broken.clone()),
+            cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer, broken.clone()),
+            cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer, broken.clone()),
+            cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer, broken.clone()),
+            other => Err(format!("unsupported sample format {other}")),
+        }?;
+        Ok(RawStream {
+            stream,
+            commands,
+            garbage,
+            broken,
+            callbacks,
+        })
+    };
+
+    let open_with_fallback = |mut config: StreamConfig| match open(config) {
+        Ok(v) => Ok((v, config)),
+        Err(e) if config.buffer_size != cpal::BufferSize::Default => {
+            eprintln!("fixed audio buffer rejected ({e}), using device default");
+            config.buffer_size = cpal::BufferSize::Default;
+            open(config).map(|v| (v, config))
+        }
+        Err(e) => Err(e),
+    };
+
+    let target_rate = preferred_rate.unwrap_or(default_rate);
+    let (raw, config) = match open_with_fallback(make_config(target_rate)) {
+        Ok(v) => v,
+        Err(_) if target_rate != default_rate => open_with_fallback(make_config(default_rate))?,
+        Err(e) => return Err(e),
+    };
+    raw.stream.play().map_err(|e| e.to_string())?;
+    free_garbage_off_thread(raw.garbage);
+
+    let description = format!(
+        "{:?} {} Hz, {} ch, buffer {:?}",
+        host.id(),
+        config.sample_rate,
+        channels,
+        config.buffer_size
+    );
+    let device_name = device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_default();
+    Ok(OpenedStream {
+        stream: raw.stream,
+        commands: raw.commands,
+        broken: raw.broken,
+        callbacks: raw.callbacks,
+        rate: config.sample_rate,
+        description,
+        device_name,
+    })
+}
+
+pub struct Engine {
+    stream: Option<cpal::Stream>,
+    stream_broken: Arc<AtomicBool>,
+    callback_count: Arc<AtomicU64>,
+    commands: Mutex<Sender<Cmd>>,
+    playback: Mutex<PlaybackState>,
+    recovery: StreamRecovery,
+    buffer_frames: u32,
     stamp: Arc<Mutex<Stamp>>,
     /// The last Play / Seek sent.
     epoch: AtomicU64,
@@ -169,22 +427,11 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(buffer_frames: u32) -> Result<Engine, String> {
-        let host = pick_host();
-        let device = host
-            .default_output_device()
-            .ok_or("no audio output device")?;
-        let supported = device.default_output_config().map_err(|e| e.to_string())?;
-        let rate = supported.sample_rate();
-        let channels = supported.channels() as usize;
-        let mut config: StreamConfig = supported.config();
-        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
-            config.buffer_size = cpal::BufferSize::Fixed(buffer_frames.clamp(*min, *max));
-        }
-
+        let now = Instant::now();
         let stamp = Arc::new(Mutex::new(Stamp {
             playing: false,
             frame: 0,
-            at: Instant::now(),
+            at: now,
             latency: Duration::ZERO,
             reported: Duration::ZERO,
             settled: false,
@@ -195,46 +442,14 @@ impl Engine {
             AtomicU32::new(1.0f32.to_bits()),
             AtomicU32::new(1.0f32.to_bits()),
         ]);
-        let sample_format = supported.sample_format();
-        let open = |config: StreamConfig| -> Result<(cpal::Stream, Sender<Cmd>, Receiver<Garbage>), String> {
-            let (commands, command_rx) = mpsc::channel();
-            let (garbage_tx, garbage) = mpsc::channel();
-            let mixer = Mixer::new(command_rx, garbage_tx, stamp.clone(), volume.clone(), rate, channels);
-            let stream = match sample_format {
-                cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer),
-                cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer),
-                cpal::SampleFormat::I32 => build::<i32>(&device, config, mixer),
-                cpal::SampleFormat::U16 => build::<u16>(&device, config, mixer),
-                other => Err(format!("unsupported sample format {other}")),
-            }?;
-            Ok((stream, commands, garbage))
-        };
-        let (stream, commands, garbage) = match open(config) {
-            Ok(v) => v,
-            Err(e) if config.buffer_size != cpal::BufferSize::Default => {
-                eprintln!("fixed audio buffer rejected ({e}), using device default");
-                config.buffer_size = cpal::BufferSize::Default;
-                open(config)?
-            }
-            Err(e) => return Err(e),
-        };
-        stream.play().map_err(|e| e.to_string())?;
-
-        let description = format!(
-            "{:?} {} Hz, {} ch, buffer {:?}",
-            host.id(),
-            rate,
-            channels,
-            config.buffer_size
-        );
+        let opened = open_output_stream(buffer_frames, None, stamp.clone(), volume.clone(), None)?;
         if crate::audiolog::start() {
-            let name = device
-                .description()
-                .map(|d| d.name().to_string())
-                .unwrap_or_default();
-            crate::audiolog::line(&format!("audio {description} device={name}"));
+            crate::audiolog::line(&format!(
+                "audio {} device={}",
+                opened.description, opened.device_name
+            ));
             let stamp = Arc::downgrade(&stamp);
-            crate::audiolog::every(rate, move || {
+            crate::audiolog::every(opened.rate, move || {
                 let latest = *stamp.upgrade()?.lock().ok()?;
                 Some(format!(
                     "clock playing={} frame={} latency_ms={:.3}",
@@ -244,16 +459,88 @@ impl Engine {
                 ))
             });
         }
-        free_garbage_off_thread(garbage);
         Ok(Engine {
-            _stream: stream,
-            commands,
+            stream: Some(opened.stream),
+            stream_broken: opened.broken,
+            callback_count: opened.callbacks,
+            commands: Mutex::new(opened.commands),
+            playback: Mutex::new(PlaybackState::new(now)),
+            recovery: StreamRecovery::new(),
+            buffer_frames,
             stamp,
             epoch: AtomicU64::new(0),
             volume,
-            rate,
-            description,
+            rate: opened.rate,
+            description: opened.description,
         })
+    }
+
+    fn send(&self, cmd: Cmd) {
+        let _ = self
+            .commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(cmd);
+    }
+
+    /// Called when returning from background (e.g. Android `onResume`) so any stream lost while
+    /// suspended recovers on the first foreground frame without waiting out prior backoff.
+    pub fn on_resume(&mut self) {
+        self.recovery.on_resume();
+    }
+
+    /// Checks whether the output stream has failed or silently stalled and rebuilds it with
+    /// exponential backoff, preserving the active track, position, pause state and hitsounds.
+    /// Returns true if a rebuild succeeded on this call.
+    pub fn poll_recovery(&mut self, now: Instant) -> bool {
+        let error_flagged = self.stream.is_none() || self.stream_broken.load(Ordering::Acquire);
+        let callbacks = self.callback_count.load(Ordering::Relaxed);
+        if !self.recovery.should_rebuild(now, error_flagged, callbacks) {
+            return false;
+        }
+        let initial = {
+            let playback = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
+            InitialMixer {
+                track: playback.track.clone(),
+                base: playback.base,
+                frame: resume_frame(&playback, stamp, self.rate, now),
+                paused: playback.paused,
+                epoch: playback.epoch,
+                sounds: playback.sounds.clone(),
+                focus: f32::from_bits(self.volume[2].load(Ordering::Relaxed)),
+            }
+        };
+        // Close the broken stream before opening the replacement (AAudio / WASAPI can reject a
+        // new stream while the old one is still held).
+        self.stream = None;
+        match open_output_stream(
+            self.buffer_frames,
+            Some(self.rate),
+            self.stamp.clone(),
+            self.volume.clone(),
+            Some(&initial),
+        ) {
+            Ok(opened) => {
+                *self.commands.lock().unwrap_or_else(|e| e.into_inner()) = opened.commands;
+                self.stream = Some(opened.stream);
+                self.stream_broken = opened.broken;
+                self.callback_count = opened.callbacks;
+                self.rate = opened.rate;
+                self.description = opened.description;
+                self.recovery.on_rebuild_succeeded();
+                eprintln!(
+                    "audio stream recovered: {} device={}",
+                    self.description, opened.device_name
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!("audio stream recovery failed: {e}");
+                self.recovery.on_rebuild_failed(now);
+                false
+            }
+        }
     }
 
     pub fn play(&self, track: Arc<Track>, start_ms: f64) {
@@ -263,47 +550,77 @@ impl Engine {
     /// Plays part of a song: `base` is the song frame the track's first sample belongs at.
     pub fn play_part(&self, track: Arc<Track>, base: i64, start_ms: f64) {
         let start_frame = (start_ms / 1000.0 * self.rate as f64).round() as i64;
-        self.jump(Cmd::Play {
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.track = Some(track.clone());
+            p.base = base;
+            p.anchor_frame = start_frame;
+            p.anchor_at = Instant::now();
+            p.paused = false;
+            p.epoch = epoch;
+        }
+        self.send(Cmd::Play {
             track,
             start_frame,
             base,
         });
-    }
-
-    /// Sends a command that moves the play position. Until the callback has applied it, the stamp
-    /// still describes the old position (the previous song, or where a retried play had got to),
-    /// so `position_ms` reports nothing rather than that.
-    fn jump(&self, cmd: Cmd) {
-        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.commands.send(cmd);
-        let _ = self.commands.send(Cmd::Epoch(epoch));
+        self.send(Cmd::Epoch(epoch));
     }
 
     /// Swaps in another decode of the playing song (the full one for a part), seamlessly.
     pub fn swap(&self, track: Arc<Track>, base: i64) {
-        let _ = self.commands.send(Cmd::Swap { track, base });
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.track = Some(track.clone());
+            p.base = base;
+        }
+        self.send(Cmd::Swap { track, base });
     }
 
     pub fn seek(&self, ms: f64) {
-        self.jump(Cmd::Seek((ms / 1000.0 * self.rate as f64).round() as i64));
+        let frame = (ms / 1000.0 * self.rate as f64).round() as i64;
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.anchor_frame = frame;
+            p.anchor_at = Instant::now();
+            p.epoch = epoch;
+        }
+        self.send(Cmd::Seek(frame));
+        self.send(Cmd::Epoch(epoch));
     }
 
     pub fn stop(&self) {
-        let _ = self.commands.send(Cmd::Stop);
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            p.track = None;
+            p.paused = false;
+        }
+        self.send(Cmd::Stop);
     }
 
     /// The next song played fades in over `in_ms` while the one playing now fades out over
     /// `out_ms` (a full decode; a streamed song is cut as usual).
     pub fn crossfade_next(&self, out_ms: f64, in_ms: f64) {
         let frames = |ms: f64| (ms.max(0.0) / 1000.0 * self.rate as f64).round() as u32;
-        let _ = self
-            .commands
-            .send(Cmd::Crossfade(frames(out_ms), frames(in_ms)));
+        self.send(Cmd::Crossfade(frames(out_ms), frames(in_ms)));
     }
 
     /// Freezes the song where it is (output goes silent; hitsounds still play).
     pub fn set_paused(&self, paused: bool) {
-        let _ = self.commands.send(Cmd::Pause(paused));
+        {
+            let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
+            if paused && !p.paused {
+                let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
+                p.anchor_frame = resume_frame(&p, stamp, self.rate, Instant::now());
+                p.paused = true;
+            } else if !paused && p.paused {
+                p.anchor_at = Instant::now();
+                p.paused = false;
+            }
+        }
+        self.send(Cmd::Pause(paused));
     }
 
     pub fn sfx(&self, s: Sfx) {
@@ -312,7 +629,7 @@ impl Engine {
 
     /// Plays a sound at `volume` times the hitsound volume (1 = as recorded, more boosts it).
     pub fn sfx_at(&self, s: Sfx, volume: f32) {
-        let _ = self.commands.send(Cmd::Sfx(s, volume));
+        self.send(Cmd::Sfx(s, volume));
     }
 
     /// Plays a sound when the song reaches `song_ms` (the units of `position_ms`), so that it is
@@ -320,12 +637,16 @@ impl Engine {
     /// passed plays at once. Dropped by a seek, pause, restart or stop.
     pub fn sfx_at_song(&self, s: Sfx, volume: f32, song_ms: f64) {
         let frame = (song_ms / 1000.0 * self.rate as f64).round() as i64;
-        let _ = self.commands.send(Cmd::SfxAt(frame, s, volume));
+        self.send(Cmd::SfxAt(frame, s, volume));
     }
 
     /// Hands over prepared mono samples at the device rate without rebuilding them here.
     pub fn set_hitsounds(&self, sounds: Arc<Sounds>) {
-        let _ = self.commands.send(Cmd::Sounds(sounds));
+        self.playback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sounds = Some(sounds.clone());
+        self.send(Cmd::Sounds(sounds));
     }
 
     pub fn set_volume(&self, music: f32, effects: f32) {
@@ -341,7 +662,7 @@ impl Engine {
 
     /// The output latency (ms) the clock goes by, and what the stream reports.
     pub fn latencies_ms(&self) -> (f64, f64) {
-        let stamp = *self.stamp.lock().unwrap();
+        let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         (
             stamp.latency.as_secs_f64() * 1000.0,
             stamp.reported.as_secs_f64() * 1000.0,
@@ -351,13 +672,16 @@ impl Engine {
     /// Whether `latencies_ms().0` is done changing for this stream (the first second or so of a
     /// stream it moves about while it starts up).
     pub fn latency_settled(&self) -> bool {
-        self.stamp.lock().unwrap().settled
+        self.stamp.lock().unwrap_or_else(|e| e.into_inner()).settled
     }
 
-    /// Song position (ms) audible at `now`. None while nothing plays, and until the callback has
-    /// applied the last Play / Seek.
+    /// Song position (ms) audible at `now`. None while nothing plays, while the stream is broken
+    /// or recovering, and until the callback has applied the last Play / Seek.
     pub fn position_ms(&self, now: Instant) -> Option<f64> {
-        let stamp = *self.stamp.lock().unwrap();
+        if self.stream.is_none() || self.stream_broken.load(Ordering::Acquire) {
+            return None;
+        }
+        let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         if !stamp.playing || stamp.epoch != self.epoch.load(Ordering::Relaxed) {
             return None;
         }
@@ -383,6 +707,7 @@ fn build<T>(
     device: &cpal::Device,
     config: StreamConfig,
     mut mixer: Mixer,
+    stream_broken: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
@@ -391,7 +716,12 @@ where
         .build_output_stream(
             config,
             move |out: &mut [T], callback: &OutputCallbackInfo| mixer.render(out, callback),
-            |e| eprintln!("audio stream error: {e}"),
+            move |e| {
+                eprintln!("audio stream error: {e}");
+                if is_fatal_stream_error(e.kind()) {
+                    stream_broken.store(true, Ordering::Release);
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())
@@ -487,6 +817,7 @@ struct Mixer {
     garbage: Sender<Garbage>,
     stamp: Arc<Mutex<Stamp>>,
     volume: Arc<[AtomicU32; 3]>,
+    callback_count: Arc<AtomicU64>,
     channels: usize,
     rate: u32,
     steady: SteadyLatency,
@@ -538,34 +869,40 @@ fn focus_step(at: f32, to: f32, secs: f32) -> f32 {
 }
 
 impl Mixer {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         commands: Receiver<Cmd>,
         garbage: Sender<Garbage>,
         stamp: Arc<Mutex<Stamp>>,
         volume: Arc<[AtomicU32; 3]>,
+        callback_count: Arc<AtomicU64>,
         rate: u32,
         channels: usize,
+        initial: Option<&InitialMixer>,
     ) -> Mixer {
-        let sounds = Arc::new(hitsound_set(rate, Custom::default()));
+        let sounds = initial
+            .and_then(|i| i.sounds.clone())
+            .unwrap_or_else(|| Arc::new(hitsound_set(rate, Custom::default())));
         Mixer {
             commands,
             garbage,
             stamp,
             volume,
+            callback_count,
             channels,
             rate,
             steady: SteadyLatency::new(),
-            track: None,
-            base: 0,
-            frame: 0,
-            epoch: 0,
-            paused: false,
+            track: initial.and_then(|i| i.track.clone()),
+            base: initial.map_or(0, |i| i.base),
+            frame: initial.map_or(0, |i| i.frame),
+            epoch: initial.map_or(0, |i| i.epoch),
+            paused: initial.is_some_and(|i| i.paused),
             stream_buf: vec![0.0; 1 << 16],
             voices: Vec::with_capacity(64),
             pending: Vec::with_capacity(PENDING_CAPACITY),
             sounds,
             limiter: Limiter::new(rate),
-            focus: 1.0,
+            focus: initial.map_or(1.0, |i| i.focus),
             fade_next: None,
             outgoing: None,
             fade_in: (0, 0),
@@ -752,6 +1089,7 @@ impl Mixer {
         out: &mut [T],
         callback: &OutputCallbackInfo,
     ) {
+        self.callback_count.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
         while let Ok(cmd) = self.commands.try_recv() {
             self.apply(cmd);
@@ -1094,7 +1432,174 @@ mod tests {
             AtomicU32::new(1),
             AtomicU32::new(1.0f32.to_bits()),
         ]);
-        Mixer::new(command_rx, garbage_tx, stamp, volume, 48_000, 2)
+        let callbacks = Arc::new(AtomicU64::new(0));
+        Mixer::new(
+            command_rx, garbage_tx, stamp, volume, callbacks, 48_000, 2, None,
+        )
+    }
+
+    #[test]
+    fn fatal_stream_errors_trigger_recovery_while_notices_do_not() {
+        assert!(is_fatal_stream_error(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(is_fatal_stream_error(cpal::ErrorKind::StreamInvalidated));
+        assert!(is_fatal_stream_error(cpal::ErrorKind::HostUnavailable));
+        assert!(is_fatal_stream_error(cpal::ErrorKind::BackendError));
+        assert!(!is_fatal_stream_error(cpal::ErrorKind::RealtimeDenied));
+        assert!(!is_fatal_stream_error(cpal::ErrorKind::Xrun));
+        assert!(!is_fatal_stream_error(cpal::ErrorKind::DeviceChanged));
+    }
+
+    #[test]
+    fn stream_recovery_backs_off_on_failures_and_resets_on_resume_or_success() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = StreamRecovery::new();
+
+        // Healthy callbacks advancing never trigger a rebuild.
+        assert!(!r.should_rebuild(at(0), false, 1));
+        assert!(!r.should_rebuild(at(100), false, 10));
+        assert!(!r.should_rebuild(at(1000), false, 100));
+
+        // Fatal error triggers an immediate rebuild attempt.
+        assert!(r.should_rebuild(at(1010), true, 100));
+        r.on_rebuild_failed(at(1010));
+
+        // Exponential backoff: 100 ms, then 200 ms, then 400 ms... capped at 4 s.
+        assert!(!r.should_rebuild(at(1099), true, 100));
+        assert!(r.should_rebuild(at(1110), true, 100));
+        r.on_rebuild_failed(at(1110));
+        assert!(!r.should_rebuild(at(1309), true, 100));
+        assert!(r.should_rebuild(at(1310), true, 100));
+        r.on_rebuild_failed(at(1310));
+        assert!(!r.should_rebuild(at(1700), true, 100));
+
+        // Returning from background clears pending backoff so recovery runs immediately.
+        r.on_resume();
+        assert!(r.should_rebuild(at(1701), true, 100));
+        r.on_rebuild_succeeded();
+
+        // After success, healthy stream does not rebuild again.
+        assert!(!r.should_rebuild(at(1720), false, 1));
+    }
+
+    #[test]
+    fn stream_recovery_detects_silent_callback_stall_without_false_positives_on_sleep() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = StreamRecovery::new();
+
+        assert!(!r.should_rebuild(at(0), false, 5));
+        // A long gap (e.g. device sleep) where the first wake frame sees the old count and the
+        // next frame sees callbacks advancing again must not trigger a rebuild.
+        assert!(!r.should_rebuild(at(60_000), false, 5));
+        assert!(!r.should_rebuild(at(60_016), false, 6));
+
+        // Genuine stall: callbacks stay stuck past CALLBACK_STALL_TIMEOUT.
+        assert!(!r.should_rebuild(at(60_100), false, 6));
+        assert!(!r.should_rebuild(at(60_849), false, 6));
+        assert!(r.should_rebuild(at(60_850), false, 6));
+    }
+
+    #[test]
+    fn resume_frame_preserves_paused_playing_and_unapplied_positions() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let rate = 48_000;
+        let stamp = Stamp {
+            playing: true,
+            frame: 48_000,
+            at: t0,
+            latency: Duration::ZERO,
+            reported: Duration::ZERO,
+            settled: true,
+            epoch: 3,
+        };
+
+        // Paused mid-song (e.g. minimized during pause, headphones replugged): exact frame kept.
+        let paused = PlaybackState {
+            track: Some(silence(rate as usize * 5)),
+            base: 0,
+            anchor_frame: 96_000,
+            anchor_at: t0,
+            paused: true,
+            epoch: 3,
+            sounds: None,
+        };
+        assert_eq!(resume_frame(&paused, stamp, rate, at(30_000)), 48_000);
+
+        // Playing when stream broke: advances by elapsed wall time from the last stamp.
+        let playing_state = PlaybackState {
+            paused: false,
+            ..paused
+        };
+        assert_eq!(resume_frame(&playing_state, stamp, rate, at(250)), 60_000);
+
+        // Play/Seek issued while the stream was already dead (epoch mismatch): uses anchor.
+        let unapplied = PlaybackState {
+            track: Some(silence(rate as usize * 5)),
+            base: 0,
+            anchor_frame: 12_000,
+            anchor_at: at(100),
+            paused: false,
+            epoch: 4,
+            sounds: None,
+        };
+        assert_eq!(resume_frame(&unapplied, stamp, rate, at(350)), 24_000);
+    }
+
+    #[test]
+    fn rebuilt_mixer_inherits_track_position_pause_epoch_and_hitsounds() {
+        let (_tx, command_rx) = mpsc::channel();
+        let (garbage_tx, _garbage) = mpsc::channel();
+        let stamp = Arc::new(Mutex::new(Stamp {
+            playing: false,
+            frame: 0,
+            at: Instant::now(),
+            latency: Duration::ZERO,
+            reported: Duration::ZERO,
+            settled: false,
+            epoch: 0,
+        }));
+        let volume = Arc::new([
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(0.5f32.to_bits()),
+        ]);
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let track = silence(48_000);
+        let custom_sounds = Arc::new(hitsound_set(
+            48_000,
+            Custom {
+                don: Some(vec![0.42]),
+                ..Default::default()
+            },
+        ));
+        let initial = InitialMixer {
+            track: Some(track.clone()),
+            base: 100,
+            frame: 24_000,
+            paused: true,
+            epoch: 9,
+            sounds: Some(custom_sounds.clone()),
+            focus: 0.5,
+        };
+        let m = Mixer::new(
+            command_rx,
+            garbage_tx,
+            stamp,
+            volume,
+            callbacks,
+            48_000,
+            2,
+            Some(&initial),
+        );
+        assert!(Arc::ptr_eq(m.track.as_ref().unwrap(), &track));
+        assert_eq!(m.base, 100);
+        assert_eq!(m.frame, 24_000);
+        assert!(m.paused);
+        assert_eq!(m.epoch, 9);
+        assert!(Arc::ptr_eq(&m.sounds, &custom_sounds));
+        assert_eq!(m.focus, 0.5);
     }
 
     fn silence(frames: usize) -> Arc<Track> {
