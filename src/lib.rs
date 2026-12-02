@@ -13638,6 +13638,7 @@ impl State {
             black_lane: self.cfg.black_lane,
             true_notes: self.cfg.true_notes,
             note_colours: self.cfg.note_colours,
+            lane_colour: None,
         }));
         self.select.legacy = !self.cfg.main_menu;
         self.select.classic = self.cfg.legacy_menu && !self.select.legacy;

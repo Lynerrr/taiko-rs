@@ -1267,6 +1267,7 @@ impl Preview {
         lane_rect: [f32; 4],
         graph_rect: [f32; 4],
         scroll_speed: f64,
+        lane_colour: Option<u32>,
     ) -> bool {
         let [lx, ly, lw, lh] = lane_rect;
         // Modern style.rs tile matching song select's split preview.
@@ -1303,9 +1304,11 @@ impl Preview {
         let notes_end = lx + lw;
         c.width = ((notes_end - bx) / k).max(200.0);
         game.view.kiai_effects = self.kiai_effects;
-        crate::game::with_look(preview_look(crate::game::playfield_look()), || {
-            game.draw_playfield(c, scroll_speed)
-        });
+        let look = crate::game::Look {
+            lane_colour,
+            ..preview_look(crate::game::playfield_look())
+        };
+        crate::game::with_look(look, || game.draw_playfield(c, scroll_speed));
         let centre = (lh - corr_h) / 2.0;
         let oy = ly - band_top * k + centre;
         c.transform_since(start, [0.0, 0.0], k, bx, oy);

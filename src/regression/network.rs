@@ -4447,7 +4447,7 @@ fn a_freestyle_guest_plays_the_difficulty_they_picked_and_accuracy_wins() {
             "the set's difficulties are there to pick"
         );
     }
-    assert!(harness::shows(&c, "freestyle"));
+    assert!(harness::shows(&c, "each their own"));
 
     s.click(crate::hit::Hit::LobbyDifficulty(other), None);
     assert!(pump(&mut s, &mut now, &room, |m| matches!(
@@ -4599,4 +4599,68 @@ fn the_host_sees_each_players_whole_difficulty_and_their_buttons_on_hover() {
             "{hit:?} over the hovered card"
         );
     }
+}
+
+/// The lobby's buttons carry their own keys, so no line of hotkeys runs under them, and Start is
+/// a flat button in the accent like the rest.
+#[test]
+fn the_lobby_buttons_name_their_keys_and_start_is_a_flat_accent_button() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-lobby-keys", maps::basics(), &room);
+    room.send(&ServerMsg::Room {
+        players: vec![player(2, "me", true), player(1, "guest", false)],
+        map: Some(lobby_map(&s)),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.is_host() && m.map.is_some())
+    }));
+    // A frame hands back the hits of the one before it.
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    for key in ["Esc", "M", "P", "F1", "Space", "S", "Enter"] {
+        assert!(
+            c.texts.iter().any(|(_, t)| t == key),
+            "the {key} key on its button"
+        );
+    }
+    assert!(
+        !harness::shows(&c, "pick map   P preview"),
+        "no line of hotkeys under the buttons"
+    );
+    let start = c
+        .hits
+        .iter()
+        .find(|h| h.hit == crate::hit::Hit::Key(KeyCode::Enter))
+        .map(|h| h.rect)
+        .expect("a Start button");
+    let centre = [start[0] + start[2] / 2.0, start[1] + start[3] / 2.0];
+    let shape = c
+        .shapes
+        .iter()
+        .find(|sh| {
+            (sh.center[0] - centre[0]).abs() < 0.5
+                && (sh.center[1] - centre[1]).abs() < 0.5
+                && (sh.half[0] * 2.0 - start[2]).abs() < 0.5
+        })
+        .expect("Start's own shape");
+    let accent = crate::render::rgba(crate::render::accent(), 1.0);
+    assert!(
+        shape
+            .fill
+            .iter()
+            .zip(accent)
+            .take(3)
+            .all(|(a, b)| (a - b).abs() < 0.02),
+        "Start is filled with the accent: {:?}",
+        shape.fill
+    );
 }

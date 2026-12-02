@@ -2259,10 +2259,14 @@ fn draw_center_card(state: &mut State, c: &mut Canvas, w: f32, h: f32) {
     if let Some(entry) =
         current_entry_for_preview(&state.journey, &state.library, lib_idx).filter(|_| is_ready)
     {
-        let active =
-            state
-                .preview
-                .draw_embedded_preview(c, entry, lane_rect, graph_rect, scroll_speed);
+        let active = state.preview.draw_embedded_preview(
+            c,
+            entry,
+            lane_rect,
+            graph_rect,
+            scroll_speed,
+            None,
+        );
         if !active {
             c.text_centered(
                 cx + pad + left_w / 2.0,
