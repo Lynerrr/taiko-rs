@@ -511,7 +511,72 @@ impl Select {
         let fit = |s: String, size: f32, room: f32| {
             Canvas::fit(size, room.max(Canvas::char_width(size) * 4.0), &s)
         };
+        let sticky = layout.sticky_section(&section_open, scroll);
+        let pointer_on_sticky = sticky.is_some_and(|(_, y_off)| {
+            let bottom_y = top + y_off + SECTION_H;
+            c.hovered(20.0, top - 2.0, lw + 8.0, (bottom_y - (top - 2.0)).max(0.0))
+        });
+        let draw_section = |c: &mut Canvas,
+                            si: usize,
+                            y: f32,
+                            rh: f32,
+                            open: bool,
+                            hover: bool,
+                            holds_cursor: bool| {
+            let sec = &self.sections[si];
+            let col = sec.colour.unwrap_or_else(accent);
+            // A heading on the panel: its name on a pill of its colour, a line of it on.
+            if hover {
+                c.round_rect(
+                    [24.0, y],
+                    [lw, rh - 3.0],
+                    6.0,
+                    rgba(0x24242f, 0.6),
+                    rgba(0, 0.0),
+                    0.0,
+                );
+            }
+            if holds_cursor {
+                crate::style::classic::brackets(c, [21.0, y - 3.0, lw + 6.0, rh + 3.0], 1.0);
+            }
+            c.hit(24.0, y, lw, rh, Hit::SectionHeader(si));
+            let n = sec.groups.len();
+            c.text(
+                32.0,
+                y + 6.0,
+                7.0,
+                rgba(col, 1.0),
+                if open { "v" } else { ">" },
+            );
+            let label = fit(sec.label.clone(), 7.0, lw - 140.0);
+            let pw = Canvas::text_width(7.0, &label) + 14.0;
+            crate::style::pill(c, 44.0, y + 1.5, pw, rh - 6.0, col);
+            c.text(51.0, y + 6.0, 7.0, rgba(0xffffff, 1.0), &label);
+            let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
+            let after = c.text(
+                44.0 + pw + 8.0,
+                y + 6.0,
+                7.0,
+                rgba(0x8a8aa0, 1.0),
+                &fit(count, 7.0, lw - pw - 40.0),
+            );
+            let line_x = 44.0 + pw + 8.0 + after + 8.0;
+            if line_x < 16.0 + lw {
+                c.rect(
+                    line_x,
+                    y + rh / 2.0 - 1.5,
+                    16.0 + lw - line_x,
+                    1.0,
+                    rgba(col, 0.3),
+                );
+            }
+        };
         for (row, ry, rh, alpha) in &rows {
+            if let Row::Section(si) = row
+                && sticky.is_some_and(|(s, _)| s == *si)
+            {
+                continue;
+            }
             let y = top + ry - self.scroll;
             if y + rh < top || y > bottom || *alpha < 0.02 {
                 continue;
@@ -520,65 +585,15 @@ impl Select {
             drawn += 1;
             match row {
                 Row::Section(si) => {
-                    let sec = &self.sections[*si];
-                    let col = sec.colour.unwrap_or_else(accent);
                     let open = section_open[*si];
-                    let hover = c.hovered(24.0, y, lw, rh - 2.0);
+                    let hover = !pointer_on_sticky && c.hovered(24.0, y, lw, rh - 2.0);
                     let holds_cursor = cursor_section == Some(*si) && !open;
-                    // A heading on the panel: its name on a pill of its colour, a line of it on.
-                    if hover {
-                        c.round_rect(
-                            [24.0, y],
-                            [lw, rh - 3.0],
-                            6.0,
-                            rgba(0x24242f, 0.6),
-                            rgba(0, 0.0),
-                            0.0,
-                        );
-                    }
-                    if holds_cursor {
-                        crate::style::classic::brackets(
-                            c,
-                            [21.0, y - 3.0, lw + 6.0, rh + 3.0],
-                            1.0,
-                        );
-                    }
-                    c.hit(24.0, y, lw, *rh, Hit::SectionHeader(*si));
-                    let n = sec.groups.len();
-                    c.text(
-                        32.0,
-                        y + 6.0,
-                        7.0,
-                        rgba(col, 1.0),
-                        if open { "v" } else { ">" },
-                    );
-                    let label = fit(sec.label.clone(), 7.0, lw - 140.0);
-                    let pw = Canvas::text_width(7.0, &label) + 14.0;
-                    crate::style::pill(c, 44.0, y + 1.5, pw, rh - 6.0, col);
-                    c.text(51.0, y + 6.0, 7.0, rgba(0xffffff, 1.0), &label);
-                    let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
-                    let after = c.text(
-                        44.0 + pw + 8.0,
-                        y + 6.0,
-                        7.0,
-                        rgba(0x8a8aa0, 1.0),
-                        &fit(count, 7.0, lw - pw - 40.0),
-                    );
-                    let line_x = 44.0 + pw + 8.0 + after + 8.0;
-                    if line_x < 16.0 + lw {
-                        c.rect(
-                            line_x,
-                            y + rh / 2.0 - 1.5,
-                            16.0 + lw - line_x,
-                            1.0,
-                            rgba(col, 0.3),
-                        );
-                    }
+                    draw_section(c, *si, y, *rh, open, hover, holds_cursor);
                 }
                 Row::Song(g) => {
                     let e = &library[self.visible[g.start]];
                     let open = g.contains(&self.cursor);
-                    let hover = !open && c.hovered(24.0, y, lw, rh - 4.0);
+                    let hover = !open && !pointer_on_sticky && c.hovered(24.0, y, lw, rh - 4.0);
                     if open {
                         c.round_rect(
                             [24.0, y],
@@ -732,7 +747,7 @@ impl Select {
                             let label = "update";
                             let bw = Canvas::text_width(6.0, label) + 10.0;
                             let bx = 24.0 + lw - 12.0 - bw;
-                            let hover = c.hovered(bx, by, bw, bh);
+                            let hover = !pointer_on_sticky && c.hovered(bx, by, bw, bh);
                             c.round_rect(
                                 [bx, by],
                                 [bw, bh],
@@ -770,7 +785,7 @@ impl Select {
                             rgba(0, 0.0),
                             0.0,
                         );
-                    } else if c.hovered(44.0, y, lw - 20.0, rh - 3.0) {
+                    } else if !pointer_on_sticky && c.hovered(44.0, y, lw - 20.0, rh - 3.0) {
                         c.round_rect(
                             [44.0, y],
                             [lw - 20.0, rh - 3.0],
@@ -836,6 +851,27 @@ impl Select {
         let oy = outline;
         if !self.visible.is_empty() && !cursor_hidden && oy > top - DIFF_H && oy < bottom {
             crate::style::classic::brackets(c, [41.0, oy - 3.0, lw - 14.0, DIFF_H + 3.0], 1.0);
+        }
+        // Sticky header for the open section currently scrolled off the top of the viewport.
+        if let Some((si, y_off)) = sticky {
+            let sy = top + y_off;
+            c.rect(
+                20.0,
+                sy - 2.0,
+                lw + 8.0,
+                SECTION_H + 2.0,
+                rgba(crate::style::tone::PANEL, crate::style::tone::OVERLAY_ALPHA),
+            );
+            c.rect(
+                24.0,
+                sy + SECTION_H - 1.0,
+                lw,
+                crate::style::tone::LINE,
+                rgba(crate::style::tone::EDGE, 0.7),
+            );
+            let hover_y = sy.max(top - 2.0);
+            let hover = c.hovered(24.0, hover_y, lw, (sy + SECTION_H - hover_y).max(0.0));
+            draw_section(c, si, sy, SECTION_H, true, hover, false);
         }
         // Rows scrolling past the edges slide under them instead of over the search row.
         c.clip_since(list_start, 20.0, top - 2.0, lw + 8.0, bottom - top + 4.0);

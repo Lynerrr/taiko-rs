@@ -98,3 +98,53 @@ fn the_arithmetic_layout_matches_walking_every_row() {
         }
     }
 }
+
+#[test]
+fn sticky_section_tracks_scrolled_open_heading_and_pushes_up_at_next() {
+    let sections = vec![
+        Section {
+            label: "Pack A".into(),
+            colour: None,
+            groups: 0..5,
+        },
+        Section {
+            label: "Pack B".into(),
+            colour: None,
+            groups: 5..8,
+        },
+        Section {
+            label: "Pack C".into(),
+            colour: None,
+            groups: 8..13,
+        },
+    ];
+    let open = [true, false, true];
+    let layout = ListLayout::new(&sections, &open, true, (SONG_H, HEAD_H), Vec::new());
+    // Section 0: top = 0, end = 20 + 5*34 = 190.
+    // Section 1 (closed): top = 190, end = 210.
+    // Section 2 (open): top = 210, end = 210 + 20 + 5*34 = 400.
+    assert_eq!(layout.sticky_section(&open, -10.0), None);
+    assert_eq!(layout.sticky_section(&open, 0.0), None);
+    assert_eq!(layout.sticky_section(&open, 0.4), None);
+
+    // Scrolled past section 0's header: pinned at top (y_off = 0.0).
+    assert_eq!(layout.sticky_section(&open, 10.0), Some((0, 0.0)));
+    assert_eq!(layout.sticky_section(&open, 170.0), Some((0, 0.0)));
+
+    // Within one heading height of section 1's top (190): slides up smoothly.
+    let (si, y_off) = layout.sticky_section(&open, 180.0).unwrap();
+    assert_eq!(si, 0);
+    assert!((y_off - (-10.0)).abs() < 0.01, "got {y_off}");
+
+    // At section 1 (closed): never sticky, even while partially scrolled past.
+    assert_eq!(layout.sticky_section(&open, 190.0), None);
+    assert_eq!(layout.sticky_section(&open, 200.0), None);
+
+    // At section 2's top: not sticky yet; once scrolled past, pinned at top.
+    assert_eq!(layout.sticky_section(&open, 210.0), None);
+    assert_eq!(layout.sticky_section(&open, 250.0), Some((2, 0.0)));
+
+    // Headings disabled: never sticky.
+    let no_headings = ListLayout::new(&sections, &open, false, (SONG_H, HEAD_H), Vec::new());
+    assert_eq!(no_headings.sticky_section(&open, 100.0), None);
+}
