@@ -374,6 +374,23 @@ fn a_failed_play_ends_on_the_results_as_failed() {
 }
 
 #[test]
+fn a_toast_lasts_by_the_frames_clock_not_the_wall_clocks() {
+    let (mut s, _songs, mut now) = client("toast-clock", vec![maps::basics()]);
+    // Frames far ahead of the wall clock, as a slow machine's catching-up test frames are.
+    now += Duration::from_secs(10);
+    frame(&mut s, now);
+    s.toast("saved".into());
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "saved"), "shown as it comes");
+    now += Duration::from_millis(1400);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "saved"), "still up 1.4 s later");
+    now += Duration::from_millis(200);
+    frame(&mut s, now);
+    assert!(s.toast.is_none(), "gone after 1.5 s of frames");
+}
+
+#[test]
 fn settings_open_change_and_close_with_the_keyboard() {
     let (mut s, _songs, mut now) = client("settings", vec![maps::basics()]);
     let mut log = String::new();

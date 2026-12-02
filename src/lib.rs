@@ -360,7 +360,19 @@ impl WatchView {
 
 struct Toast {
     text: String,
-    until: Instant,
+    lasts: Duration,
+    /// Set by the first frame that draws it, by that frame's clock: the one it's checked against.
+    until: Option<Instant>,
+}
+
+impl Toast {
+    fn new(text: String, lasts: Duration) -> Toast {
+        Toast {
+            text,
+            lasts,
+            until: None,
+        }
+    }
 }
 
 struct FrameStats {
@@ -1079,10 +1091,7 @@ struct ShotView {
 
 impl State {
     fn toast(&mut self, text: String) {
-        self.toast = Some(Toast {
-            text,
-            until: Instant::now() + Duration::from_millis(1500),
-        });
+        self.toast = Some(Toast::new(text, Duration::from_millis(1500)));
     }
 
     /// In a song (or its pause menu's settings): what counts for pp stays as it started.
@@ -9486,10 +9495,10 @@ impl State {
                                     ) {
                                         Ok(0) => {}
                                         Ok(n) => {
-                                            self.toast = Some(Toast {
-                                                text: tr!("{n} local plays now show as {name}", "ローカルの {n} プレイを {name} の名前にしました", "локальные игры ({n}) теперь под ником {name}"; [] [n, name]),
-                                                until: Instant::now() + Duration::from_secs(5),
-                                            })
+                                            self.toast = Some(Toast::new(
+                                                tr!("{n} local plays now show as {name}", "ローカルの {n} プレイを {name} の名前にしました", "локальные игры ({n}) теперь под ником {name}"; [] [n, name]),
+                                                Duration::from_secs(5),
+                                            ))
                                         }
                                         Err(e) => eprintln!("couldn't rename the local plays: {e}"),
                                     }
@@ -9502,7 +9511,7 @@ impl State {
                                 self.social = social::Social::default();
                                 // Accounts from before emails: a word about linking one.
                                 if email == Some(false) {
-                                    self.toast = Some(Toast { text: tr!("no email on your account: link one in the Online menu to reset a forgotten password", "アカウントにメールがありません: オンラインメニューで登録するとパスワードを再設定できます", "к аккаунту не привязана почта: привяжи её в меню онлайна, чтобы можно было сбросить пароль").into(), until: Instant::now() + Duration::from_secs(8) });
+                                    self.toast = Some(Toast::new(tr!("no email on your account: link one in the Online menu to reset a forgotten password", "アカウントにメールがありません: オンラインメニューで登録するとパスワードを再設定できます", "к аккаунту не привязана почта: привяжи её в меню онлайна, чтобы можно было сбросить пароль").into(), Duration::from_secs(8)));
                                 }
                             }
                             self.cfg.online_user = name;
@@ -14608,11 +14617,11 @@ impl State {
             canvas.text(x, 351.0, 10.0, rgba(0xFFD34D, 1.0), &text);
             canvas.rect(x, 363.0, tw, 1.0, rgba(0xFFD34D, 0.8));
         }
-        if let Some(t) = &self.toast {
-            if now < t.until {
-                let a = (t.until.duration_since(now).as_secs_f32() / 0.3).min(1.0);
-                let rise =
-                    (1.0 - render::progress(t.until - Duration::from_millis(1500), 160.0)) * 14.0;
+        if let Some(t) = &mut self.toast {
+            let until = *t.until.get_or_insert(now + t.lasts);
+            if now < until {
+                let a = (until.duration_since(now).as_secs_f32() / 0.3).min(1.0);
+                let rise = (1.0 - render::progress(until - t.lasts, 160.0)) * 14.0;
                 // Long messages get smaller print, then are cut short.
                 let room = canvas.width - 72.0;
                 let size = Canvas::fit_size(12.0, 8.0, room, &t.text);

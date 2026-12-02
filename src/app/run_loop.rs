@@ -58,10 +58,7 @@ pub(super) fn save_screenshot(state: &Arc<Mutex<State>>, w: u32, h: u32, rgb: Ve
             }
         };
         eprintln!("{text}");
-        lock(&state).toast = Some(Toast {
-            text,
-            until: Instant::now() + Duration::from_millis(4000),
-        });
+        lock(&state).toast = Some(Toast::new(text, Duration::from_millis(4000)));
     });
 }
 
