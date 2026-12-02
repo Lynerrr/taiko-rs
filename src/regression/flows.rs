@@ -1595,3 +1595,117 @@ fn the_speed_steps_from_song_select_and_the_preview() {
     click(&mut s, KeyCode::BracketRight);
     assert!((s.cfg.rate - 1.0).abs() < 1e-9, "its + : {}", s.cfg.rate);
 }
+
+#[test]
+fn video_editor_target_size_and_quality_stay_clickable() {
+    let songs = Songs::new("video-target-click", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let replay: scores::Replay = serde_json::from_str(
+        r#"{"version":1,"map_hash":1,"map_path":"","map_label":"m","player":"p","date":0,"rate":1.0,"anti_mash":false,"score":0,"accuracy":1.0,"max_combo":0,"great":0,"ok":0,"miss":0,"ur":0.0,"inputs":[]}"#,
+    )
+    .unwrap();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    s.scene = screens::video_edit::VideoEdit::scene(
+        video::Editor::new(replay, rx, video::Settings::default()),
+        String::new(),
+    );
+
+    let click_rect = |s: &mut State, r: [f32; 4]| {
+        let k = s.window_h / crate::render::VIRTUAL_HEIGHT;
+        s.mouse = (
+            f64::from((r[0] + r[2] / 2.0) * k),
+            f64::from((r[1] + r[3] / 2.0) * k),
+        );
+        s.mouse_button(true, None);
+        s.mouse_button(false, None);
+    };
+    let click_key = |s: &mut State, key: KeyCode| {
+        let r = s
+            .hits
+            .iter()
+            .find(|h| h.hit == hit::Hit::Key(key))
+            .map(|h| h.rect)
+            .unwrap_or_else(|| panic!("a button for {key:?}"));
+        click_rect(s, r);
+    };
+    fn editor(s: &State) -> &video::Editor {
+        &s.scene
+            .screen_as::<screens::video_edit::VideoEdit>()
+            .expect("on VideoEdit")
+            .ed
+    }
+
+    // Start on default quality ("high"), cycle by clicking Quality (Q) to "target size".
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    click_key(&mut s, KeyCode::KeyQ);
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    click_key(&mut s, KeyCode::KeyQ);
+    assert!(
+        editor(&s).settings.crf().is_none(),
+        "cycled to target size quality"
+    );
+
+    // In target size mode, both Quality (Q) and the MB value (T) have their own clickable buttons.
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Quality: target size  (Q)"));
+    assert!(shows(&c, "10 MB  (T)"));
+    assert!(
+        s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyQ)),
+        "Quality button stays clickable in target size mode"
+    );
+    assert!(
+        s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyT)),
+        "Target MB button is clickable in target size mode"
+    );
+
+    // Click the target MB button, type a new size, and confirm by clicking its Enter button.
+    click_key(&mut s, KeyCode::KeyT);
+    assert_eq!(editor(&s).typing.as_deref(), Some(""));
+    press(&mut s, KeyCode::Digit2, now);
+    press(&mut s, KeyCode::Digit5, now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "25_ MB  (Enter)"));
+    let target_enter = s
+        .hits
+        .iter()
+        .filter(|h| h.hit == hit::Hit::Key(KeyCode::Enter))
+        .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+        .expect("target size confirm button")
+        .rect;
+    click_rect(&mut s, target_enter);
+    assert!(editor(&s).typing.is_none());
+    assert!((editor(&s).settings.target_mb - 25.0).abs() < 1e-9);
+
+    // Click Quality (Q) to leave target size mode with the mouse.
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "25 MB  (T)"));
+    click_key(&mut s, KeyCode::KeyQ);
+    assert!(editor(&s).typing.is_none());
+    assert!(
+        editor(&s).settings.crf().is_some(),
+        "clicking Quality leaves target size mode"
+    );
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert!(
+        !s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyT)),
+        "Target MB button hides on CRF presets"
+    );
+
+    // Even while typing a target size, clicking Quality (Q) exits typing and switches preset.
+    press(&mut s, KeyCode::KeyT, now);
+    assert!(editor(&s).typing.is_some());
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    click_key(&mut s, KeyCode::KeyQ);
+    assert!(editor(&s).typing.is_none());
+    assert!(editor(&s).settings.crf().is_some());
+}
