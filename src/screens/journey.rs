@@ -161,7 +161,7 @@ impl Screen for JourneyScreen {
             KeyCode::F1 => state.open_mods(),
             KeyCode::KeyO => state.journey_toggle_settings(),
             KeyCode::BracketLeft | KeyCode::BracketRight => {
-                state.step_rate(code == KeyCode::BracketRight);
+                state.journey_step_rate(code == KeyCode::BracketRight);
             }
             _ => {}
         }
@@ -2933,17 +2933,28 @@ impl State {
             .iter()
             .position(|&s| s == SettingId::Rates);
         self.cfg.journey_rates = rates;
+        self.journey.rate_chosen = false;
         self.journey_apply_settings();
     }
 
+    /// Steps the speed from the one shown, a recommended rate included, and keeps the player's
+    /// choice over later recommendations.
+    pub(crate) fn journey_step_rate(&mut self, up: bool) {
+        if let Some(recommended) = self.journey_applied_recommended_rate(0) {
+            self.cfg.rate = recommended;
+        }
+        self.journey.rate_chosen = true;
+        self.step_rate(up);
+    }
+
     /// Server-recommended rate for Journey queue slot `queue_idx` when it is actually in
-    /// effect (Journey is active and neither DT/HT nor an explicit `cfg.rate` overrides it).
+    /// effect (Journey is active and neither DT/HT nor the player's rate overrides it).
     pub(crate) fn journey_applied_recommended_rate(&self, queue_idx: usize) -> Option<f64> {
         let mod_speed = self.cfg.mods.speed(1.0, false).0;
         if (self.cfg.rate - 1.0).abs() > 0.005 || (mod_speed - 1.0).abs() > 0.005 {
             return None;
         }
-        if !self.journey.active {
+        if !self.journey.active || self.journey.rate_chosen {
             return None;
         }
         self.journey
