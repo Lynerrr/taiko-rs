@@ -161,6 +161,17 @@ impl Screen for MpWait {
                 s.skip_asked = false;
                 s.skip_votes = None;
             }
+            if let Some(dir) = state
+                .mp
+                .as_ref()
+                .and_then(|s| s.map_entry)
+                .and_then(|i| state.library.get(i))
+                .and_then(|e| e.path.parent())
+                && let Some(tko) = game.tko()
+            {
+                let preload = tko.pictures_from(game.time(), render::PICTURE_SLOTS as usize);
+                state.pictures.preload(dir, &preload);
+            }
             state.play = Some(Box::new(game));
             next = Some(super::mp_play::MpPlay::scene());
         }

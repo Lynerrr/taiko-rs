@@ -889,10 +889,7 @@ impl State {
                         "не удалось скопировать: пришлите crash.log из папки данных игры"
                     )
                 };
-                self.toast = Some(Toast {
-                    text: text.into(),
-                    until: Instant::now() + Duration::from_secs(6),
-                });
+                self.toast = Some(Toast::new(text.into(), Duration::from_secs(6)));
             }
             KeyCode::Escape | KeyCode::Backspace | KeyCode::Digit2 | KeyCode::Numpad2 => {
                 self.crash = None

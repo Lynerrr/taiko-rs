@@ -1506,6 +1506,45 @@ fn the_lobby_follows_the_room() {
     assert_snapshot("network-lobby", &log);
 }
 
+/// The lobby's chat on screen is read: lines that come while the lobby shows don't light the
+/// friends tab, nor do our own lines; ones that come while away do, until the lobby is back.
+#[test]
+fn lobby_chat_seen_in_the_lobby_or_written_by_us_is_not_unread() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-chat-unread", maps::basics(), &room);
+    room.send(&room_msg(Some(lobby_map(&s)), false));
+    wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map.is_some())
+    });
+    let lines = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat.len());
+    let unread = |s: &State| s.mp.as_ref().map_or(0, |m| m.chat_unread);
+    let say = |from: &str, text: &str| {
+        room.send(&ServerMsg::Chat {
+            from: from.into(),
+            text: text.into(),
+        })
+    };
+    say("host", "hi");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 1));
+    frame(&mut s, now);
+    assert_eq!(unread(&s), 0, "read in the lobby's chat");
+
+    // Away, picking a map in song select.
+    s.picking_lobby_map = true;
+    s.show_select();
+    say("host", "pick oni");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 2));
+    assert_eq!(unread(&s), 1, "came while away");
+    say("me", "ok");
+    assert!(wait_for(&mut s, &mut now, |s| lines(s) == 3));
+    assert_eq!(unread(&s), 1, "our own line isn't unread");
+
+    s.scene = crate::screens::lobby::Lobby::scene();
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert_eq!(unread(&s), 0, "read once the lobby is back");
+}
+
 /// A chat line longer than the lobby's chat box wraps onto the lines under it: every word of it
 /// is on screen, none of it cut off with "...".
 #[test]

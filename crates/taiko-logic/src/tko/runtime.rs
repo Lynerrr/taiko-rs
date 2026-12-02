@@ -885,6 +885,41 @@ impl Runtime {
             .collect()
     }
 
+    /// Up to `limit` distinct picture files (lowercased) from layer clips active at or starting
+    /// after `t`, ordered by earliest clip start time (then lane).
+    pub fn pictures_from(&self, t: f64, limit: usize) -> Vec<String> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut refs: Vec<(f64, u8, &str)> = self
+            .gimmick
+            .clips
+            .iter()
+            .filter(|c| c.keep || c.end >= t)
+            .filter_map(|c| match &c.layer.as_deref()?.show {
+                clips::Show::Picture { file } if !file.is_empty() => {
+                    Some((c.start, c.lane, file.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        if refs.is_empty() {
+            return Vec::new();
+        }
+        refs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut out = Vec::with_capacity(refs.len().min(limit));
+        for (_, _, file) in refs {
+            let key = file.to_ascii_lowercase();
+            if !out.contains(&key) {
+                out.push(key);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     // ---- play events ----
 
     /// The player judged note `note` at game time `time`; `combo` and `accuracy` are as they

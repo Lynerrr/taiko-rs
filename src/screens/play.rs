@@ -356,7 +356,11 @@ impl Screen for PlayScreen {
             window,
             ..
         } = key;
-        if let Some(game) = state.play.as_deref_mut() {
+        let watching = state
+            .play
+            .as_deref()
+            .is_some_and(|g| state.watching_play(g));
+        if let Some(game) = state.play.as_deref() {
             if game.paused().is_some() {
                 if !repeat
                     && !state.cfg.keys.contains(&code)
@@ -367,11 +371,11 @@ impl Screen for PlayScreen {
                 return;
             }
             // Drum keys never come here: `State::key_inner` gives them to the game first.
-            if game.replay().is_some() && matches!(code, KeyCode::ArrowUp | KeyCode::ArrowDown) {
+            if watching && matches!(code, KeyCode::ArrowUp | KeyCode::ArrowDown) {
                 state.step_replay_speed(if code == KeyCode::ArrowUp { 1 } else { -1 });
                 return;
             }
-            if game.replay().is_some() && matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight) {
+            if watching && matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight) {
                 let step = if state.modifiers_shift {
                     15_000.0
                 } else {
@@ -383,7 +387,7 @@ impl Screen for PlayScreen {
                     } else {
                         -step
                     };
-                game.seek(t, sound(&state.audio), state.play_offset);
+                state.seek_play(t);
                 return;
             }
         }
@@ -414,9 +418,7 @@ impl Screen for PlayScreen {
                     // results.
                     KeyCode::Escape if game.skip_outro() => {}
                     KeyCode::Escape => game.pause(sound(&state.audio)),
-                    KeyCode::Space if game.replay().is_some() => {
-                        game.toggle_held(sound(&state.audio))
-                    }
+                    KeyCode::Space if watching => game.toggle_held(sound(&state.audio)),
                     _ => {
                         game.skip(sound(&state.audio), state.play_offset);
                     }
@@ -477,6 +479,10 @@ impl Screen for PlayScreen {
         }
         // The speed the map after this one plays at, for its "Up next" card.
         let up_next_speed = state.journey_play_speed(1).0;
+        let watching = state
+            .play
+            .as_deref()
+            .is_some_and(|g| state.watching_play(g));
         let game = state.play.as_deref_mut()?;
         // A marathon doesn't wait out a song past its last note.
         if marathon
@@ -518,7 +524,7 @@ impl Screen for PlayScreen {
         }
         // Offset advice is for live play (and its line would sit on the replay timeline).
         game.view.show_offset_hint =
-            state.cfg.show_offset_hint && state.cfg.show_map_info && game.replay().is_none();
+            state.cfg.show_offset_hint && state.cfg.show_map_info && !watching;
         game.view.offset_key = state
             .cfg
             .hotkeys
@@ -595,7 +601,7 @@ impl Screen for PlayScreen {
                 social::draw_spectators(c, &names);
             });
         }
-        if game.replay().is_some() && game.paused().is_none() {
+        if watching && game.paused().is_none() {
             if game.replay_timeline().is_none() {
                 let misses = game.replay_misses();
                 let replay_timeline = Some((difficulty::analyze(game.map()), misses));

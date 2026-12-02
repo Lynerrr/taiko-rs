@@ -95,7 +95,7 @@ pub(crate) fn state() -> State {
         None,
         PathBuf::from("/nonexistent"),
         Vec::new(),
-        Some((rx, Arc::new(AtomicUsize::new(0)))),
+        Some((rx, Arc::default())),
         true,
         false,
     );

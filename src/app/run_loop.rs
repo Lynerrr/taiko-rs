@@ -58,10 +58,7 @@ pub(super) fn save_screenshot(state: &Arc<Mutex<State>>, w: u32, h: u32, rgb: Ve
             }
         };
         eprintln!("{text}");
-        lock(&state).toast = Some(Toast {
-            text,
-            until: Instant::now() + Duration::from_millis(4000),
-        });
+        lock(&state).toast = Some(Toast::new(text, Duration::from_millis(4000)));
     });
 }
 
@@ -206,6 +203,7 @@ pub(super) fn render_loop(
         let (
             wanted,
             cap,
+            held_cap,
             refresh_hz,
             screen_since,
             surface,
@@ -241,9 +239,12 @@ pub(super) fn render_loop(
             {
                 sm.sample_waits(waits.0, waits.1, waits.2);
             }
+            let cap = s.frame_cap();
+            let held_cap = cap != s.cfg.fps_cap;
             (
                 s.wanted_present(),
-                s.frame_cap(),
+                cap,
+                held_cap,
                 s.refresh_hz,
                 s.scene_since,
                 surface,
@@ -623,9 +624,13 @@ pub(super) fn render_loop(
             h_end = done;
         }
         // After the present: changing the swapchain needs no image held.
-        if let Some(fast) =
-            frame_rate.frame(acquired, present != PresentChoice::Fifo, screen_since, cap)
-        {
+        if let Some(fast) = frame_rate.frame(
+            acquired,
+            present != PresentChoice::Fifo,
+            screen_since,
+            cap,
+            held_cap,
+        ) {
             renderer.set_fast_frames(fast);
         }
 
@@ -1235,7 +1240,7 @@ impl State {
         splash: Option<splash::Splash>,
         songs_dir: PathBuf,
         song_dirs: Vec<PathBuf>,
-        scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
+        scan: Option<(Receiver<Scanned>, Arc<library::ScanProgress>)>,
         play_when_scanned: bool,
         auto: bool,
     ) -> State {
