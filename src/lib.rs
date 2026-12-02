@@ -7283,6 +7283,15 @@ impl State {
             dd.wheel(notches);
             return;
         }
+        if self.scene.screen_is::<Lobby>()
+            && self
+                .mp
+                .as_ref()
+                .is_some_and(|s| s.difficulty_menu.is_some())
+        {
+            self.scroll_lobby_difficulty_menu(-notches * 2);
+            return;
+        }
         if self.scene.is_select() && self.select.clears_open {
             return;
         }
@@ -8354,9 +8363,64 @@ impl State {
             .is_some_and(|m| m.freestyle)
     }
 
-    /// Freestyle: play difficulty `i` of the lobby map's set (the host's own goes back to it).
-    fn pick_lobby_difficulty(&mut self, i: usize) {
+    /// Freestyle: the lobby set's difficulties sorted by star rating (known first), matching
+    /// what the lobby draws.
+    pub(crate) fn lobby_freestyle_choices(&self) -> Vec<(usize, String, f32)> {
+        let Some(s) = &self.mp else {
+            return Vec::new();
+        };
+        let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
+        let Some(host) = s.map_entry.filter(|_| freestyle) else {
+            return Vec::new();
+        };
+        let mut difficulties = library::freestyle_choices(&self.library, host)
+            .into_iter()
+            .map(|i| {
+                let stars = self.map_stats(i).map_or(-1.0, |st| st.stars);
+                (i, self.library[i].meta.version.clone(), stars)
+            })
+            .collect::<Vec<_>>();
+        difficulties.sort_by(|a, b| match (a.2 >= 0.0, b.2 >= 0.0) {
+            (true, true) => a.2.total_cmp(&b.2),
+            (x, y) => y.cmp(&x),
+        });
+        difficulties
+    }
+
+    /// Freestyle: open or close the scrollable difficulty picker popover.
+    fn toggle_lobby_difficulty_menu(&mut self) {
+        let choices = self.lobby_freestyle_choices();
         let Some(s) = &mut self.mp else { return };
+        if s.difficulty_menu.is_some() || s.in_match || choices.len() <= 1 {
+            s.difficulty_menu = None;
+            return;
+        }
+        let playing = s.difficulty.or(s.map_entry);
+        let cursor = playing
+            .and_then(|p| choices.iter().position(|(i, _, _)| *i == p))
+            .unwrap_or(0);
+        let visible = multiplayer::difficulty_menu_visible_rows(crate::mobile::active());
+        s.difficulty_menu = Some(multiplayer::DifficultyMenu::open(
+            cursor,
+            choices.len(),
+            visible,
+        ));
+    }
+
+    /// Freestyle: scroll the open difficulty picker popover by `delta` rows.
+    fn scroll_lobby_difficulty_menu(&mut self, delta: i32) {
+        let total = self.lobby_freestyle_choices().len();
+        let Some(s) = &mut self.mp else { return };
+        if let Some(menu) = &mut s.difficulty_menu {
+            let visible = multiplayer::difficulty_menu_visible_rows(crate::mobile::active());
+            menu.scroll_by(delta, total, visible);
+        }
+    }
+
+    /// Freestyle: play difficulty `i` of the lobby map's set (the host's own goes back to it).
+    pub(crate) fn pick_lobby_difficulty(&mut self, i: usize) {
+        let Some(s) = &mut self.mp else { return };
+        s.difficulty_menu = None;
         let Some(host) = s
             .map_entry
             .filter(|_| !s.in_match && s.map.as_ref().is_some_and(|m| m.freestyle))
@@ -12928,6 +12992,7 @@ impl State {
                 }
                 if map_changed || !map.as_ref().is_some_and(|m| m.freestyle) {
                     s.difficulty = None;
+                    s.difficulty_menu = None;
                 }
                 s.map = map;
                 let call = s.lobby_call();
@@ -12955,6 +13020,7 @@ impl State {
             ServerMsg::Prepare(map) => {
                 let Some(s) = &mut self.mp else { return };
                 s.contrib.clear();
+                s.difficulty_menu = None;
                 // Not in a position to play (single-player song, calibration): sit this one out.
                 if self.scene.is_play()
                     || self.scene.screen().is_some_and(|s| s.loads_song())
@@ -16508,6 +16574,13 @@ impl State {
                 }
             }
             Hit::LobbyDifficulty(i) => self.pick_lobby_difficulty(i),
+            Hit::LobbyDifficultyMenu => self.toggle_lobby_difficulty_menu(),
+            Hit::LobbyDifficultyMenuClose => {
+                if let Some(s) = &mut self.mp {
+                    s.difficulty_menu = None;
+                }
+            }
+            Hit::LobbyDifficultyScroll(delta) => self.scroll_lobby_difficulty_menu(delta),
             Hit::GiveHost(id) => {
                 if let Some(s) = &self.mp {
                     s.client.send(net::ClientMsg::GiveHost(id));

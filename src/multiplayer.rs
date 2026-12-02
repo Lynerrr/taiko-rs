@@ -33,6 +33,8 @@ pub struct Session {
     pub map_entry: Option<usize>,
     /// Freestyle: the difficulty of the set we picked to play (library index). None: the host's.
     pub difficulty: Option<usize>,
+    /// Freestyle: the open scrollable difficulty picker popover.
+    pub difficulty_menu: Option<DifficultyMenu>,
     /// Presses of the current match already sent to the room.
     pub inputs_sent: usize,
     /// Lobby chat: (name, line), oldest first; and lines not seen yet.
@@ -64,6 +66,61 @@ pub struct Session {
     pub picking_sent: bool,
 }
 
+/// Freestyle: state of the open scrollable difficulty picker popover in the lobby.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DifficultyMenu {
+    /// First visible row index in the sorted difficulty list.
+    pub scroll: usize,
+    /// Highlighted row index for keyboard navigation.
+    pub cursor: usize,
+}
+
+impl DifficultyMenu {
+    /// Opens centred on `cursor` when the list is taller than `visible`.
+    pub fn open(cursor: usize, total: usize, visible: usize) -> Self {
+        let cursor = cursor.min(total.saturating_sub(1));
+        let max_scroll = total.saturating_sub(visible);
+        let scroll = cursor.saturating_sub(visible / 2).min(max_scroll);
+        Self { scroll, cursor }
+    }
+
+    /// Scrolls the viewport by `delta` rows (negative up, positive down).
+    pub fn scroll_by(&mut self, delta: i32, total: usize, visible: usize) {
+        let max_scroll = total.saturating_sub(visible) as i32;
+        self.scroll = (self.scroll as i32 + delta).clamp(0, max_scroll) as usize;
+    }
+
+    /// Moves the keyboard cursor by `delta` rows and scrolls just enough to keep it visible.
+    pub fn step_cursor(&mut self, delta: i32, total: usize, visible: usize) {
+        if total == 0 {
+            self.cursor = 0;
+            self.scroll = 0;
+            return;
+        }
+        let max_idx = (total - 1) as i32;
+        self.cursor = (self.cursor as i32 + delta).clamp(0, max_idx) as usize;
+        let visible = visible.max(1);
+        let max_scroll = total.saturating_sub(visible);
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        } else if self.cursor >= self.scroll + visible {
+            self.scroll = (self.cursor + 1 - visible).min(max_scroll);
+        }
+        self.scroll = self.scroll.min(max_scroll);
+    }
+}
+
+/// How many difficulty rows the freestyle popover shows at once.
+pub fn difficulty_menu_visible_rows(phone: bool) -> usize {
+    const HEADER_H: f32 = 18.0;
+    const PAD: f32 = 4.0;
+    let row_h = if phone { 22.0 } else { 20.0 };
+    let max_pop_h = 240.0_f32;
+    ((max_pop_h - HEADER_H - PAD * 2.0) / row_h)
+        .floor()
+        .max(1.0) as usize
+}
+
 /// Why the lobby calls the player back (a sound, and the taskbar while the game is in the
 /// background).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +147,7 @@ impl Session {
             have_map: false,
             map_entry: None,
             difficulty: None,
+            difficulty_menu: None,
             inputs_sent: 0,
             chat: Vec::new(),
             chat_unread: 0,
@@ -2040,7 +2098,7 @@ pub fn draw_lobby(
     // The map.
     let map_h = if phone { 102.0 } else { 184.0 };
     let can_preview = s.map.is_some() && have_map;
-    let hover = can_preview && c.hovered(lx, top, lw, map_h);
+    let hover = can_preview && s.difficulty_menu.is_none() && c.hovered(lx, top, lw, map_h);
     c.round_rect(
         [lx, top],
         [lw, map_h],
@@ -2070,14 +2128,19 @@ pub fn draw_lobby(
     }
     // On a desktop the title sits on the bottom of the picture.
     let t0 = if phone { top } else { top + BANNER_H - 50.0 };
+    let freestyle_choices = s
+        .map
+        .as_ref()
+        .filter(|m| m.freestyle)
+        .and(shown.as_ref())
+        .map(|p| p.difficulties.clone())
+        .unwrap_or_default();
+    let freestyle_playing = shown.as_ref().map(|p| p.playing);
     match &s.map {
         Some(m) => {
             let own = shown.as_ref().and_then(|p| p.own.clone());
-            let choices = shown
-                .as_ref()
-                .map(|p| p.difficulties.clone())
-                .unwrap_or_default();
-            let playing = shown.as_ref().map(|p| p.playing);
+            let choices = &freestyle_choices;
+            let playing = freestyle_playing;
             let stats = match &own {
                 Some((_, st)) => st.as_deref(),
                 None => m.stats.as_deref(),
@@ -2099,7 +2162,13 @@ pub fn draw_lobby(
                 &Canvas::fit(8.0, iw, &m.artist),
             );
             if m.freestyle && choices.len() > 1 {
-                draw_difficulty_choices(c, [ix, t0 + 39.5, iw], &choices, playing);
+                draw_difficulty_choices(
+                    c,
+                    [ix, t0 + 39.5, iw],
+                    choices,
+                    playing,
+                    s.difficulty_menu.is_some(),
+                );
             } else {
                 let name = own.as_ref().map_or(m.version.as_str(), |(v, _)| v.as_str());
                 let version = Canvas::fit(7.5, iw * 0.6, name);
@@ -2893,32 +2962,70 @@ pub fn draw_lobby(
             );
         }
     }
+    if let Some(menu) = s.difficulty_menu
+        && freestyle_choices.len() > 1
+    {
+        draw_difficulty_menu(
+            c,
+            [ix, t0 + 39.5, iw],
+            bottom,
+            phone,
+            &freestyle_choices,
+            freestyle_playing,
+            menu,
+        );
+    }
 }
 
-/// Freestyle: the set's difficulties as chips along `[x, y, w]` (the one we play lit), a click
-/// plays one; those past `w` are counted at the end.
+/// A small chevron centred on (`x`, `y`), `r` from its tip to its arms: pointing down, or up.
+fn menu_chevron(c: &mut Canvas, x: f32, y: f32, r: f32, down: bool, color: [f32; 4]) {
+    let dy = if down { -r * 0.25 } else { r * 0.25 };
+    for side in [-1.0_f32, 1.0] {
+        let angle = side * if down { -0.785 } else { 0.785 };
+        c.shapes.push(crate::render::Shape {
+            center: [x + side * r * 0.5, y + dy],
+            half: [r * 0.72, 0.6],
+            fill: color,
+            border: color,
+            params: [0.6, 0.0, 0.0, 0.0],
+            angle,
+        });
+    }
+}
+
+/// Freestyle: the set's difficulties as chips along `[x, y, w]` (the one we play lit). When they
+/// don't all fit, the active difficulty stays visible and a `+N` button opens the full scrollable
+/// list.
 fn draw_difficulty_choices(
     c: &mut Canvas,
     [x, y, w]: [f32; 3],
     choices: &[(usize, String, f32)],
     playing: Option<usize>,
+    menu_open: bool,
 ) {
     const SIZE: f32 = 7.5;
     const H: f32 = 13.5;
-    let mut cx = x;
-    // Names alone: the stars of the one we play are in the corner already.
-    for (k, (i, name, _)) in choices.iter().enumerate() {
-        let on = playing == Some(*i);
-        let label = Canvas::fit(SIZE, w * 0.45, name);
-        let cw = Canvas::text_width(SIZE, &label) + 10.0;
-        let more = format!("+{}", choices.len() - k);
-        if cx + cw > x + w - Canvas::text_width(SIZE, &more) - 4.0 && k + 1 < choices.len()
-            || cx + cw > x + w
-        {
-            c.text(cx, y + 3.0, SIZE, rgba(0x8a8aa0, 1.0), &more);
-            break;
-        }
-        let hover = c.hovered(cx, y, cw, H);
+    const GAP: f32 = 4.0;
+    const PAD_X: f32 = 10.0;
+    let max_text = (w * 0.45).min((w - PAD_X).max(0.0));
+    let fit_chip = |name: &str, cap: f32| {
+        let label = Canvas::fit(SIZE, cap.max(0.0), name);
+        let cw = Canvas::text_width(SIZE, &label) + PAD_X;
+        (label, cw)
+    };
+    let all: Vec<(usize, String, f32)> = choices
+        .iter()
+        .map(|(i, name, _)| {
+            let (label, cw) = fit_chip(name, max_text);
+            (*i, label, cw)
+        })
+        .collect();
+    let total_w: f32 =
+        all.iter().map(|(_, _, cw)| *cw).sum::<f32>() + GAP * all.len().saturating_sub(1) as f32;
+
+    let draw_chip = |c: &mut Canvas, cx: f32, i: usize, label: &str, cw: f32| {
+        let on = playing == Some(i);
+        let hover = !menu_open && c.hovered(cx, y, cw, H);
         let fill = if on {
             rgba(accent(), 0.25)
         } else if hover {
@@ -2929,9 +3036,310 @@ fn draw_difficulty_choices(
         let edge = rgba(if on { accent() } else { 0x4a4a5e }, 1.0);
         c.round_rect([cx, y], [cw, H], 3.0, fill, edge, 1.0);
         let ink = if on || hover { 0xffffff } else { 0xc8c8d8 };
-        c.text(cx + 5.0, y + 3.0, SIZE, rgba(ink, 1.0), &label);
-        c.hit(cx, y, cw, H, Hit::LobbyDifficulty(*i));
-        cx += cw + 4.0;
+        c.text(cx + 5.0, y + 3.0, SIZE, rgba(ink, 1.0), label);
+        c.hit(cx, y, cw, H, Hit::LobbyDifficulty(i));
+    };
+
+    if total_w <= w {
+        let mut cx = x;
+        for (i, label, cw) in &all {
+            draw_chip(c, cx, *i, label, *cw);
+            cx += *cw + GAP;
+        }
+        return;
+    }
+
+    let btn_layout = |hidden: usize| -> (String, f32) {
+        let label = if hidden > 0 {
+            format!("+{hidden}")
+        } else {
+            "All".into()
+        };
+        let bw = (Canvas::text_width(SIZE, &label) + 18.0).min(w);
+        (label, bw)
+    };
+    let (_, max_bw) = btn_layout(choices.len());
+    let avail = (w - max_bw - GAP).max(0.0);
+
+    let mut shown: Vec<(usize, String, f32)> = Vec::new();
+    let mut used = 0.0_f32;
+    for (i, label, cw) in &all {
+        let step = if shown.is_empty() { *cw } else { GAP + *cw };
+        if used + step > avail {
+            break;
+        }
+        used += step;
+        shown.push((*i, label.clone(), *cw));
+    }
+
+    // Keep the currently selected difficulty visible on the row even when it sits past the cutoff.
+    if let Some(p) = playing
+        && !shown.iter().any(|(i, _, _)| *i == p)
+        && let Some((_, name, _)) = choices.iter().find(|(i, _, _)| *i == p)
+        && avail >= PAD_X + 6.0
+    {
+        shown.clear();
+        let cap = max_text.min((avail - PAD_X).max(0.0));
+        let (label, cw) = fit_chip(name, cap);
+        used = cw;
+        shown.push((p, label, cw));
+        for (i, label, cw) in &all {
+            if *i == p {
+                continue;
+            }
+            if used + GAP + *cw > avail {
+                break;
+            }
+            used += GAP + *cw;
+            shown.push((*i, label.clone(), *cw));
+        }
+    } else if shown.is_empty()
+        && let Some((i, name, _)) = choices.first()
+        && avail >= PAD_X + 6.0
+    {
+        let (label, cw) = fit_chip(name, (avail - PAD_X).max(0.0));
+        shown.push((*i, label, cw));
+    }
+
+    // Guard against proportional digit widths making the final `+N` slightly wider than `max_bw`.
+    while shown.len() > 1 {
+        let hidden = choices.len().saturating_sub(shown.len());
+        let (_, bw) = btn_layout(hidden);
+        let used_w = shown.iter().map(|(_, _, cw)| *cw).sum::<f32>()
+            + GAP * shown.len().saturating_sub(1) as f32;
+        if used_w + GAP + bw <= w {
+            break;
+        }
+        shown.pop();
+    }
+    if let [(id, label, cw)] = shown.as_mut_slice() {
+        let hidden = choices.len().saturating_sub(1);
+        let (_, bw) = btn_layout(hidden);
+        let max_cw = (w - GAP - bw).max(0.0);
+        if *cw > max_cw {
+            let name = choices
+                .iter()
+                .find(|(i, _, _)| *i == *id)
+                .map_or("", |(_, n, _)| n.as_str());
+            let (fit, fit_w) = fit_chip(name, (max_cw - PAD_X).max(0.0));
+            *label = fit;
+            *cw = fit_w.min(max_cw);
+        }
+    }
+
+    let mut cx = x;
+    for (i, label, cw) in &shown {
+        draw_chip(c, cx, *i, label, *cw);
+        cx += *cw + GAP;
+    }
+
+    let hidden = choices.len().saturating_sub(shown.len());
+    let (btn_label, bw) = btn_layout(hidden);
+    let hover = c.hovered(cx, y, bw, H);
+    let fill = if menu_open {
+        rgba(accent(), 0.25)
+    } else if hover {
+        rgba(crate::style::tone::CONTROL_HOVER, 1.0)
+    } else {
+        rgba(crate::style::tone::CONTROL, 0.95)
+    };
+    let edge = if menu_open {
+        rgba(accent(), 1.0)
+    } else if hover {
+        rgba(crate::style::tone::EDGE_HOVER, 1.0)
+    } else {
+        rgba(crate::style::tone::EDGE, 1.0)
+    };
+    let ink = if menu_open || hover {
+        crate::style::ink::PRIMARY
+    } else {
+        crate::style::ink::SECONDARY
+    };
+    c.round_rect([cx, y], [bw, H], 3.0, fill, edge, crate::style::tone::LINE);
+    c.text(cx + 5.0, y + 3.0, SIZE, rgba(ink, 1.0), &btn_label);
+    menu_chevron(
+        c,
+        cx + bw - 7.0,
+        y + H / 2.0,
+        2.5,
+        !menu_open,
+        rgba(ink, 1.0),
+    );
+    c.hit(cx, y, bw, H, Hit::LobbyDifficultyMenu);
+}
+
+/// Freestyle: scrollable popover listing every difficulty in the set with its star rating.
+fn draw_difficulty_menu(
+    c: &mut Canvas,
+    [ix, row_y, iw]: [f32; 3],
+    bottom: f32,
+    phone: bool,
+    choices: &[(usize, String, f32)],
+    playing: Option<usize>,
+    menu: DifficultyMenu,
+) {
+    use crate::style::{self, ink, radius, text, tone};
+
+    const HEADER_H: f32 = 18.0;
+    const PAD: f32 = 4.0;
+    let row_h = if phone { 22.0 } else { 20.0 };
+    let visible = difficulty_menu_visible_rows(phone);
+    let shown_rows = choices.len().min(visible);
+    let scrollable = choices.len() > visible;
+    let max_scroll = choices.len().saturating_sub(visible);
+    let scroll = menu.scroll.min(max_scroll);
+
+    let w = c.width;
+    let screen_h = c.height;
+    let pop_w = iw.clamp(200.0, 440.0).min((w - 16.0).max(120.0));
+    let pop_h = HEADER_H + PAD * 2.0 + shown_rows as f32 * row_h;
+    let pop_x = ix.clamp(8.0, (w - 8.0 - pop_w).max(8.0));
+    let pop_y = (row_y + 13.5 + 4.0).min((bottom - pop_h).max(8.0));
+
+    // A click outside the popover closes it.
+    c.hit(0.0, 0.0, w, screen_h, Hit::LobbyDifficultyMenuClose);
+    c.round_rect(
+        [pop_x, pop_y],
+        [pop_w, pop_h],
+        radius::PANEL,
+        rgba(tone::PANEL, tone::OVERLAY_ALPHA),
+        rgba(tone::EDGE, 1.0),
+        tone::LINE,
+    );
+    // Swallow clicks on the popover chrome so they don't fall through to the dismiss hit.
+    c.hit(pop_x, pop_y, pop_w, pop_h, Hit::Overlay);
+
+    let title = format!("DIFFICULTIES ({})", choices.len());
+    c.text(
+        pop_x + 8.0,
+        pop_y + (HEADER_H - text::CAPTION) / 2.0,
+        text::CAPTION,
+        rgba(ink::CAPTION, 1.0),
+        &title,
+    );
+
+    if scrollable {
+        let btn_w = 16.0;
+        let btn_h = 12.0;
+        let btn_y = pop_y + (HEADER_H - btn_h) / 2.0;
+        let down_x = pop_x + pop_w - 6.0 - btn_w;
+        let up_x = down_x - 3.0 - btn_w;
+        for (bx, enabled, down, delta) in [
+            (up_x, scroll > 0, false, -3),
+            (down_x, scroll < max_scroll, true, 3),
+        ] {
+            let hover = enabled && c.hovered(bx, btn_y, btn_w, btn_h);
+            let fill = if hover {
+                rgba(tone::CONTROL_HOVER, 1.0)
+            } else {
+                rgba(tone::CONTROL, if enabled { 0.95 } else { 0.45 })
+            };
+            let edge = rgba(if hover { tone::EDGE_HOVER } else { tone::EDGE }, 1.0);
+            c.round_rect([bx, btn_y], [btn_w, btn_h], 3.0, fill, edge, tone::LINE);
+            let col = if enabled {
+                rgba(if hover { ink::PRIMARY } else { ink::SECONDARY }, 1.0)
+            } else {
+                rgba(ink::CAPTION, 0.5)
+            };
+            menu_chevron(c, bx + btn_w / 2.0, btn_y + btn_h / 2.0, 2.5, down, col);
+            if enabled {
+                c.hit(bx, btn_y, btn_w, btn_h, Hit::LobbyDifficultyScroll(delta));
+            }
+        }
+        let range = format!("{}-{}", scroll + 1, scroll + shown_rows);
+        let rw = Canvas::text_width(text::CAPTION, &range);
+        c.text(
+            up_x - 6.0 - rw,
+            pop_y + (HEADER_H - text::CAPTION) / 2.0,
+            text::CAPTION,
+            rgba(ink::CAPTION, 1.0),
+            &range,
+        );
+    }
+
+    style::rule(c, pop_x + 1.0, pop_y + HEADER_H, pop_w - 2.0);
+
+    let bar_w = if scrollable { 8.0 } else { 0.0 };
+    let list_x = pop_x + PAD;
+    let list_y = pop_y + HEADER_H + PAD;
+    let list_w = pop_w - PAD * 2.0 - bar_w;
+    let list_h = shown_rows as f32 * row_h;
+
+    let list_start = c.shapes.len();
+    for row_idx in 0..shown_rows {
+        let idx = scroll + row_idx;
+        let (lib_idx, name, stars) = &choices[idx];
+        let ry = list_y + row_idx as f32 * row_h;
+        let selected = playing == Some(*lib_idx);
+        let focused = menu.cursor == idx;
+        let hover = c.hovered(list_x, ry, list_w, row_h);
+        if selected {
+            c.round_rect(
+                [list_x, ry + 1.0],
+                [list_w, row_h - 2.0],
+                radius::SMALL,
+                rgba(accent(), 0.24),
+                rgba(accent(), 0.9),
+                tone::LINE,
+            );
+        } else if hover || focused {
+            c.round_rect(
+                [list_x, ry + 1.0],
+                [list_w, row_h - 2.0],
+                radius::SMALL,
+                rgba(tone::CONTROL_HOVER, 1.0),
+                rgba(tone::EDGE_HOVER, 1.0),
+                tone::LINE,
+            );
+        }
+        let star_opt = (*stars >= 0.0).then_some(*stars);
+        let star_w = style::star_pill(
+            c,
+            list_x + list_w - 6.0,
+            ry + (row_h - 7.0) / 2.0,
+            7.0,
+            star_opt,
+        );
+        let name_max_w = (list_w - star_w - 18.0).max(0.0);
+        let label = Canvas::fit(text::BODY, name_max_w, name);
+        let fg = if selected || hover || focused {
+            ink::PRIMARY
+        } else {
+            ink::SECONDARY
+        };
+        c.text(
+            list_x + 7.0,
+            ry + (row_h - text::BODY) / 2.0,
+            text::BODY,
+            rgba(fg, 1.0),
+            &label,
+        );
+        c.hit(list_x, ry, list_w, row_h, Hit::LobbyDifficulty(*lib_idx));
+    }
+    c.clip_since(list_start, list_x, list_y, list_w, list_h);
+
+    if scrollable {
+        let track_x = pop_x + pop_w - PAD - 4.0;
+        let thumb_h = (list_h * (visible as f32 / choices.len() as f32))
+            .max(14.0)
+            .min(list_h);
+        let thumb_y = list_y + (scroll as f32 / max_scroll.max(1) as f32) * (list_h - thumb_h);
+        c.round_rect(
+            [track_x, list_y],
+            [3.0, list_h],
+            1.5,
+            rgba(0xffffff, 0.08),
+            rgba(0, 0.0),
+            0.0,
+        );
+        c.round_rect(
+            [track_x, thumb_y],
+            [3.0, thumb_h],
+            1.5,
+            rgba(ink::SECONDARY, 0.55),
+            rgba(0, 0.0),
+            0.0,
+        );
     }
 }
 
