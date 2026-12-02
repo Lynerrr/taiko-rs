@@ -99,6 +99,8 @@ drum_menus = true
 alt_f4_leaves_map = true
 # the coloured flash on the hit target as notes are hit
 hit_flash = false
+# how hit notes fly off the drum: arc, right_arc, linear, drop, pop or off
+hit_fly_style = linear
 show_offset_hint = false
 offset_hint_ur_scaled = false
 # offset/UR line during play (Tab toggles)

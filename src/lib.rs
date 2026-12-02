@@ -3426,6 +3426,7 @@ impl State {
             Item::AutoplayLeftHanded => on(c.autoplay.left_handed),
             Item::Screenshots => c.screenshot_to.name().into(),
             Item::CardFade => c.card_fade.name().into(),
+            Item::HitFlyStyle => c.hit_fly_style.name().into(),
             Item::IdleScreen => idle::minutes_name(c.idle_minutes),
             Item::UiFont => {
                 if c.ui_font.is_empty() {
@@ -3780,6 +3781,7 @@ impl State {
             }
             Item::Screenshots => self.cfg.screenshot_to = self.cfg.screenshot_to.step(dir),
             Item::CardFade => self.cfg.card_fade = self.cfg.card_fade.step(dir),
+            Item::HitFlyStyle => self.cfg.hit_fly_style = self.cfg.hit_fly_style.step(dir),
             Item::IdleScreen => {
                 let i = idle::MINUTES
                     .iter()
@@ -4176,6 +4178,14 @@ impl State {
                     String::new(),
                 )
             }
+            Item::HitFlyStyle => {
+                let all = config::HitFlyStyle::ALL;
+                (
+                    strings(&mut all.iter().map(|t| t.name())),
+                    all.iter().position(|&t| t == c.hit_fly_style),
+                    String::new(),
+                )
+            }
             Item::ShowFps => {
                 let all = config::FpsOverlay::ALL;
                 (
@@ -4507,6 +4517,7 @@ impl State {
             Item::TouchLayout => self.cfg.touch_layout = config::TouchLayout::ALL[i],
             Item::Screenshots => self.cfg.screenshot_to = config::ScreenshotTo::ALL[i],
             Item::CardFade => self.cfg.card_fade = config::CardFade::ALL[i],
+            Item::HitFlyStyle => self.cfg.hit_fly_style = config::HitFlyStyle::ALL[i],
             Item::ShowFps => self.cfg.show_fps = config::FpsOverlay::ALL[i],
             Item::IdleScreen => self.cfg.idle_minutes = idle::MINUTES[i],
             Item::AutoplayStyle => self.cfg.autoplay.style = autoplay::Style::ALL[i],
@@ -13719,6 +13730,7 @@ impl State {
         game::set_frame_look(Some(game::Look {
             hide_great: self.cfg.hide_great,
             hit_flash: self.cfg.hit_flash,
+            hit_fly_style: self.cfg.hit_fly_style,
             black_lane: self.cfg.black_lane,
             true_notes: self.cfg.true_notes,
             note_colours: self.cfg.note_colours,

@@ -130,6 +130,7 @@ pub enum Item {
     /// Only for krokodil_koban: closes taiko.rs and starts osu!stable.
     KrokodilKoban,
     HitFlash,
+    HitFlyStyle,
     Fullscreen,
     WindowSize,
     DiscordPresence,
@@ -146,7 +147,7 @@ pub enum Item {
     AccentHue,
 }
 
-pub const ITEMS: [(&str, Item); 151] = [
+pub const ITEMS: [(&str, Item); 152] = [
     ("LIBRARY", Item::SongsFolder),
     ("LIBRARY", Item::JourneySaveTo),
     ("LIBRARY", Item::JourneySaveOnLike),
@@ -187,6 +188,7 @@ pub const ITEMS: [(&str, Item); 151] = [
     ("VIEW", Item::BackgroundDim),
     ("VIEW", Item::BackgroundDimBlack),
     ("VIEW", Item::KiaiEffects),
+    ("VIEW", Item::HitFlyStyle),
     ("VIEW", Item::PreviewDrum),
     ("VIEW", Item::MenuGlitch),
     ("VIEW", Item::BlackLane),
@@ -622,6 +624,7 @@ impl Item {
             ),
             Item::MapSkins => tr!("Beatmap skins", "譜面のスキン", "Скины карт"),
             Item::HitFlash => tr!("Hit flash", "ヒット時の光", "Вспышка при попадании"),
+            Item::HitFlyStyle => tr!("Hit animation", "ヒット時の動き", "Анимация попаданий"),
             Item::ChatFilter => tr!("Chat filter", "チャットフィルター", "Фильтр чата"),
             Item::MessageSound => tr!("Message sound", "メッセージの音", "Звук сообщений"),
             Item::LobbyAlerts => tr!("Lobby alerts", "ロビーの通知", "Уведомления лобби"),
@@ -820,6 +823,7 @@ impl Item {
             | Item::TouchLayout
             | Item::Screenshots
             | Item::CardFade
+            | Item::HitFlyStyle
             | Item::IdleScreen
             | Item::Language
             | Item::UiFont
@@ -1161,6 +1165,11 @@ impl Item {
                 "The coloured glow on the hit target as a note is hit (OKs light it up orange). Off: none.",
                 "ノーツを叩いたときの判定枠の色付きの光 (OKはオレンジ)。オフ: 光りません。",
                 "Цветное свечение мишени при попадании (на OK — оранжевое). Выкл.: без него."
+            ),
+            Item::HitFlyStyle => tr!(
+                "How hit notes animate off the drum: arc up, arc right toward the gauge, straight to the top-left corner, bounce and drop, pop in place, or off.",
+                "叩いたノーツの動き: 上へ弧を描く、ゲージへ向けて右へ弧を描く、左上へ真っ直ぐ飛ぶ、跳ねて落ちる、その場で拡大、またはオフ。",
+                "Как ведут себя сбитые ноты: дуга вверх, дуга вправо к шкале, прямо в левый верхний угол, отскок с падением, вспышка на месте или выкл."
             ),
             Item::ChatFilter => tr!(
                 "Stars out swear words in friends' messages, the global chat and lobby chats.",
