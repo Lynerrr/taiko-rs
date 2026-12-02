@@ -57,6 +57,8 @@ pub struct Session {
     pub skip_votes: Option<(u32, u32)>,
     /// What the lobby last called the player back for: called again only once it changes.
     pub called: Option<LobbyCall>,
+    /// Host: what the room was last told of us picking a map in song select.
+    pub picking_sent: bool,
 }
 
 /// Why the lobby calls the player back (a sound, and the taskbar while the game is in the
@@ -100,6 +102,7 @@ impl Session {
             skip_asked: false,
             skip_votes: None,
             called: None,
+            picking_sent: false,
         }
     }
 
@@ -115,7 +118,6 @@ impl Session {
         }
     }
 
-    /// Has the host role: picks maps and starts matches (it can be handed over).
     /// What the lobby calls us for now, if anything (not during a match, nor in mapguessr).
     pub fn lobby_call(&self) -> Option<LobbyCall> {
         if self.in_match || self.mapguessr {
@@ -140,6 +142,12 @@ impl Session {
         }
     }
 
+    /// The host is in song select picking the next map (rooms that don't pass it on: never).
+    pub fn host_picking(&self) -> bool {
+        self.players.iter().any(|p| p.host && p.picking)
+    }
+
+    /// Has the host role: picks maps and starts matches (it can be handed over).
     pub fn is_host(&self) -> bool {
         self.me().is_some_and(|p| p.host)
     }
@@ -1507,6 +1515,7 @@ pub(crate) fn mod_badges(c: &mut Canvas, x: f32, y: f32, mods: Mods, room: f32) 
 /// `map_chosen`: "no map" only means something once the host has picked one.
 fn status_text(p: &PlayerInfo, map_chosen: bool) -> (&'static str, u32) {
     match p.status {
+        Status::Lobby if p.picking => ("picking a map", 0xFFD34D),
         Status::Lobby if p.spectator => ("spectator", 0x4fb4ff),
         Status::Loading => ("loading", 0x9a9ab0),
         Status::Playing => ("playing", 0x438EAD),
@@ -1800,9 +1809,18 @@ pub fn draw_lobby(
                 rgba(0x9a9ab0, 1.0),
                 &Canvas::fit(7.0, (ix + iw - mx).max(0.0), &extra.join("    ")),
             );
-            // How it is for us: being fetched, missing, or there to preview.
+            // How it is for us: being fetched, about to change, missing, or there to preview.
             let (note, colour) = match (&download, have_map) {
                 (Some((d, _)), _) => (d.clone(), 0xFFD34D),
+                _ if s.host_picking() && !s.is_host() => (
+                    tr!(
+                        "the host is picking another map...",
+                        "ホストが別の曲を選んでいます...",
+                        "хост выбирает другую карту..."
+                    )
+                    .to_string(),
+                    0xFFD34D,
+                ),
                 (None, false) => (
                     tr!(
                         "not in your Songs folder - D: from the host   M: the mirrors",
@@ -1848,6 +1866,12 @@ pub fn draw_lobby(
                         "Нажми M, чтобы выбрать карту"
                     )
                 }
+            } else if s.host_picking() {
+                tr!(
+                    "The host is picking a map...",
+                    "ホストが曲を選んでいます...",
+                    "Хост выбирает карту..."
+                )
             } else {
                 tr!(
                     "Waiting for the host to pick a map",

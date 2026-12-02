@@ -138,6 +138,7 @@ fn client_messages() -> Vec<ClientMsg> {
         ClientMsg::SetPassword(Some("secret".into())),
         ClientMsg::SetSlots(8),
         ClientMsg::Kick(5),
+        ClientMsg::Picking(true),
     ]
 }
 
@@ -4428,4 +4429,72 @@ fn slow_and_rate_limited_mirrors_fail_over_without_promoting_reserve() {
     assert!(crate::download::mirror_cooling("osu.direct"));
     assert!(crate::download::mirror_cooling("beatconnect.io"));
     let _ = std::fs::remove_dir_all(&songs);
+}
+
+#[test]
+fn the_host_picking_a_map_shows_in_everyones_lobby() {
+    let room = FakeRoom::new();
+    let (mut s, _songs, mut now) = guest("mp-picking", maps::basics(), &room);
+    let map = lobby_map(&s);
+    let lobby = |me_host: bool, host_picking: bool| {
+        let mut host = player(1, "host", !me_host);
+        host.picking = host_picking && !me_host;
+        ServerMsg::Room {
+            players: vec![host, player(2, "me", me_host)],
+            map: Some(map.clone()),
+            in_match: false,
+            mapguessr: false,
+            common: None,
+            team: None,
+            locked: false,
+            slots: 16,
+        }
+    };
+    let texts = |s: &State| {
+        let mut c = Canvas {
+            audit: true,
+            ..Default::default()
+        };
+        c.clear(853.3);
+        multiplayer::draw_lobby(&mut c, s.mp.as_ref().unwrap(), true, None);
+        c.texts.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+
+    room.send(&lobby(false, true));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|m| m.host_picking())));
+    let shown = texts(&s);
+    assert!(shown.iter().any(|t| t == "picking a map"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "the host is picking another map..."),
+        "{shown:?}"
+    );
+    room.send(&lobby(false, false));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|m| !m.host_picking())));
+    assert!(!texts(&s).iter().any(|t| t.contains("picking")));
+
+    // Our turn as host: the room hears when we go to pick and when we're back.
+    room.send(&lobby(true, false));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|m| m.is_host())));
+    press(&mut s, KeyCode::KeyM, now);
+    assert!(s.scene.is_select());
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Picking(true)
+    )));
+    press(&mut s, KeyCode::Escape, now);
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Picking(false)
+    )));
 }

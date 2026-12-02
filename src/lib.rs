@@ -12812,6 +12812,13 @@ impl State {
         for msg in s.client.poll() {
             self.handle_server_msg(msg);
         }
+        if let Some(s) = &mut self.mp {
+            let picking = self.picking_lobby_map && s.is_host() && !s.mapguessr && !s.in_match;
+            if picking != s.picking_sent {
+                s.picking_sent = picking;
+                s.client.send(net::ClientMsg::Picking(picking));
+            }
+        }
         if let (Some(s), Some(g)) = (&self.mp, &mut self.guessr) {
             g.tick(s, Instant::now());
         }

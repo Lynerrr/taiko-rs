@@ -260,6 +260,7 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
             live: live.clone(),
             result: Some(result.clone()),
             spectator: i == 7,
+            picking: false,
             points: 12_345 * i,
             guessed: i % 2 == 0,
             tries: (i % 4) as u8,
