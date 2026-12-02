@@ -4651,6 +4651,9 @@ pub struct Canvas<H> {
     pub picture_slots: std::sync::Arc<std::collections::HashMap<String, (u32, f32)>>,
     /// Map pictures drawn this frame (file names, lowercase), for the app to load.
     pub pictures_wanted: Vec<String>,
+    /// Upcoming `.tko` clip pictures (file names, lowercase) in timeline order, to decode and
+    /// upload ahead of their clips.
+    pub pictures_preload: Vec<String>,
     /// The files behind the pictures drawn by path this frame (`picture_cover`): key and path.
     pub picture_paths: Vec<(String, std::path::PathBuf)>,
     /// Where the animated ones are in their frames (ms since their layer began), by name; the
@@ -4694,6 +4697,7 @@ impl<H> Default for Canvas<H> {
             avatars_wanted: Default::default(),
             picture_slots: Default::default(),
             pictures_wanted: Default::default(),
+            pictures_preload: Default::default(),
             picture_paths: Default::default(),
             picture_times: Default::default(),
             card_slots: Default::default(),
@@ -4897,6 +4901,7 @@ impl<H> Canvas<H> {
         self.input_regions.clear();
         self.avatars_wanted.clear();
         self.pictures_wanted.clear();
+        self.pictures_preload.clear();
         self.picture_paths.clear();
         self.picture_times.clear();
         self.cards_wanted.clear();
@@ -5358,6 +5363,14 @@ impl<H> Canvas<H> {
         tint: [f32; 4],
     ) -> bool {
         self.picture_cover_clipped(path, rect, rect, tint)
+    }
+
+    /// Asks for the map picture `file` (lowercased) to be decoded and uploaded ahead of its clip,
+    /// preserving the order it was requested in.
+    pub fn preload_picture(&mut self, file: String) {
+        if !self.pictures_preload.contains(&file) {
+            self.pictures_preload.push(file);
+        }
     }
 
     /// Asks for the picture at `path` without drawing it, so it's read before it's shown.

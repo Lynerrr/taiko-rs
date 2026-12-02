@@ -13698,6 +13698,7 @@ impl State {
         self.pictures.update_within(
             picture_dir.as_deref(),
             &canvas.pictures_wanted,
+            &canvas.pictures_preload,
             &canvas.picture_times,
             &canvas.picture_paths,
             &mut budget,

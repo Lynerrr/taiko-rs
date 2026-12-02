@@ -249,17 +249,31 @@ impl Pictures {
         times: &[(String, f64)],
         paths: &[(String, PathBuf)],
     ) {
-        self.update_within(dir, wanted, times, paths, &mut crate::UPLOAD_BUDGET.clone());
+        self.update_within(
+            dir,
+            wanted,
+            &[],
+            times,
+            paths,
+            &mut crate::UPLOAD_BUDGET.clone(),
+        );
     }
 
-    /// `update`, the pictures read by path (song select's banner) going up to the GPU within
-    /// `budget` (bytes this frame, what's left of it after them): one of them a frame at most,
-    /// and none once something else took the budget. A map's own pictures and the covers go up
-    /// as they did.
+    /// Starts reading a map's upcoming `.tko` pictures in `dir` off-thread ahead of their clips.
+    pub fn preload(&mut self, dir: &Path, preload: &[String]) {
+        let mut budget = crate::UPLOAD_BUDGET;
+        self.update_within(Some(dir), &[], preload, &[], &[], &mut budget);
+    }
+
+    /// `update`, also preloading upcoming map pictures in `preload` (lowercase file names,
+    /// timeline order) and capping pictures read by path (song select's banner) within `budget`
+    /// (bytes this frame, what's left of it after them): one of them a frame at most, and none
+    /// once something else took the budget. A map's own pictures and the covers go up as they did.
     pub fn update_within(
         &mut self,
         dir: Option<&Path>,
         wanted: &[String],
+        preload: &[String],
         times: &[(String, f64)],
         paths: &[(String, PathBuf)],
         budget: &mut usize,
@@ -275,7 +289,13 @@ impl Pictures {
                     *h = None;
                 }
             }
-            self.pending.retain(|n, _| cover(n));
+            self.pending.retain(|n, ticket| {
+                let keep = cover(n);
+                if !keep {
+                    ticket.cancel();
+                }
+                keep
+            });
             self.arrived.retain(|(n, _)| cover(n));
             self.failed.retain(cover);
             self.playing.retain(|n, _| cover(n));
@@ -305,29 +325,38 @@ impl Pictures {
             }
         }
         // A few a frame go into their slots and up to the GPU (up to 3 MB each: many in one frame
-        // is a hitch), the ones drawn now first. Read ones no longer drawn wait their turn; past a
-        // texture's worth the oldest are let go.
+        // is a hitch), drawn ones first in draw order, then preloaded ones in timeline order. Read
+        // ones no longer drawn wait their turn; past a texture's worth the oldest are let go.
         let mut by_path = 0;
         for _ in 0..PLACE_PER_FRAME {
+            let path_blocked = by_path >= PATH_PLACE_PER_FRAME || *budget < PICTURE_BYTES;
             let next = self
                 .arrived
                 .iter()
-                .position(|(n, _)| wanted.contains(n))
-                .or((!self.arrived.is_empty()).then_some(0));
+                .enumerate()
+                .filter(|(_, (n, _))| !path_blocked || !n.starts_with(PATH_PREFIX))
+                .min_by_key(|&(i, (n, _))| {
+                    if let Some(p) = wanted.iter().position(|w| w == n) {
+                        (0u8, p)
+                    } else if let Some(p) = preload.iter().position(|w| w == n) {
+                        (1u8, p)
+                    } else {
+                        (2u8, i)
+                    }
+                })
+                .map(|(i, _)| i);
             let Some(i) = next else {
                 break;
             };
+            let Some(slot) = self.pick_slot(&self.arrived[i].0, wanted, preload) else {
+                break;
+            };
             if self.arrived[i].0.starts_with(PATH_PREFIX) {
-                // A banner is most of a frame's budget: one a frame, the first thing to go up.
-                let spent = *budget < crate::UPLOAD_BUDGET;
-                if by_path >= PATH_PLACE_PER_FRAME || (spent && *budget < PICTURE_BYTES) {
-                    break;
-                }
                 by_path += 1;
                 *budget = budget.saturating_sub(PICTURE_BYTES);
             }
             let (name, image) = self.arrived.remove(i);
-            self.place(name, image, wanted);
+            self.place_at(slot, name, image);
         }
         let over = self.arrived.len().saturating_sub(PICTURE_SLOTS as usize);
         self.arrived.drain(..over);
@@ -345,7 +374,14 @@ impl Pictures {
             .keys()
             .filter(|n| n.starts_with(PATH_PREFIX))
             .count();
-        for name in wanted {
+        for (name, is_preload) in wanted
+            .iter()
+            .map(|n| (n, false))
+            .chain(preload.iter().map(|n| (n, true)))
+        {
+            if is_preload && external(name) {
+                continue;
+            }
             if self.slots.contains_key(name)
                 || self.pending.contains_key(name)
                 || self.failed.contains(name)
@@ -392,11 +428,12 @@ impl Pictures {
                 continue;
             }
             // A map's own pictures and the covers are read whenever they were asked for.
-            self.pending.insert(name.clone(), Ticket::default());
+            let ticket = Ticket::default();
+            self.pending.insert(name.clone(), ticket.clone());
             let (tx, name, file) = (self.tx.clone(), name.clone(), file.to_string());
             workers::run(move || {
-                let got = read(&dir, &file);
-                let _ = tx.send((dir, name, Some(got)));
+                let got = ticket.wanted().then(|| read(&dir, &file));
+                let _ = tx.send((dir, name, got));
             });
         }
         for (name, t) in times {
@@ -416,17 +453,43 @@ impl Pictures {
         }
     }
 
-    /// Puts a loaded picture in a free slot, or in one holding a picture not drawn now.
-    fn place(&mut self, name: String, image: Image, wanted: &[String]) {
-        let free = self.held.iter().position(Option::is_none).or_else(|| {
-            self.held
-                .iter()
-                .position(|h| h.as_ref().is_some_and(|h| !wanted.contains(h)))
-        });
-        let Some(slot) = free else {
-            // Every slot is drawn now: it waits for one to be let go.
-            return;
-        };
+    /// Picks a slot for `name`: a free one, one holding a picture neither drawn nor preloaded, or
+    /// (when `name` is drawn or earlier in `preload`) the non-drawn slot furthest ahead in
+    /// `preload`.
+    fn pick_slot(&self, name: &str, wanted: &[String], preload: &[String]) -> Option<usize> {
+        if let Some(slot) = self.held.iter().position(Option::is_none) {
+            return Some(slot);
+        }
+        if let Some(slot) = self.held.iter().position(|h| {
+            h.as_ref()
+                .is_some_and(|h| !wanted.contains(h) && !preload.contains(h))
+        }) {
+            return Some(slot);
+        }
+        let is_wanted = wanted.iter().any(|w| w == name);
+        let my_pos = preload.iter().position(|p| p == name);
+        let (victim, victim_pos) = self
+            .held
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, h)| {
+                let h = h.as_deref()?;
+                if wanted.iter().any(|w| w == h) {
+                    return None;
+                }
+                let pos = preload.iter().position(|p| p == h)?;
+                Some((slot, pos))
+            })
+            .max_by_key(|&(_, pos)| pos)?;
+        if is_wanted || my_pos.is_some_and(|p| p < victim_pos) {
+            Some(victim)
+        } else {
+            None
+        }
+    }
+
+    /// Puts a loaded picture in `slot` and queues its first frame for upload.
+    fn place_at(&mut self, slot: usize, name: String, image: Image) {
         let slots = Arc::make_mut(&mut self.slots);
         if let Some(old) = self.held[slot].take() {
             slots.remove(&old);
@@ -1010,15 +1073,15 @@ mod tests {
             p.arrived.push((format!("{PATH_PREFIX}{i:016x}"), still()));
         }
         let mut budget = crate::UPLOAD_BUDGET;
-        p.update_within(None, &[], &[], &[], &mut budget);
+        p.update_within(None, &[], &[], &[], &[], &mut budget);
         assert_eq!(p.slots().len(), 1, "one banner a frame");
         assert_eq!(budget, crate::UPLOAD_BUDGET - PICTURE_BYTES);
         // Something else took the frame's budget first: none this frame.
         let mut budget = PICTURE_BYTES - 1;
-        p.update_within(None, &[], &[], &[], &mut budget);
+        p.update_within(None, &[], &[], &[], &[], &mut budget);
         assert_eq!(p.slots().len(), 1, "it waits");
         let mut budget = crate::UPLOAD_BUDGET;
-        p.update_within(None, &[], &[], &[], &mut budget);
+        p.update_within(None, &[], &[], &[], &[], &mut budget);
         assert_eq!(p.slots().len(), 2, "the next frame it goes");
     }
 
@@ -1234,5 +1297,76 @@ mod tests {
         p.update(None, std::slice::from_ref(&other), &[], &[]);
         assert!(!p.pending.contains_key(&other) && !p.failed.contains(&other));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preloaded_pictures_place_in_timeline_order_and_cancel_on_map_exit() {
+        let still = || Image {
+            frames: vec![Vec::new()],
+            ends: vec![0.0],
+            side: PICTURE_CELL,
+            aspect: 1.0,
+        };
+        let mut p = Pictures::default();
+        // Workers completed out of order (4th before 1st): timeline order in `preload` wins.
+        let preload: Vec<String> = (1..=4).map(|i| format!("p{i}.png")).collect();
+        for i in (1..=4).rev() {
+            p.arrived.push((format!("p{i}.png"), still()));
+        }
+        let mut budget = crate::UPLOAD_BUDGET;
+        p.update_within(None, &[], &preload, &[], &[], &mut budget);
+        assert!(
+            p.slots().contains_key("p1.png"),
+            "earliest clip placed first"
+        );
+        assert!(p.slots().contains_key("p2.png"), "second clip placed");
+        assert!(p.slots().contains_key("p3.png"), "third clip placed");
+        assert!(
+            !p.slots().contains_key("p4.png"),
+            "fourth waits for next frame instead of jumping ahead of p1"
+        );
+        p.update_within(None, &[], &preload, &[], &[], &mut budget);
+        assert!(p.slots().contains_key("p4.png"), "placed on next frame");
+
+        // When all slots are full with preloaded clips, an earlier clip evicts the furthest
+        // upcoming clip rather than an earlier one.
+        let mut full = Pictures::default();
+        let timeline: Vec<String> = (0..=PICTURE_SLOTS as usize)
+            .map(|i| format!("clip{i:02}.png"))
+            .collect();
+        for name in &timeline[1..] {
+            let slot = full.pick_slot(name, &[], &timeline).expect("free slot");
+            full.place_at(slot, name.clone(), still());
+        }
+        assert_eq!(full.slots().len(), PICTURE_SLOTS as usize);
+        full.arrived.push((timeline[0].clone(), still()));
+        let mut budget = crate::UPLOAD_BUDGET;
+        full.update_within(None, &[], &timeline, &[], &[], &mut budget);
+        assert!(
+            full.slots().contains_key(&timeline[0]),
+            "earliest clip gets a slot"
+        );
+        assert!(
+            !full.slots().contains_key(timeline.last().unwrap()),
+            "furthest upcoming clip is evicted"
+        );
+        assert!(
+            full.slots().contains_key(&timeline[1]),
+            "earlier clips stay in their slots"
+        );
+
+        // Leaving the map folder cancels pending map picture reads and clears all map state.
+        let dir =
+            std::env::temp_dir().join(format!("taiko-rs-pictures-cancel-{}", std::process::id()));
+        let mut leaving = Pictures::default();
+        leaving.preload(&dir, &["upcoming.png".to_string()]);
+        let ticket = leaving.pending.get("upcoming.png").cloned();
+        leaving.update_within(None, &[], &[], &[], &[], &mut budget);
+        assert!(leaving.slots().is_empty());
+        assert!(leaving.pending.is_empty());
+        assert!(leaving.arrived.is_empty());
+        if let Some(ticket) = ticket {
+            assert!(!ticket.wanted(), "pending map decode cancelled on map exit");
+        }
     }
 }
