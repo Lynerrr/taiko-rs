@@ -648,3 +648,90 @@ fn changing_library_from_settings_over_results_re_resolves_or_guards_entry() {
     s.key(KeyCode::Escape, false, None, Instant::now(), None);
     assert!(s.scene.is_select());
 }
+
+#[test]
+fn results_screen_draws_alternation_and_key_counts() {
+    let draw_texts = |r: &ui::Results| -> Vec<String> {
+        let mut c = Canvas {
+            width: 853.3,
+            audit: true,
+            ..Default::default()
+        };
+        r.draw(&mut c);
+        c.texts.iter().map(|(_, text)| text.clone()).collect()
+    };
+
+    // 0 hits: no NaN, shows dash for ALT and 0 for each key.
+    let mut r = ui::Results::new(
+        "A - T [Oni]".into(),
+        game::Stats::default(),
+        game::Windows::new(5.0),
+    );
+    r.shown = Instant::now() - Duration::from_secs(10);
+    let texts = draw_texts(&r);
+    for expected in ["ALT -", "LK 0", "LD 0", "RD 0", "RK 0"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "missing {expected:?} in {texts:?}"
+        );
+    }
+    assert!(texts.iter().all(|t| !t.contains("NaN")));
+
+    // 1 hit: still no consecutive pair -> ALT -, LD 1.
+    r.stats.record_press(1);
+    let texts = draw_texts(&r);
+    for expected in ["ALT -", "LK 0", "LD 1", "RD 0", "RK 0"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "missing {expected:?} in {texts:?}"
+        );
+    }
+
+    // Mixed play: LD, RD, LK, LD, RK => 4 pairs, 3 alternations = 75%.
+    let mut stats = game::Stats::default();
+    for key in [1, 2, 0, 1, 3] {
+        stats.record_press(key);
+    }
+    r.stats = stats.clone();
+    let texts = draw_texts(&r);
+    for expected in ["ALT 75%", "LK 1", "LD 2", "RD 1", "RK 1"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "missing {expected:?} in {texts:?}"
+        );
+    }
+
+    // Partial leaderboard score before replay simulation completes shows dashes.
+    let mut partial = ui::Results::new(
+        "A - T [Oni]".into(),
+        game::Stats::default(),
+        game::Windows::new(5.0),
+    );
+    partial.shown = Instant::now() - Duration::from_secs(10);
+    partial.partial = true;
+    let texts = draw_texts(&partial);
+    for expected in ["ALT -", "LK -", "LD -", "RD -", "RK -"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "missing {expected:?} in {texts:?}"
+        );
+    }
+
+    // Polling a finished replay job fills in alternation and key counts.
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(ui::Detail {
+        stats: Some((stats, game::Windows::new(5.0))),
+        ..Default::default()
+    })
+    .unwrap();
+    partial.job = Some(rx);
+    partial.poll();
+    assert!(!partial.partial);
+    let texts = draw_texts(&partial);
+    for expected in ["ALT 75%", "LK 1", "LD 2", "RD 1", "RK 1"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "missing {expected:?} after poll in {texts:?}"
+        );
+    }
+}
