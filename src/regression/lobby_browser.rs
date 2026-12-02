@@ -223,3 +223,35 @@ fn the_header_says_online_and_keeps_the_address_for_the_pointer() {
         "the address shows under the pointer"
     );
 }
+
+/// Logged out, the account's card ends a little under its last line, not at the foot of the
+/// screen with nothing in between.
+#[test]
+fn the_logged_out_account_card_ends_under_its_last_line() {
+    let (server, _) = empty_lobby_server();
+    let mut s = lobbies_on(&server);
+    s.mp_menu.account = None;
+    let mut now = Instant::now();
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let last = text_rect(&c, "No account yet? CREATE ACCOUNT takes a minute.")
+        .expect("the steps under the login");
+    // The card: the biggest box round that line.
+    let card = c
+        .shapes
+        .iter()
+        .filter(|sh| {
+            sh.center[0] - sh.half[0] < last[0]
+                && sh.center[0] + sh.half[0] > last[2]
+                && sh.center[1] - sh.half[1] < last[1]
+                && sh.center[1] + sh.half[1] > last[3]
+        })
+        .max_by(|a, b| a.half[1].total_cmp(&b.half[1]))
+        .expect("a card round the account");
+    let bottom = card.center[1] + card.half[1];
+    assert!(
+        bottom - last[3] < 30.0,
+        "the card runs on {} under its last line",
+        bottom - last[3]
+    );
+}

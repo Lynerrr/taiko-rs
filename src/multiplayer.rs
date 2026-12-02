@@ -734,16 +734,20 @@ fn menu_row(
 /// A card of the menu, as the room's panels: deep enough that a busy background doesn't muddy
 /// its text, with a hairline edge.
 fn card(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
-    c.round_rect([x, y], [w, h], 8.0, rgba(0x10121a, 0.87), HAIRLINE, 1.0);
+    c.round_rect(
+        [x, y],
+        [w, h],
+        8.0,
+        rgba(PANEL_FILL, PANEL_ALPHA),
+        PANEL_EDGE,
+        1.0,
+    );
 }
-
-/// The cards' edge: white, barely there.
-const HAIRLINE: [f32; 4] = [1.0, 1.0, 1.0, 0.06];
 
 /// A card's heading: quiet, so the accent is left for the screen's title, the selection and the
 /// main button.
 fn card_heading(c: &mut Canvas, x: f32, y: f32, text: &str) {
-    c.text(x, y + 1.0, 7.5, [1.0, 1.0, 1.0, 0.45], text);
+    c.text(x, y + 1.0, HEADER_SIZE, HEADER_INK, text);
 }
 
 /// A small button for what F5 does, its right edge at `right`; hands back its width.
@@ -819,21 +823,19 @@ fn refresh_button(c: &mut Canvas, cx: f32, y: f32, h: f32) {
     );
 }
 
-/// A dark fade up from the bottom edge behind the key hints, so they stay readable over a bright
-/// background.
-fn hint_scrim(c: &mut Canvas) {
+/// A dark fade in from the bottom edge (and the top's, `top`), so the key hints and the
+/// buttons there (and the header) stay readable over a bright background.
+fn edge_scrims(c: &mut Canvas, top: bool) {
     const BANDS: usize = 12;
     const BAND_H: f32 = 6.0;
-    let bottom = crate::render::VIRTUAL_HEIGHT;
+    let bottom = c.height;
     for k in 0..BANDS {
-        let t = (k + 1) as f32 / BANDS as f32;
-        c.rect(
-            0.0,
-            bottom - BAND_H * (BANDS - k) as f32,
-            c.width,
-            BAND_H,
-            [0.0, 0.0, 0.0, 0.5 * t * t],
-        );
+        let t = 1.0 - k as f32 / BANDS as f32;
+        let ink = rgba(0x07080d, 0.5 * t * t);
+        c.rect(0.0, bottom - (k + 1) as f32 * BAND_H, c.width, BAND_H, ink);
+        if top {
+            c.rect(0.0, k as f32 * BAND_H, c.width, BAND_H, ink);
+        }
     }
 }
 
@@ -928,7 +930,7 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
         (false, _) => draw_account(c, menu, &rows, cursor),
     }
 
-    hint_scrim(c);
+    edge_scrims(c, false);
     let room = w - 48.0;
     let msg = if busy { "connecting..." } else { status };
     let size = Canvas::fit_size(9.0, 6.5, room, msg);
@@ -967,7 +969,7 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
             [bx, by],
             [bw, bh],
             4.0,
-            rgba(0x10121a, 0.96),
+            rgba(PANEL_FILL, 0.96),
             [1.0, 1.0, 1.0, 0.14],
             1.0,
         );
@@ -985,6 +987,8 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         crate::mobile::pick(30.0, 46.0),
         crate::mobile::pick(38.0, 52.0),
     );
+    // Drawn first to sit under the rows, sized to them once they're laid out below.
+    let card_shape = c.shapes.len();
     card(c, x - 14.0, top, col + 28.0, bottom - top);
     let heading = menu.title().unwrap_or(tr!(
         "ONLINE ACCOUNT",
@@ -993,6 +997,7 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
     ));
     card_heading(c, x, top + 12.0, heading);
     let mut y = top + 32.0;
+    let mut steps_end = 0.0f32;
     let steps = |c: &mut Canvas, y: f32| {
         for (k, line) in menu.steps().iter().enumerate() {
             let size = Canvas::fit_size(7.0, 6.0, col, line);
@@ -1137,6 +1142,7 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                 );
                 y += crate::mobile::pick(34.0, 52.0);
                 steps(c, y);
+                steps_end = y + 4.0 + crate::mobile::pick(14.0, 20.0) + 8.0;
                 y += crate::mobile::pick(34.0, 48.0);
             }
             Row::Forgot if menu.form == Form::Main => {}
@@ -1181,9 +1187,15 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                 );
                 y += crate::mobile::pick(32.0, 46.0);
                 steps(c, y);
+                steps_end = y + 4.0 + crate::mobile::pick(14.0, 20.0) + 8.0;
             }
             _ => {}
         }
+    }
+    let h = (y.max(steps_end) + 14.0 - top).min(bottom - top);
+    if let Some(sh) = c.shapes.get_mut(card_shape) {
+        sh.center[1] = top + h / 2.0;
+        sh.half[1] = h / 2.0;
     }
 }
 
@@ -1963,20 +1975,7 @@ pub fn draw_lobby(
     // header and the buttons don't sit straight on it.
     let screen_h = c.height;
     c.rect(0.0, 0.0, w, screen_h, rgba(0x07080d, 0.3));
-    const BANDS: usize = 12;
-    for k in 0..BANDS {
-        let t = 1.0 - k as f32 / BANDS as f32;
-        let a = 0.5 * t * t;
-        let band = 6.0;
-        c.rect(0.0, k as f32 * band, w, band, rgba(0x07080d, a));
-        c.rect(
-            0.0,
-            screen_h - (k + 1) as f32 * band,
-            w,
-            band,
-            rgba(0x07080d, a),
-        );
-    }
+    edge_scrims(c, true);
     let right = format!("{}   ping {:.0} ms", s.label, s.client.rtt_ms);
     crate::settings::tab_bar(c, 2, &right);
     let phone = crate::mobile::active();
