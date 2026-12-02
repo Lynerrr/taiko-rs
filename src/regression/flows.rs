@@ -1875,3 +1875,74 @@ fn autoplay_shows_seek_bar_seeks_pauses_and_keeps_normal_play_untouched() {
         "ArrowDown decreases autoplay playback speed back to 1.0x"
     );
 }
+
+#[test]
+fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
+    let data = std::env::temp_dir().join(format!("taiko-rs-failed-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    config::set_data_folder(Some(data.clone()));
+    let mut cfg = harness::config();
+    cfg.mods = Mods::parse("SD");
+    let songs = Songs::new("failed-replay", &[maps::basics()]);
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let scores_before = s.scores.len();
+    start_selected(&mut s, &mut now);
+    let map = harness::game(&s).unwrap().map().clone();
+    play_out(&mut s, &mut now, &maps::presses(&map, Player::Skips(10)));
+    let _ = wait_for(&mut s, &mut now, |s| scene_name(s) != "Play");
+    let results = |s: &State| {
+        s.scene
+            .screen_as::<crate::screens::results::ResultsScreen>()
+            .map(|r| {
+                (
+                    r.results.failed,
+                    r.results.replay.clone(),
+                    r.results.keep_replay,
+                )
+            })
+    };
+    let (failed, last, keep) = results(&s).expect("the failed play ends on the results");
+    assert!(failed && keep);
+    let last = last.expect("a failed play's replay is there to watch");
+    assert!(last.is_file(), "{}", last.display());
+    let kept_dir = data
+        .join(crate::scores::REPLAYS)
+        .join(crate::scores::FAILED);
+    assert!(!kept_dir.exists(), "nothing kept until the player asks");
+    assert_eq!(s.scores.len(), scores_before, "a failed play is no score");
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Watch replay  (R)"));
+    assert!(shows(&c, "Export video  (V)"));
+    assert!(shows(&c, "Save replay  (K)"));
+
+    press(&mut s, KeyCode::KeyK, now);
+    let (_, kept, keep) = results(&s).unwrap();
+    let kept = kept.unwrap();
+    assert!(!keep, "saved once");
+    assert_eq!(kept.parent(), Some(kept_dir.as_path()));
+    assert!(kept.is_file(), "{}", kept.display());
+    assert_eq!(s.scores.len(), scores_before, "kept, still no score");
+    assert!(
+        !crate::scores::load_index()
+            .iter()
+            .any(|row| row.file == kept),
+        "a kept failed play stays out of the score index"
+    );
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "Save replay  (K)"));
+
+    // Watched, it fails where the play did.
+    press(&mut s, KeyCode::KeyR, now);
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.replay().is_some())
+    }));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.failed_early())
+    }));
+    config::set_data_folder(None);
+    let _ = std::fs::remove_dir_all(data);
+}
