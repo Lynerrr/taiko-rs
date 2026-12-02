@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 const SNAP_THRESHOLD_MS: f64 = 40.0;
 /// How quickly drift is corrected; long enough that buffer jitter is invisible.
 const CORRECTION_TIME_CONSTANT_MS: f64 = 150.0;
+/// Maximum time to hold at the start/seek position waiting for the first audio callback before
+/// falling back to the CPU monotonic clock (prevents a permanent stall if audio output dies).
+const AUDIO_WAIT_TIMEOUT_MS: f64 = 500.0;
 
 pub struct GameClock {
     time: f64,
@@ -17,6 +20,8 @@ pub struct GameClock {
     synced: bool,
     /// Hold still until the first audio position arrives instead of running ahead and snapping back.
     wait_for_audio: bool,
+    /// Time (ms) already spent holding for the first audio position.
+    waited_ms: f64,
     /// The error of a reading too far off to steer toward, waiting for the next to confirm it. A
     /// lone bad timestamp (some Windows drivers report them) would otherwise throw the clock
     /// seconds ahead, and every note on the way would be missed before it came on screen.
@@ -30,6 +35,7 @@ impl GameClock {
             at: Instant::now(),
             synced: false,
             wait_for_audio,
+            waited_ms: 0.0,
             jump: None,
         }
     }
@@ -59,7 +65,15 @@ impl GameClock {
                     (predicted + err * k).max(predicted - dt * 0.5)
                 }
             }
-            None if self.wait_for_audio && !self.synced => self.time,
+            None if self.wait_for_audio && !self.synced => {
+                self.waited_ms += dt;
+                if self.waited_ms >= AUDIO_WAIT_TIMEOUT_MS {
+                    self.wait_for_audio = false;
+                    self.time + (self.waited_ms - AUDIO_WAIT_TIMEOUT_MS)
+                } else {
+                    self.time
+                }
+            }
             None => predicted,
         };
         self.time
@@ -543,6 +557,23 @@ mod tests {
         // Two that agree (a seek, or the audio carried on through a stall): snapped to.
         assert!((c.update(at(40), Some(5_040.0)) - 40.0).abs() < 1.0);
         assert_eq!(c.update(at(50), Some(5_050.0)), 5_050.0);
+    }
+
+    #[test]
+    fn clock_falls_back_to_monotonic_time_when_audio_never_arrives_and_resyncs_later() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut c = GameClock::new(1_000.0, true);
+        c.at = start;
+        // Holds briefly while waiting for the first audio callback.
+        assert_eq!(c.update(at(100), None), 1_000.0);
+        assert_eq!(c.update(at(400), None), 1_000.0);
+        // Once the wait timeout expires, advances smoothly instead of stalling forever.
+        assert!((c.update(at(550), None) - 1_050.0).abs() < 0.1);
+        assert!((c.update(at(650), None) - 1_150.0).abs() < 0.1);
+        // If audio recovers later, the clock still syncs to the first audio position.
+        assert_eq!(c.update(at(700), Some(1_220.0)), 1_220.0);
+        assert!((c.update(at(750), Some(1_270.0)) - 1_270.0).abs() < 0.1);
     }
 
     /// `fps` frames a second for `secs`, from `t`, on a screen that comes up then: every answer

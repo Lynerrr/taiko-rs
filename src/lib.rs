@@ -2323,14 +2323,19 @@ impl State {
     /// already paused itself when focus went, and stays paused until you resume it.
     fn set_background(&mut self, background: bool) {
         self.backgrounded = background;
-        let Some(a) = &self.audio else { return };
+        let music_goes_on = self.music_goes_on();
         let game_paused = self.scene.is_play() && self.game().is_some_and(|g| g.paused().is_some());
+        let music_paused = self.music_paused;
+        let Some(a) = &mut self.audio else { return };
         if background {
-            if !self.music_goes_on() {
+            if !music_goes_on {
                 a.set_paused(true);
             }
-        } else if !game_paused && !self.music_paused {
-            a.set_paused(false);
+        } else {
+            a.on_resume();
+            if !game_paused && !music_paused {
+                a.set_paused(false);
+            }
         }
     }
 
@@ -13700,6 +13705,9 @@ impl State {
     /// Advances the game to `now` and fills `canvas`. Returns a screenshot name if this frame
     /// should be captured.
     fn build_frame(&mut self, canvas: &mut Canvas, now: Instant, width: f32) -> Option<String> {
+        if let Some(a) = &mut self.audio {
+            a.poll_recovery(now);
+        }
         self.drop_finished_play();
         // Here too, so a new choice (or a test's) shows from the next frame on.
         lang::set(self.cfg.language);
