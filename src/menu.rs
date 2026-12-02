@@ -1568,6 +1568,28 @@ fn within(dx: f32, dy: f32, edge: f32) -> bool {
     }
 }
 
+/// Number of non-negative columns `0..extent` on row `dy` within `rad`, matching `within` /
+/// `hypot` at the boundary.
+#[inline]
+fn ring_extent(rad: f32, dy: f32, n: i32) -> i32 {
+    if rad <= 0.0 || rad.is_nan() || n <= 0 {
+        return 0;
+    }
+    let diff = (rad as f64) * (rad as f64) - (dy as f64) * (dy as f64);
+    let mut extent = if diff <= 0.0 {
+        i32::from(within(0.5, dy, rad))
+    } else {
+        ((diff.sqrt() + 0.5).floor() as i32).clamp(0, n)
+    };
+    while extent < n && within(extent as f32 + 0.5, dy, rad) {
+        extent += 1;
+    }
+    while extent > 0 && !within((extent - 1) as f32 + 0.5, dy, rad) {
+        extent -= 1;
+    }
+    extent
+}
+
 /// A ring `width` thick inside radius `r` in pixels `px` across (as wide as `r`: a disc). `side`:
 /// only the left (-1) or right (1) half; 0 the whole of it.
 pub fn pixel_ring(
@@ -1583,26 +1605,28 @@ pub fn pixel_ring(
     let n = outer.ceil() as i32;
     for row in -n..n {
         let dy = row as f32 + 0.5;
-        let mut start = None;
-        for column in -n..=n {
-            let dx = column as f32 + 0.5;
-            let on = column < n
-                && within(dx, dy, outer)
-                && !within(dx, dy, inner)
-                && (side == 0 || (side < 0) == (dx < 0.0));
-            match (on, start) {
-                (true, None) => start = Some(column),
-                (false, Some(from)) => {
-                    c.art_rect(
-                        x + from as f32 * px,
-                        y + row as f32 * px,
-                        (column - from) as f32 * px,
-                        px,
-                        col,
-                    );
-                    start = None;
-                }
-                _ => {}
+        let out = ring_extent(outer, dy, n);
+        let inn = ring_extent(inner, dy, n);
+        if out <= inn {
+            continue;
+        }
+        let span = |c: &mut Canvas, from: i32, to: i32| {
+            c.art_rect(
+                x + from as f32 * px,
+                y + row as f32 * px,
+                (to - from) as f32 * px,
+                px,
+                col,
+            );
+        };
+        if side == 0 && inn == 0 {
+            span(c, -out, out);
+        } else {
+            if side <= 0 {
+                span(c, -out, -inn);
+            }
+            if side >= 0 {
+                span(c, inn, out);
             }
         }
     }
@@ -1855,6 +1879,38 @@ mod tests {
             }
         }
         assert!(cells > 10_000, "the rings were not empty");
+    }
+
+    #[test]
+    fn pixel_ring_row_spans_match_cell_scan_on_edge_cases() {
+        let bytes = |c: &Canvas| bytemuck::cast_slice::<_, u8>(&c.shapes).to_vec();
+        let exact_cap = 0.5f32.hypot(4.5);
+        for px in [0.25, 0.5, 1.0, 4.0 / 3.0] {
+            for r in [
+                -2.0,
+                0.0,
+                0.3 * px,
+                0.5 * px,
+                0.5f32.hypot(0.5) * px,
+                exact_cap * px,
+                3.5f32.hypot(4.5) * px,
+                (17.5f32.hypot(12.5) - 1e-6) * px,
+                (17.5f32.hypot(12.5) + 1e-6) * px,
+            ] {
+                for width in [-1.0, 0.0, px, r, r + px] {
+                    for side in [-1, 0, 1, 2] {
+                        let (mut fast, mut slow) = (Canvas::default(), Canvas::default());
+                        pixel_ring(&mut fast, [12.3, 45.6], r, width, side, px, [1.0; 4]);
+                        pixel_ring_by_hypot(&mut slow, [12.3, 45.6], r, width, side, px, [1.0; 4]);
+                        assert_eq!(
+                            bytes(&fast),
+                            bytes(&slow),
+                            "r {r} width {width} side {side} px {px}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
