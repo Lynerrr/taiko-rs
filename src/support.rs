@@ -64,49 +64,68 @@ impl<T: Send + 'static> Fetched<T> {
     }
 }
 
+struct SupportData {
+    names: Vec<String>,
+    goal: Option<Goal>,
+}
+
 pub struct Note {
-    goal: Fetched<Goal>,
-    supporters: Fetched<Vec<String>>,
+    data: Fetched<SupportData>,
     pub opened: Instant,
 }
 
 impl Note {
     pub fn open(now: Instant) -> Note {
         Note {
-            goal: Fetched::start(|| fetch_goal().ok().flatten()),
-            supporters: Fetched::start(|| fetch_supporters().ok()),
+            data: Fetched::start(fetch_support),
+            opened: now,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn open_from(supporters_url: String, boosty_url: String, now: Instant) -> Note {
+        Note {
+            data: Fetched::start(move || fetch_support_from(&supporters_url, &boosty_url)),
             opened: now,
         }
     }
 
     pub fn poll(&mut self) {
-        self.goal.poll();
-        self.supporters.poll();
+        self.data.poll();
     }
 
     /// None while loading; Some(None) when there's no gauge to show.
-    fn goal(&self) -> Option<Option<Goal>> {
-        self.goal.get().map(|goal| goal.copied())
+    pub fn goal(&self) -> Option<Option<Goal>> {
+        self.data.get().map(|data| data.and_then(|d| d.goal))
     }
 
     /// Supporters' names, longest-standing first; empty while loading or unreachable.
     pub fn supporters(&self) -> &[String] {
-        self.supporters.get().flatten().map_or(&[], Vec::as_slice)
+        self.data
+            .get()
+            .flatten()
+            .map_or(&[], |data| data.names.as_slice())
     }
 
     /// For the support note's screen goldens, which are Linux only.
     #[cfg(all(test, target_os = "linux"))]
     pub fn with_goal(goal: Option<Goal>, now: Instant) -> Note {
         Note {
-            goal: Fetched::Done(goal),
-            supporters: Fetched::Done(None),
+            data: Fetched::Done(Some(SupportData {
+                names: Vec::new(),
+                goal,
+            })),
             opened: now,
         }
     }
 
     #[cfg(all(test, target_os = "linux"))]
     pub fn with_supporters(mut self, names: &[&str]) -> Note {
-        self.supporters = Fetched::Done(Some(names.iter().map(|n| n.to_string()).collect()));
+        let names = names.iter().map(|n| n.to_string()).collect();
+        match &mut self.data {
+            Fetched::Done(Some(data)) => data.names = names,
+            _ => self.data = Fetched::Done(Some(SupportData { names, goal: None })),
+        }
         self
     }
 }
@@ -133,14 +152,37 @@ pub fn thanks_line(names: &[String], size: f32, room: f32) -> Option<String> {
         .or_else(|| Some(Canvas::fit(size, room, &line(1))))
 }
 
-fn fetch_goal() -> Result<Option<Goal>, String> {
-    crate::offline::internet()?;
+fn fetch_support() -> Option<SupportData> {
+    fetch_support_from(&format!("{WEBSITE}/api/v1/supporters"), GOAL_API)
+}
+
+fn fetch_support_from(supporters_url: &str, boosty_url: &str) -> Option<SupportData> {
+    let names = match fetch_supporters_from(supporters_url) {
+        Ok((names, Some(goal))) => {
+            return Some(SupportData {
+                names,
+                goal: Some(goal),
+            });
+        }
+        Ok((names, None)) => names,
+        Err(_) => Vec::new(),
+    };
+    let goal = fetch_boosty_goal_from(boosty_url).ok().flatten();
+    if names.is_empty() && goal.is_none() {
+        None
+    } else {
+        Some(SupportData { names, goal })
+    }
+}
+
+fn fetch_boosty_goal_from(url: &str) -> Result<Option<Goal>, String> {
+    crate::offline::url(url)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
     let text = agent
-        .get(GOAL_API)
+        .get(url)
         .header(
             "User-Agent",
             concat!("taiko-rs/", env!("CARGO_PKG_VERSION")),
@@ -153,25 +195,43 @@ fn fetch_goal() -> Result<Option<Goal>, String> {
     Ok(parse_goal(&text))
 }
 
-fn fetch_supporters() -> Result<Vec<String>, String> {
-    #[derive(serde::Deserialize)]
-    struct Supporters {
-        names: Vec<String>,
-    }
-    crate::offline::internet()?;
+fn fetch_supporters_from(url: &str) -> Result<(Vec<String>, Option<Goal>), String> {
+    crate::offline::url(url)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
     let text = agent
-        .get(format!("{WEBSITE}/api/v1/supporters"))
+        .get(url)
         .call()
         .map_err(|e| e.to_string())?
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    let list: Supporters = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(list.names)
+    parse_supporters_response(&text).ok_or_else(|| "invalid supporters response".to_string())
+}
+
+/// Parses `{ names, goal? }` from the taiko.rs server; older servers omit `goal`.
+pub fn parse_supporters_response(text: &str) -> Option<(Vec<String>, Option<Goal>)> {
+    #[derive(serde::Deserialize)]
+    struct GoalPayload {
+        raised: f64,
+        target: f64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Supporters {
+        names: Vec<String>,
+        goal: Option<GoalPayload>,
+    }
+    let parsed: Supporters = serde_json::from_str(text).ok()?;
+    let goal = parsed.goal.and_then(|g| {
+        (g.raised.is_finite() && g.target.is_finite() && g.raised >= 0.0 && g.target > 0.0)
+            .then_some(Goal {
+                raised: g.raised,
+                target: g.target,
+            })
+    });
+    Some((parsed.names, goal))
 }
 
 /// The first money goal of Boosty's answer, in dollars.
@@ -369,5 +429,31 @@ mod tests {
             }
             .met()
         );
+    }
+
+    #[test]
+    fn server_supporters_response_reads_names_and_optional_goal() {
+        let with_goal = r#"{"names":["Alice","Bob"],"goal":{"raised":9.67,"target":43.0}}"#;
+        let (names, goal) = parse_supporters_response(with_goal).unwrap();
+        assert_eq!(names, vec!["Alice", "Bob"]);
+        assert_eq!(
+            goal,
+            Some(Goal {
+                raised: 9.67,
+                target: 43.0
+            })
+        );
+
+        let legacy = r#"{"names":["Alice"]}"#;
+        let (names, goal) = parse_supporters_response(legacy).unwrap();
+        assert_eq!(names, vec!["Alice"]);
+        assert_eq!(goal, None);
+
+        let invalid_goal = r#"{"names":["Alice"],"goal":{"raised":-1.0,"target":0.0}}"#;
+        let (names, goal) = parse_supporters_response(invalid_goal).unwrap();
+        assert_eq!(names, vec!["Alice"]);
+        assert_eq!(goal, None);
+
+        assert_eq!(parse_supporters_response("not json"), None);
     }
 }
