@@ -13187,9 +13187,14 @@ impl State {
                 if from == net::GUESSR_NAME {
                     self.toast(text.clone());
                 }
+                let viewing = self.in_lobby()
+                    || (self.social.open
+                        && self.social.row(true) == social::Row::Lobby
+                        && self.social.in_conversation(true));
                 if let Some(s) = &mut self.mp {
                     // Our own lines come back from the room too: they were never unread.
-                    if s.me().is_none_or(|p| p.name != from) {
+                    let mine = s.me().is_some_and(|p| p.name.eq_ignore_ascii_case(&from));
+                    if !mine && !viewing {
                         s.chat_unread += 1;
                     }
                     s.chat.push((from, text));
