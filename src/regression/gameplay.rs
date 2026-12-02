@@ -569,6 +569,38 @@ fn practice_from_the_middle_counts_only_what_is_left() {
 }
 
 #[test]
+fn practice_slice_counts_only_notes_between_start_and_end() {
+    let map = maps::basics().beatmap();
+    let from = map.notes[16].time - 10.0;
+    let to = map.notes[31].time + 10.0;
+    let r = replay(
+        maps::presses(&map, Player::Perfect),
+        &[],
+        scores::new_version(),
+    );
+    let mut g = crate::scores::replay_game(&map, &silent_track(1.0), &r);
+    g.skip_to(from);
+    g.stop_at(to);
+    assert!(
+        g.end_time() <= to,
+        "end_time ({}) must be clamped to stop_at ({to})",
+        g.end_time()
+    );
+    let end = g.end_time() + 2000.0;
+    let mut t = g.time();
+    while t < end {
+        t = (t + 8.0).min(end);
+        g.set_time(t);
+    }
+    let judged = g.stats().great + g.stats().ok + g.stats().miss;
+    assert_eq!(
+        judged, 16,
+        "only notes inside [start, end] are judged (got {judged})"
+    );
+    assert_eq!(g.stats().miss, 0);
+}
+
+#[test]
 fn stats_formulas() {
     let s = crate::game::Stats {
         great: 90,

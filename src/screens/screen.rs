@@ -166,6 +166,10 @@ pub(crate) trait Screen: Any + Send {
     fn song_play(&self) -> Option<(usize, Option<f64>)> {
         None
     }
+    /// Optional practice end timestamp for a song play (`Scene::song_play_end`).
+    fn song_play_end(&self) -> Option<f64> {
+        None
+    }
     /// It is song select itself, or the main menu over it (`Scene::is_select`).
     fn select_screen(&self) -> bool {
         false
@@ -285,6 +289,7 @@ struct Shadow {
     spectating: bool,
     loads_song: bool,
     song_play: Option<(usize, Option<f64>)>,
+    song_play_end: Option<f64>,
     select_screen: bool,
     holds_game: bool,
     calibration: Option<bool>,
@@ -343,6 +348,7 @@ impl Shadow {
             spectating: screen.spectating(),
             loads_song: screen.loads_song(),
             song_play: screen.song_play(),
+            song_play_end: screen.song_play_end(),
             select_screen: screen.select_screen(),
             holds_game: screen.holds_game(),
             calibration: screen.calibration(),
@@ -440,6 +446,9 @@ impl Screen for Shadow {
     }
     fn song_play(&self) -> Option<(usize, Option<f64>)> {
         self.song_play
+    }
+    fn song_play_end(&self) -> Option<f64> {
+        self.song_play_end
     }
     fn select_screen(&self) -> bool {
         self.select_screen
@@ -554,6 +563,11 @@ impl Scene {
     /// play started.
     pub(crate) fn song_play(&self) -> Option<(usize, Option<f64>)> {
         self.screen().and_then(|s| s.song_play())
+    }
+
+    /// Optional practice end timestamp for the active song play (`screens::play::PlayScreen`).
+    pub(crate) fn song_play_end(&self) -> Option<f64> {
+        self.screen().and_then(|s| s.song_play_end())
     }
 
     /// A song is played on it on its own (`screens::play::PlayScreen`).

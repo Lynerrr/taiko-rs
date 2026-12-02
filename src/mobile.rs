@@ -882,6 +882,7 @@ impl State {
         self.online_leaderboard.clear();
         if t < 1.0 {
             let start = c.shapes.len();
+            self.preview.hide_end = self.picking_lobby_map;
             if let Some(clip) = self.preview.draw_panel(
                 c,
                 &self.library,
@@ -897,6 +898,7 @@ impl State {
             ) {
                 self.frame_clip = Some(clip);
             }
+            self.preview.hide_end = false;
             c.clip_since(start, x - 2.0, top - 2.0, w + 4.0, h + 4.0);
         } else {
             self.preview.hide_panel();

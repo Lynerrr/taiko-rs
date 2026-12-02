@@ -1682,6 +1682,9 @@ impl Play {
                     }
                 }
                 Kind::Roll => {
+                    if st.finished() && st.judged_at().is_infinite() {
+                        continue;
+                    }
                     let pop = popup(n);
                     // A fake slider, as stable draws it (owner's test map, 2026-10-28): body right
                     // of the head by its length, cap *left* of it by the same. When the cap reaches

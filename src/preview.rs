@@ -269,8 +269,13 @@ pub struct Preview {
     /// Start point: where the timeline was last scrolled to (song file, map time). Kept while
     /// browsing the difficulties of that song.
     marker: Option<(PathBuf, f64)>,
+    /// Optional practice end point (song file, map time), strictly after `marker` when both are
+    /// set. Cleared on map change or if start moves at/past it.
+    end_marker: Option<(PathBuf, f64)>,
     /// Where the "Play from" button was drawn.
     play_rect: Option<[f32; 4]>,
+    /// Where the "End" / clear-end button beside "Play from" was drawn.
+    end_rect: Option<[f32; 4]>,
     /// Where the autoplay box was drawn (clicking it opens the fullscreen preview).
     box_rect: Option<[f32; 4]>,
     /// Split, where the lane's corridor was last drawn (a plain map's), if it was.
@@ -317,6 +322,8 @@ pub struct Preview {
     pub kiai_effects: bool,
     /// Bare, the lane without its drum (`Config::preview_drum` off).
     pub hide_drum: bool,
+    /// Hide the practice end-marker button (when picking a multiplayer lobby map).
+    pub hide_end: bool,
     pub autoplay: crate::autoplay::Settings,
     /// The selected map's own offset, shown with its details.
     pub map_offset: f64,
@@ -495,6 +502,8 @@ impl Preview {
         self.map_rx.cancel();
         self.map_ticket.cancel();
         self.pending_seek = None;
+        self.marker = None;
+        self.end_marker = None;
     }
 
     /// The entry asked to be shown (tests).
@@ -662,9 +671,10 @@ impl Preview {
         }
         self.owned_background = self.own_background;
         if selected != self.seen {
-            // The start point picked ("Play from") is that map's: another one starts afresh, even
-            // on the same song (another difficulty of the set), and so does going back to it.
+            // The start/end points picked ("Play from") are that map's: another one starts afresh,
+            // even on the same song (another difficulty of the set), and so does going back to it.
             self.marker = None;
+            self.end_marker = None;
             // The first song shown (song select opening) comes with the screen, not on its own.
             let was = self.seen;
             self.seen = selected;
@@ -1049,6 +1059,9 @@ impl Preview {
     pub fn seek(&mut self, t: f64, engine: Option<&Engine>) {
         if let Some(t) = self.seek_music(t, engine) {
             self.marker = self.audio.as_ref().map(|s| (s.path.clone(), t));
+            if self.end_marker.as_ref().is_some_and(|(_, end)| *end <= t) {
+                self.end_marker = None;
+            }
         }
     }
 
@@ -1158,6 +1171,7 @@ impl Preview {
     pub fn hide_panel(&mut self) {
         self.graph_rect = None;
         self.play_rect = None;
+        self.end_rect = None;
     }
 
     /// The map whose music plays, and where it is (map ms).
@@ -1195,6 +1209,50 @@ impl Preview {
             .map(|(_, t)| *t)
     }
 
+    /// The practice end point picked for `e`'s song, if any (always strictly after `marker`).
+    pub fn end_marker(&self, e: &Entry) -> Option<f64> {
+        let end = self
+            .end_marker
+            .as_ref()
+            .filter(|(p, _)| *p == audio_path(e))
+            .map(|(_, t)| *t)?;
+        if self.marker(e).is_some_and(|start| end <= start) {
+            return None;
+        }
+        Some(end)
+    }
+
+    /// Sets the practice end marker for `e` at map time `t` (clamped to the timeline).
+    /// Clears it instead if `t` is at or before the start marker (or `<= 0` when no start marker
+    /// is set).
+    pub fn set_end_marker(&mut self, e: &Entry, t: f64) -> Option<f64> {
+        let clamped = if self.timeline.1 > self.timeline.0 {
+            t.clamp(self.timeline.0.max(0.0), self.timeline.1)
+        } else {
+            t.max(0.0)
+        };
+        let min = self.marker(e).unwrap_or(0.0);
+        if !clamped.is_finite() || clamped <= min {
+            self.end_marker = None;
+            return None;
+        }
+        self.end_marker = Some((audio_path(e), clamped));
+        Some(clamped)
+    }
+
+    /// Sets the practice end marker for `e` to the current preview playhead time (if past start).
+    pub fn set_end_marker_at_playhead(&mut self, e: &Entry) -> Option<f64> {
+        let now = self
+            .pending_seek
+            .or_else(|| self.game.as_ref().map(|g| g.time()))?;
+        self.set_end_marker(e, now)
+    }
+
+    /// Clears any active practice end marker.
+    pub fn clear_end_marker(&mut self) {
+        self.end_marker = None;
+    }
+
     /// A point of the screen (virtual units) in the units the panel was drawn in.
     fn drawn_at(&self, x: f32, y: f32) -> (f32, f32) {
         let k = if self.drawn_scale > 0.0 {
@@ -1214,6 +1272,12 @@ impl Preview {
     pub fn play_button_at(&self, x: f32, y: f32) -> bool {
         let (x, y) = self.drawn_at(x, y);
         self.play_rect
+            .is_some_and(|[bx, by, bw, bh]| x >= bx && x <= bx + bw && y >= by && y <= by + bh)
+    }
+
+    pub fn end_button_at(&self, x: f32, y: f32) -> bool {
+        let (x, y) = self.drawn_at(x, y);
+        self.end_rect
             .is_some_and(|[bx, by, bw, bh]| x >= bx && x <= bx + bw && y >= by && y <= by + bh)
     }
 
@@ -1341,11 +1405,13 @@ impl Preview {
     ) {
         self.graph_rect = None;
         self.play_rect = None;
+        self.end_rect = None;
         let loaded = self.map.as_ref().filter(|(mi, ..)| Some(*mi) == self.seen);
         let (Some((_, _, _, graph)), Some(game)) = (loaded, self.game.as_ref()) else {
             return;
         };
         let marker = self.marker(e);
+        let end_marker = self.end_marker(e);
         // The playhead goes where it was sent at once, not when the music gets there.
         self.timeline = draw_graph(
             c,
@@ -1354,22 +1420,29 @@ impl Preview {
             self.pending_seek.unwrap_or(game.time()),
             e.meta.preview_time,
             marker,
+            end_marker,
             boxed,
         );
         self.graph_rect = Some(rect);
         self.drawn_in(c);
-        self.play_rect = if button.is_some() || hint {
+        let allow_end =
+            !self.hide_end && button.is_some_and(|(verb, _)| verb != "Start the match from");
+        let (play_rect, end_rect) = if button.is_some() || hint {
             draw_play_button(
                 c,
                 rect[0] + rect[2] / 2.0,
                 rect[1] + rect[3] + 17.0,
                 marker,
+                end_marker,
                 button,
+                allow_end,
                 hint,
             )
         } else {
-            None
+            (None, None)
         };
+        self.play_rect = play_rect;
+        self.end_rect = end_rect;
         // The same slack as `time_at`.
         c.hit(
             rect[0] - 2.0,
@@ -1379,6 +1452,9 @@ impl Preview {
             Hit::Preview,
         );
         if let Some([x, y, w, h]) = self.play_rect {
+            c.hit(x, y, w, h, Hit::Preview);
+        }
+        if let Some([x, y, w, h]) = self.end_rect {
             c.hit(x, y, w, h, Hit::Preview);
         }
     }
@@ -1405,10 +1481,46 @@ impl Preview {
         Some(((bx + bw / 2.0 + self.drawn_left) * k, (by + bh / 2.0) * k))
     }
 
+    /// Centre of the preview's End / clear-end button in standard virtual units.
+    #[cfg(test)]
+    pub fn end_button_virtual(&self) -> Option<(f32, f32)> {
+        let [bx, by, bw, bh] = self.end_rect?;
+        let k = if self.drawn_scale > 0.0 {
+            self.drawn_scale
+        } else {
+            1.0
+        };
+        Some(((bx + bw / 2.0 + self.drawn_left) * k, (by + bh / 2.0) * k))
+    }
+
+    /// Difficulty timeline bounds in standard virtual units (for tests).
+    #[cfg(test)]
+    pub fn graph_rect_virtual(&self) -> Option<[f32; 4]> {
+        let [gx, gy, gw, gh] = self.graph_rect?;
+        let k = if self.drawn_scale > 0.0 {
+            self.drawn_scale
+        } else {
+            1.0
+        };
+        Some([(gx + self.drawn_left) * k, gy * k, gw * k, gh * k])
+    }
+
     /// Loads `library[i]` synchronously with a start marker at `at` ms so headless tests
     /// without an audio device can draw and click the preview's Play button.
     #[cfg(test)]
     pub fn prime_with_marker(&mut self, library: &[Entry], i: usize, at: f64) {
+        self.prime_with_markers(library, i, Some(at), None);
+    }
+
+    /// Loads `library[i]` synchronously with optional start and end markers for headless tests.
+    #[cfg(test)]
+    pub fn prime_with_markers(
+        &mut self,
+        library: &[Entry],
+        i: usize,
+        from: Option<f64>,
+        to: Option<f64>,
+    ) {
         let map = crate::beatmap::load(&library[i].path).expect("load preview map");
         self.seen = Some(i);
         self.requested = Some(i);
@@ -1420,7 +1532,11 @@ impl Preview {
             Details::of(&map),
             crate::difficulty::analyze(&map),
         ));
-        self.marker = Some((audio_path(&library[i]), at));
+        let audio = audio_path(&library[i]);
+        self.marker = from.map(|t| (audio.clone(), t));
+        self.end_marker = to
+            .filter(|&e| from.is_none_or(|s| e > s))
+            .map(|t| (audio, t));
     }
 
     /// Split, where the lane's corridor was last drawn, if it was.
@@ -2263,6 +2379,7 @@ impl Preview {
         };
         self.graph_rect = None;
         self.play_rect = None;
+        self.end_rect = None;
         self.box_rect = None;
         self.corridor = None;
         let Some(i) = self.seen.filter(|&i| i < library.len()) else {
@@ -2448,8 +2565,8 @@ impl Preview {
         let preview_h = band_h * k;
         let h = head + preview_h + after_box;
         // Bare, the panel ends under what's on it: the room for "Play from" under the timeline
-        // only once a start point is picked (it grows into it).
-        let tail = if self.bare && self.marker(e).is_none() {
+        // only once a start or end point is picked (it grows into it).
+        let tail = if self.bare && self.marker(e).is_none() && self.end_marker(e).is_none() {
             PLAY_FROM_ROOM
         } else {
             0.0
@@ -2614,6 +2731,7 @@ impl Preview {
         if split.is_some() && split_lane.is_none() {
             self.graph_rect = None;
             self.play_rect = None;
+            self.end_rect = None;
             if let Some(at) = od_hovered {
                 let windows = crate::game::Windows::for_map(
                     &e.meta,
@@ -2700,6 +2818,7 @@ impl Preview {
             if !playing {
                 self.graph_rect = None;
                 self.play_rect = None;
+                self.end_rect = None;
             }
             if self.bare {
                 // Nothing behind it to cover it with: it fades in itself.
@@ -2716,6 +2835,7 @@ impl Preview {
         } else {
             self.graph_rect = None;
             self.play_rect = None;
+            self.end_rect = None;
         }
         // What's over the panel goes last, on the way out with a lane or without.
         let tip = od_hovered.map(|at| {
@@ -3243,6 +3363,7 @@ fn fmt_time(ms: f64) -> String {
 /// Difficulty timeline like lazer's song progress graph: strain bars over the map's length,
 /// kiai tinted, the preview point marked, and a playhead. Returns the time range it spans.
 /// `boxed`: in a box of its own, else its bars bare over what's behind them.
+#[allow(clippy::too_many_arguments)]
 fn draw_graph(
     c: &mut Canvas,
     g: &Graph,
@@ -3250,6 +3371,7 @@ fn draw_graph(
     now: f64,
     preview_at: f64,
     marker: Option<f64>,
+    end_marker: Option<f64>,
     boxed: bool,
 ) -> (f64, f64) {
     let (t0, t1) = (g.start.min(0.0).max(g.start - 2000.0), g.end);
@@ -3348,6 +3470,14 @@ fn draw_graph(
         let px = x_of(preview_at);
         c.rect(line(px, 1.0), y + 1.0, 1.0, 5.0, rgba(0x86E05A, 1.0));
     }
+    if let Some(em) = end_marker {
+        // Highlight the selected practice slice [start, end] on the timeline.
+        let sx = x_of(marker.unwrap_or(t0));
+        let ex = x_of(em);
+        if ex > sx {
+            c.rect(sx, y + 1.0, ex - sx, h - 2.0, rgba(MARKER, 0.14));
+        }
+    }
     if let Some(m) = marker {
         // The picked start point: a blue line with a little flag.
         // The flag points right, or left where there's no room for it before the end.
@@ -3359,6 +3489,14 @@ fn draw_graph(
             mx - 6.0
         };
         c.rect(flag, y - 3.0, 6.0, 4.5, rgba(MARKER, 1.0));
+    }
+    if let Some(em) = end_marker {
+        // The picked end point: a coral line with a little flag pointing inward (left), or right
+        // where there's no room for it at the left edge.
+        let ex = line(x_of(em), 1.5);
+        c.rect(ex, y - 3.0, 1.5, h + 6.0, rgba(END_MARKER, 1.0));
+        let flag = if ex - 6.0 >= x { ex - 6.0 } else { ex + 1.5 };
+        c.rect(flag, y - 3.0, 6.0, 4.5, rgba(END_MARKER, 1.0));
     }
     let hx = x_of(now);
     // Bare, the playhead is a plain line of the bars' ink, as tall as they are: no glow round
@@ -3397,6 +3535,7 @@ fn draw_graph(
 }
 
 pub const MARKER: u32 = 0x4fb4ff;
+pub const END_MARKER: u32 = crate::style::DANGER;
 
 /// A difficulty bar's colour for strain `v` (0..1): cool blue for easy parts, through yellow,
 /// to red at the peaks.
@@ -3414,38 +3553,61 @@ pub fn strain_colour(v: f32) -> u32 {
     }
 }
 
-/// "<verb> 1:23" under the timeline once a start point is picked (else a hint, when `show_hint`).
-/// `button` is (verb, key hint); None shows no button (only the host picks a match's start).
-/// Returns the button's rect.
+/// "<verb> 1:23" (or "Play 1:00 - 1:23" when an end point is set) under the timeline once a
+/// practice point is picked (else a hint, when `show_hint`). `button` is (verb, key hint); None
+/// shows no button (only the host picks a match's start). Returns `(play_rect, end_rect)`.
+#[allow(clippy::too_many_arguments)]
 fn draw_play_button(
     c: &mut Canvas,
     cx: f32,
     y: f32,
     marker: Option<f64>,
+    end_marker: Option<f64>,
     button: Option<(&str, &str)>,
+    allow_end: bool,
     show_hint: bool,
-) -> Option<[f32; 4]> {
-    let (Some(t), Some((verb, hint))) = (marker, button) else {
+) -> (Option<[f32; 4]>, Option<[f32; 4]>) {
+    let Some((verb, hint)) = button else {
         if !show_hint {
-            return None;
+            return (None, None);
         }
         let text = if crate::mobile::active() {
             "tap or drag to scroll"
-        } else if button.is_some() {
-            "click / drag / wheel to scroll - play from where you stop"
         } else {
             "click / drag / wheel to scroll"
         };
         c.text_centered(cx, y + 4.0, 6.0, rgba(0x6f6f86, 1.0), text);
-        return None;
+        return (None, None);
     };
-    let label = format!("{verb} {}", fmt_time(t));
+    let label = match (marker, end_marker) {
+        (Some(s), Some(e)) => format!("Play {} - {}", fmt_time(s), fmt_time(e)),
+        (None, Some(e)) => format!("Play to {}", fmt_time(e)),
+        (Some(s), None) => format!("{verb} {}", fmt_time(s)),
+        (None, None) => {
+            if !show_hint {
+                return (None, None);
+            }
+            let text = if crate::mobile::active() {
+                "tap or drag to scroll"
+            } else {
+                "click / drag / wheel to scroll - play from where you stop"
+            };
+            c.text_centered(cx, y + 4.0, 6.0, rgba(0x6f6f86, 1.0), text);
+            return (None, None);
+        }
+    };
     let (lw, hw) = (
         Canvas::text_width(8.0, &label),
         Canvas::text_width(6.0, hint),
     );
     let bw = 14.0 + 10.0 + lw + 10.0 + hw + 10.0;
-    let (bx, bh) = (cx - bw / 2.0, 17.0);
+    let end_btn = allow_end.then(|| {
+        let end_label = if end_marker.is_some() { "x" } else { "End" };
+        let ew = Canvas::text_width(7.0, end_label) + 12.0;
+        (end_label, ew)
+    });
+    let total_w = bw + end_btn.map_or(0.0, |(_, ew)| 6.0 + ew);
+    let (bx, bh) = (cx - total_w / 2.0, 17.0);
     c.round_rect(
         [bx, y],
         [bw, bh],
@@ -3473,7 +3635,26 @@ fn draw_play_button(
         rgba(0x9ac8f0, 1.0),
         hint,
     );
-    Some([bx, y, bw, bh])
+    let end_rect = end_btn.map(|(end_label, ew)| {
+        let ex = bx + bw + 6.0;
+        let (fill, edge, ink) = if end_marker.is_some() {
+            (
+                rgba(0x3a1c22, 1.0),
+                rgba(END_MARKER, 1.0),
+                rgba(0xffc0c0, 1.0),
+            )
+        } else {
+            (
+                rgba(crate::style::tone::CONTROL, 1.0),
+                rgba(END_MARKER, 0.85),
+                rgba(0xf0d8d8, 1.0),
+            )
+        };
+        c.round_rect([ex, y], [ew, bh], 5.0, fill, edge, 1.0);
+        c.text_centered(ex + ew / 2.0, y + 5.5, 7.0, ink, end_label);
+        [ex, y, ew, bh]
+    });
+    (Some([bx, y, bw, bh]), end_rect)
 }
 
 /// The lane's band (top, bottom; virtual units): all the autoplay box shows of a plain map.
@@ -4112,7 +4293,7 @@ mod beat_tests {
             // The playhead, the preview point and the start point at the start, then at the end.
             for (now, at) in [(0.0, 0.0), (10_000.0, 10_000.0)] {
                 let mut c = Canvas::default();
-                draw_graph(&mut c, &g, rect, now, at, Some(at), boxed);
+                draw_graph(&mut c, &g, rect, now, at, Some(at), None, boxed);
                 for sh in &c.shapes {
                     let (l, r) = (sh.center[0] - sh.half[0], sh.center[0] + sh.half[0]);
                     assert!(
@@ -4400,5 +4581,101 @@ mod held_tests {
         }
         assert!(p.game.is_some(), "the map read again");
         assert_eq!(p.held_time(), Some(5_000.0), "still where it stood");
+    }
+}
+
+#[cfg(test)]
+mod end_marker_tests {
+    use super::*;
+
+    #[test]
+    fn end_marker_sets_clamps_clears_and_resets_on_map_change() {
+        let map = beatmap::calibration_map(500.0, 4, 16);
+        let mut meta2 = map.meta.clone();
+        meta2.version = "Other".into();
+        let library = [
+            Entry::new(PathBuf::from("/nonexistent/a.osu"), map.meta.clone()),
+            Entry::new(PathBuf::from("/nonexistent/b.osu"), meta2),
+        ];
+        let mut p = Preview {
+            seen: Some(0),
+            requested: Some(0),
+            ready_for: Some(0),
+            game: Some(new_preview_game(&map, 1.0)),
+            map: Some((0, map.clone(), Details::of(&map), difficulty::analyze(&map))),
+            marker: Some((audio_path(&library[0]), 1000.0)),
+            timeline: (0.0, 10_000.0),
+            ..Default::default()
+        };
+
+        // Setting end > start succeeds and clamps to timeline end.
+        assert_eq!(p.set_end_marker(&library[0], 5000.0), Some(5000.0));
+        assert_eq!(p.end_marker(&library[0]), Some(5000.0));
+        assert_eq!(p.set_end_marker(&library[0], 25_000.0), Some(10_000.0));
+        assert_eq!(p.end_marker(&library[0]), Some(10_000.0));
+
+        // Setting end <= start clears the end marker.
+        assert_eq!(p.set_end_marker(&library[0], 1000.0), None);
+        assert_eq!(p.end_marker(&library[0]), None);
+        assert_eq!(p.set_end_marker(&library[0], 500.0), None);
+        assert_eq!(p.end_marker(&library[0]), None);
+
+        // Drawing with both markers exposes both Play and End/clear buttons in solo mode,
+        // and hides the End button in lobby mode.
+        assert_eq!(p.set_end_marker(&library[0], 6000.0), Some(6000.0));
+        let mut c = Canvas::default();
+        c.clear(853.3);
+        p.draw_panel(
+            &mut c,
+            &library,
+            500.0,
+            40.0,
+            340.0,
+            400.0,
+            1.0,
+            None,
+            Some(("Play from", "Shift+Enter")),
+            None,
+            None,
+        );
+        assert!(p.play_rect.is_some(), "play button drawn");
+        assert!(p.end_rect.is_some(), "clear-end button drawn");
+        let (ex, ey) = p.end_button_virtual().expect("end button virtual coords");
+        assert!(p.end_button_at(ex, ey));
+
+        c.clear(853.3);
+        p.draw_panel(
+            &mut c,
+            &library,
+            500.0,
+            40.0,
+            340.0,
+            400.0,
+            1.0,
+            None,
+            Some(("Start the match from", "Enter")),
+            None,
+            None,
+        );
+        assert!(p.play_rect.is_some(), "lobby play button drawn");
+        assert!(p.end_rect.is_none(), "no end button in lobby preview");
+
+        // Clearing works explicitly, and end-only (no start marker) works for t > 0.
+        p.clear_end_marker();
+        assert_eq!(p.end_marker(&library[0]), None);
+        p.marker = None;
+        assert_eq!(p.set_end_marker(&library[0], 0.0), None);
+        assert_eq!(p.set_end_marker(&library[0], 4000.0), Some(4000.0));
+        assert_eq!(p.end_marker(&library[0]), Some(4000.0));
+
+        // Switching maps clears both start and end markers, and going back stays cleared.
+        p.marker = Some((audio_path(&library[0]), 1000.0));
+        let now = Instant::now();
+        p.update(now, &library, Some(1), None, true, true, 0.0, (1.0, false));
+        assert_eq!(p.marker(&library[0]), None);
+        assert_eq!(p.end_marker(&library[0]), None);
+        p.update(now, &library, Some(0), None, true, true, 0.0, (1.0, false));
+        assert_eq!(p.marker(&library[0]), None);
+        assert_eq!(p.end_marker(&library[0]), None);
     }
 }

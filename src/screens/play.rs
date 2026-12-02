@@ -266,14 +266,22 @@ pub(crate) struct PlayScreen {
     pub(crate) entry: usize,
     /// Where the play started (map time), None: from the start.
     pub(crate) from: Option<f64>,
+    /// Optional practice end timestamp (map time), None: to the end.
+    pub(crate) to: Option<f64>,
     pub(crate) out: Out,
 }
 
 impl PlayScreen {
+    #[cfg(test)]
     pub(crate) fn scene(entry: usize, from: Option<f64>) -> Scene {
+        Self::scene_slice(entry, from, None)
+    }
+
+    pub(crate) fn scene_slice(entry: usize, from: Option<f64>, to: Option<f64>) -> Scene {
         Scene::Other(Box::new(PlayScreen {
             entry,
             from,
+            to,
             out: Out::default(),
         }))
     }
@@ -323,6 +331,10 @@ impl Screen for PlayScreen {
 
     fn song_play(&self) -> Option<(usize, Option<f64>)> {
         Some((self.entry, self.from))
+    }
+
+    fn song_play_end(&self) -> Option<f64> {
+        self.to
     }
 
     fn holds_game(&self) -> bool {
@@ -624,6 +636,7 @@ impl Screen for PlayScreen {
         if done
             && game.record()
             && self.from.is_none()
+            && self.to.is_none()
             && !state.auto
             && game.replay().is_none()
             && state.editor_back.is_none()
@@ -657,7 +670,7 @@ impl Screen for PlayScreen {
                 marathon_auto_saved = state.journey.playing_cached.is_none();
             }
             let game = state.play.as_deref_mut()?;
-            let title = results_title(&game.map().meta, self.from);
+            let title = results_title(&game.map().meta, self.from, self.to);
             let failed = game.failed();
             if game.failed_early() {
                 if let Some(a) = &state.audio {
@@ -720,8 +733,8 @@ impl Screen for PlayScreen {
                 Some("mods being reworked give no pp for now")
             } else if failed {
                 Some("failed plays get no pp")
-            } else if self.from.is_some() {
-                Some("plays from a start point get no pp")
+            } else if self.from.is_some() || self.to.is_some() {
+                Some("practice plays get no pp")
             } else if map_gives_pp(
                 &state.library[self.entry],
                 &state.pp_verdict,
@@ -790,12 +803,13 @@ impl Screen for PlayScreen {
                         results.no_pp = Some("the map couldn't be rated");
                     }
                     // What the secret medals look for in a whole play.
-                    if self.from.is_none() && !game.mods().unranked() {
+                    if self.from.is_none() && self.to.is_none() && !game.mods().unranked() {
                         crate::ura::whole_play(&state.cfg, replay.accuracy);
                     }
                     // Whole plays go to the online leaderboards too, when logged in; TJA charts'
                     // only to a server with TJA boards, else they stay on this computer.
                     if self.from.is_none()
+                        && self.to.is_none()
                         && !state.cfg.online_token.is_empty()
                         && !game.mods().unranked()
                         && (!e.is_tja() || state.tja_boards)
@@ -915,10 +929,11 @@ impl Screen for PlayScreen {
                 });
                 return Some(state.marathon_after_play(play, failed));
             }
-            return Some(ResultsScreen::scene(
+            return Some(ResultsScreen::scene_slice(
                 Box::new(results),
                 self.entry,
                 self.from,
+                self.to,
             ));
         }
         None
