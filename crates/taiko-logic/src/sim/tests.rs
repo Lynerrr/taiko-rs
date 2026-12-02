@@ -1946,3 +1946,67 @@ fn gameplay_and_replay_record_key_presses_and_alternation() {
     let rate = g.stats.alternation_rate().expect("4 presses");
     assert!((rate - 200.0 / 3.0).abs() < 1e-9);
 }
+
+#[test]
+fn seeking_autoplay_back_and_forth_lands_on_the_same_state() {
+    let mut g = game();
+    let mut mods = Mods::default();
+    mods.toggle(Mod::Autoplay);
+    g.set_mods(mods);
+    let (start, end) = g.span();
+    let mid = (start + end) / 2.0;
+
+    g.seek(mid, None, 0.0);
+    let at_mid = (
+        g.stats.great,
+        g.stats.ok,
+        g.stats.miss,
+        g.stats.score,
+        g.stats.combo,
+    );
+    assert!(at_mid.0 > 0, "autoplay hit notes before mid");
+    assert_eq!(at_mid.1, 0, "autoplay has no oks");
+    assert_eq!(at_mid.2, 0, "autoplay has no misses");
+    assert!(at_mid.3 > 0 && at_mid.4 > 0);
+
+    g.seek(end, None, 0.0);
+    assert!(g.stats.score > at_mid.3);
+    assert_eq!(
+        g.stats.miss, 0,
+        "seeking forward in autoplay misses nothing"
+    );
+
+    // Back to the middle: rebuilt from the start, same as getting there directly.
+    g.seek(mid, None, 0.0);
+    assert_eq!(
+        (
+            g.stats.great,
+            g.stats.ok,
+            g.stats.miss,
+            g.stats.score,
+            g.stats.combo,
+        ),
+        at_mid
+    );
+    assert_eq!(g.time, mid);
+
+    g.seek(start - 10_000.0, None, 0.0);
+    assert_eq!((g.stats.score, g.stats.miss, g.time), (0, 0, start));
+}
+
+#[test]
+fn autoplay_does_not_hit_while_held() {
+    let mut g = game();
+    let mut mods = Mods::default();
+    mods.toggle(Mod::Autoplay);
+    g.set_mods(mods);
+    let first = g.map.notes[0].time;
+    g.time = first + 10.0;
+    g.toggle_held(None);
+    g.autoplay(None);
+    assert_eq!(g.stats.great, 0, "held autoplay does not hit notes");
+
+    g.toggle_held(None);
+    g.autoplay(None);
+    assert!(g.stats.great > 0, "resumed autoplay hits notes");
+}

@@ -2210,6 +2210,14 @@ impl State {
         self.test_auto = !self.test_auto;
         game.set_mods(Self::test_mods(self.test_auto));
         game.view.banner = Some(Self::test_banner(self.test_auto));
+        if !self.test_auto {
+            if game.held() {
+                game.toggle_held(sound(&self.audio));
+            }
+            self.replay_scrub = None;
+            self.replay_bar = None;
+            self.replay_speed_wanted = 1.0;
+        }
     }
 
     /// Back to the editor a test play came from, as it was left.
@@ -6830,8 +6838,28 @@ impl State {
         true
     }
 
-    /// Replays: seeks to the timeline position under the pointer, if it's on the timeline.
-    /// `grabbed` (dragging along it) takes any height, so the pointer can wander off the bar.
+    /// Whether a song play is watched rather than played live (a replay or autoplay), so it gets
+    /// the timeline bar, Space pause/resume, arrow seeking and speed controls.
+    pub(crate) fn watching_play(&self, game: &Game) -> bool {
+        game.replay().is_some() || self.auto || game.mods().has(mods::Mod::Autoplay)
+    }
+
+    /// Replays and autoplay: seeks the current play to map time `t`.
+    pub(crate) fn seek_play(&mut self, t: f64) {
+        let Some(game) = self.play.as_deref_mut() else {
+            return;
+        };
+        if game.replay().is_none() && (self.auto || game.mods().has(mods::Mod::Autoplay)) {
+            game.set_autoplay_style(self.cfg.autoplay);
+            game.seek_autoplay(t, sound(&self.audio), self.play_offset);
+        } else {
+            game.seek(t, sound(&self.audio), self.play_offset);
+        }
+    }
+
+    /// Replays and autoplay: seeks to the timeline position under the pointer, if it's on the
+    /// timeline. `grabbed` (dragging along it) takes any height, so the pointer can wander off the
+    /// bar.
     fn replay_seek_to_pointer(&mut self, grabbed: bool) -> bool {
         let Some([x, y, w, h]) = self.replay_bar else {
             return false;
@@ -6840,12 +6868,12 @@ impl State {
         if !grabbed && !(vx >= x - 6.0 && vx <= x + w + 6.0 && vy >= y && vy <= y + h) {
             return false;
         }
-        let (true, Some(game)) = (self.scene.is_play(), self.play.as_deref_mut()) else {
+        let (true, Some(game)) = (self.scene.is_play(), self.play.as_deref()) else {
             return false;
         };
         let (start, end) = game.span();
         let t = start + ((vx - x) / w.max(1.0)).clamp(0.0, 1.0) as f64 * (end - start);
-        game.seek(t, sound(&self.audio), self.play_offset);
+        self.seek_play(t);
         true
     }
 
@@ -7354,7 +7382,7 @@ impl State {
         match &self.scene {
             Scene::Other(s) if s.song_play().is_some() => self
                 .game()
-                .is_some_and(|game| game.paused().is_none() && game.replay().is_none()),
+                .is_some_and(|game| game.paused().is_none() && !self.watching_play(game)),
             Scene::Other(s) if s.holds_game() => {
                 self.game().is_some_and(|game| game.paused().is_none())
             }

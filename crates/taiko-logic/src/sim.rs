@@ -1903,7 +1903,9 @@ impl Game {
             self.paused.is_none() && self.resuming.is_none() && !self.held && self.failed.is_none();
         if !running {
             self.auto_sched.clear();
-        } else if let Some(a) = audio.filter(|_| !self.mute_hits) {
+            return;
+        }
+        if let Some(a) = audio.filter(|_| !self.mute_hits) {
             // The hitsound goes into the stream where its note is in the music: that moment is
             // `latency` ahead of what's audible now (and the clock), plus a buffer and a frame.
             let lead = a.latencies_ms().0 + AUTO_SOUND_LEAD_MS;
@@ -2283,15 +2285,40 @@ impl Game {
         self.skip_to(t);
     }
 
-    /// Replays: jumps to map time `t`, backwards or forwards. Everything before `t` is judged
-    /// again, silently, from the recorded presses, and the music carries on from there.
+    /// Replays and autoplay: jumps to map time `t`, backwards or forwards. Everything before `t`
+    /// is judged again, silently, from the recorded presses (or autoplay), and the music carries
+    /// on from there.
     pub fn seek(&mut self, t: f64, audio: Option<&dyn Audio>, offset: f64) {
+        if self.replay.is_none() && self.mods.has(Mod::Autoplay) {
+            self.seek_autoplay(t, audio, offset);
+            return;
+        }
         let t = t.clamp(self.start, self.end_time);
         if t < self.time {
             self.rewind();
         }
         self.offset = offset;
         self.set_time(t);
+        self.last_frame_time = t;
+        let target = self.speed.track(t) + offset;
+        self.drop_scheduled();
+        if let Some(a) = audio {
+            a.seek(target);
+        }
+        self.clock = GameClock::new(target, audio.is_some());
+        self.raw_time = target;
+    }
+
+    /// Autoplay: jumps to map time `t`, backwards or forwards. Everything before `t` is autoplayed
+    /// silently so score, combo and accuracy match playing up to `t`, and the music carries on
+    /// from there.
+    pub fn seek_autoplay(&mut self, t: f64, audio: Option<&dyn Audio>, offset: f64) {
+        let t = t.clamp(self.start, self.end_time);
+        if t < self.time {
+            self.rewind();
+        }
+        self.offset = offset;
+        self.set_time_autoplay(t);
         let target = self.speed.track(t) + offset;
         self.drop_scheduled();
         if let Some(a) = audio {
@@ -2698,6 +2725,88 @@ impl Game {
         self.pick_branches(t);
         self.play_combo_break(None);
         self.play_scares(None);
+    }
+
+    /// Autoplay without audio: jumps to map time `t` (forwards only), autoplaying every object up
+    /// to `t` silently.
+    pub fn set_time_autoplay(&mut self, t: f64) {
+        self.time = t;
+        self.raw_time = self.speed.track(t) + self.offset;
+        if self.failed.is_some() {
+            return;
+        }
+        self.feed_autoplay(t);
+        self.expire(t);
+        self.pick_branches(t);
+        self.play_combo_break(None);
+        self.play_scares(None);
+        self.last_frame_time = t;
+    }
+
+    fn feed_autoplay(&mut self, upto: f64) {
+        let len = self.map.notes.len();
+        for i in self.cursor..len {
+            let time = self.map.notes[i].time;
+            if time > upto {
+                break;
+            }
+            self.pick_branches(time);
+            let kind = self.map.notes[i].kind;
+            let judged = self.map.notes[i].judged();
+            let tiny = self.map.notes[i].tiny;
+            let end_time = self.map.notes[i].end_time;
+            let spacing = self.map.notes[i].tick_spacing;
+            match kind {
+                Kind::Don | Kind::Kat if self.state[i].judged.is_none() && judged => {
+                    for (j, key) in self.auto_keys()[i].clone().into_iter().enumerate() {
+                        self.auto_hit(key, time, None, (i, j));
+                    }
+                }
+                Kind::Roll if !self.state[i].finished && !tiny && !self.roll_over_notes(i) => {
+                    let limit = upto.min(end_time);
+                    let ticks = self.state[i].ticks.len();
+                    for k in 0..ticks {
+                        let tick_t = time + k as f64 * spacing;
+                        if tick_t > limit {
+                            break;
+                        }
+                        if !self.state[i].ticks[k] {
+                            let key = crate::autoplay::roll_key(k, self.autoplay_style.left_handed);
+                            self.auto_hit(key, tick_t, None, (i, k));
+                        }
+                    }
+                }
+                Kind::Swell if !self.state[i].finished => {
+                    let limit = self
+                        .map
+                        .notes
+                        .get(i + 1)
+                        .map_or(upto.min(end_time), |next| {
+                            upto.min(end_time).min(next.time - 1.0)
+                        });
+                    let mut press_t = time.max(
+                        self.presses
+                            .iter()
+                            .copied()
+                            .fold(f64::NEG_INFINITY, f64::max)
+                            + 41.0,
+                    );
+                    while !self.state[i].finished && press_t <= limit {
+                        let next_kat = self.state[i].last_was_kat != Some(true);
+                        if self.note_under_swell(press_t, Some(next_kat)).is_none() {
+                            self.auto_hit(
+                                if next_kat { 0 } else { 1 },
+                                press_t,
+                                None,
+                                (i, usize::MAX),
+                            );
+                        }
+                        press_t += 41.0;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The last moment anything happens in the map (map ms).
