@@ -3212,16 +3212,16 @@ pub(super) fn skin_lane(c: &mut Canvas, x: f32, w: f32, tint: [f32; 4], glow: f3
     true
 }
 /// The hit target: the skin's (osu!'s approach circle, and its big circle faintly round it, as
-/// see-through as lazer has them) or the built-in rings.
+/// see-through as lazer has them, never bigger than the notes) or the built-in rings.
 pub(super) fn draw_hit_target(c: &mut Canvas) {
-    let big = c.sprite(
+    let big = c.sprite_within(
         Sprite::HitTargetBig,
         HIT_X,
         LANE_Y,
         BIG_R,
         rgba(WHITE, 0.22),
     );
-    let ring = c.sprite(Sprite::HitTarget, HIT_X, LANE_Y, NOTE_R, rgba(WHITE, 0.47));
+    let ring = c.sprite_within(Sprite::HitTarget, HIT_X, LANE_Y, NOTE_R, rgba(WHITE, 0.47));
     if !big && !ring {
         c.circle(
             HIT_X,

@@ -1214,6 +1214,37 @@ fn songs_folder_is_saved_scanned_and_found_inside_an_install() {
 }
 
 #[test]
+fn picking_the_same_songs_folder_again_keeps_the_list_and_the_running_scan() {
+    let _turn = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    let install = std::env::temp_dir().join(format!("taiko-rs-same-songs-{}", std::process::id()));
+    let songs = install.join("Songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    let mut s = layout_tests::state();
+    s.poll_scan();
+    assert!(!s.library.is_empty());
+    s.set_songs_folder(Some(songs.clone())).unwrap();
+    let running = s
+        .scan
+        .as_ref()
+        .map(|(_, progress)| progress.clone())
+        .unwrap();
+    s.set_songs_folder(Some(songs.clone())).unwrap();
+    let still = &s.scan.as_ref().unwrap().1;
+    assert!(Arc::ptr_eq(&running, still), "the running scan goes on");
+
+    s.scan = None;
+    s.set_songs_folder(Some(songs.clone())).unwrap();
+    assert!(s.scan.is_some());
+    assert!(
+        s.scan_checking,
+        "the list stays up while it's looked at again"
+    );
+    assert!(!s.library.is_empty());
+    s.set_songs_folder(None).unwrap();
+    let _ = std::fs::remove_dir_all(&install);
+}
+
+#[test]
 fn typed_note_colours_become_your_own_keeping_the_other() {
     let mut s = layout_tests::state();
     s.cfg.note_colours = multiverse::Colours {

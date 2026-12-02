@@ -360,7 +360,19 @@ impl WatchView {
 
 struct Toast {
     text: String,
-    until: Instant,
+    lasts: Duration,
+    /// Set by the first frame that draws it, by that frame's clock: the one it's checked against.
+    until: Option<Instant>,
+}
+
+impl Toast {
+    fn new(text: String, lasts: Duration) -> Toast {
+        Toast {
+            text,
+            lasts,
+            until: None,
+        }
+    }
 }
 
 struct FrameStats {
@@ -890,7 +902,7 @@ struct State {
     presence_at: Option<Instant>,
     empty_slots: EmptySlots,
     /// Background library scan: result channel and files-read counter.
-    scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
+    scan: Option<(Receiver<Scanned>, Arc<library::ScanProgress>)>,
     /// The list is up from the cache, and the scan is checking it against the disk.
     scan_checking: bool,
     /// The scan running is a look again (`library_refresh`): Some(true) when the player asked for
@@ -1079,10 +1091,7 @@ struct ShotView {
 
 impl State {
     fn toast(&mut self, text: String) {
-        self.toast = Some(Toast {
-            text,
-            until: Instant::now() + Duration::from_millis(1500),
-        });
+        self.toast = Some(Toast::new(text, Duration::from_millis(1500)));
     }
 
     /// In a song (or its pause menu's settings): what counts for pp stays as it started.
@@ -5046,8 +5055,10 @@ impl State {
         self.cfg.save();
         library::set_songs_folder(folder);
         let inputs = song_inputs(&self.cfg);
+        let song_dirs: Vec<PathBuf> = inputs.iter().filter(|p| p.is_dir()).cloned().collect();
+        let same_folders = song_dirs == self.song_dirs && !self.library.is_empty();
         self.songs_dir = download_dir(&inputs);
-        self.song_dirs = inputs.iter().filter(|p| p.is_dir()).cloned().collect();
+        self.song_dirs = song_dirs;
         self.toast(match (&self.cfg.songs_folder, self.song_dirs.first()) {
             (Some(dir), _) => {
                 let dir = dir.display();
@@ -5064,6 +5075,11 @@ impl State {
             )
             .into(),
         });
+        // A fresh scan would empty the list until the cache answers, and start a running one over.
+        if same_folders {
+            self.refresh_library(false);
+            return Ok(());
+        }
         self.scan = Some(start_scan(library::with_custom(
             inputs,
             &self.custom_dir,
@@ -5071,7 +5087,7 @@ impl State {
         )));
         self.scan_checking = false;
         self.refreshing = None;
-        self.select.scanning = Some(0);
+        self.select.scanning = Some(library::ScanShown::default());
         Ok(())
     }
 
@@ -9514,10 +9530,10 @@ impl State {
                                     ) {
                                         Ok(0) => {}
                                         Ok(n) => {
-                                            self.toast = Some(Toast {
-                                                text: tr!("{n} local plays now show as {name}", "ローカルの {n} プレイを {name} の名前にしました", "локальные игры ({n}) теперь под ником {name}"; [] [n, name]),
-                                                until: Instant::now() + Duration::from_secs(5),
-                                            })
+                                            self.toast = Some(Toast::new(
+                                                tr!("{n} local plays now show as {name}", "ローカルの {n} プレイを {name} の名前にしました", "локальные игры ({n}) теперь под ником {name}"; [] [n, name]),
+                                                Duration::from_secs(5),
+                                            ))
                                         }
                                         Err(e) => eprintln!("couldn't rename the local plays: {e}"),
                                     }
@@ -9530,7 +9546,7 @@ impl State {
                                 self.social = social::Social::default();
                                 // Accounts from before emails: a word about linking one.
                                 if email == Some(false) {
-                                    self.toast = Some(Toast { text: tr!("no email on your account: link one in the Online menu to reset a forgotten password", "アカウントにメールがありません: オンラインメニューで登録するとパスワードを再設定できます", "к аккаунту не привязана почта: привяжи её в меню онлайна, чтобы можно было сбросить пароль").into(), until: Instant::now() + Duration::from_secs(8) });
+                                    self.toast = Some(Toast::new(tr!("no email on your account: link one in the Online menu to reset a forgotten password", "アカウントにメールがありません: オンラインメニューで登録するとパスワードを再設定できます", "к аккаунту не привязана почта: привяжи её в меню онлайна, чтобы можно было сбросить пароль").into(), Duration::from_secs(8)));
                                 }
                             }
                             self.cfg.online_user = name;
@@ -9682,7 +9698,7 @@ impl State {
             return;
         };
         if !self.scan_checking {
-            self.select.scanning = Some(found.load(Ordering::Relaxed));
+            self.select.scanning = Some(found.shown());
         }
         let scanned = match rx.try_recv() {
             Ok(scanned) => scanned,
@@ -10941,19 +10957,23 @@ impl State {
                 let label = self.library[i].label();
                 self.toast(format!("you have it: {label}"));
             }
-            None => self.start_download(download::SetInfo {
-                id: set,
-                artist: String::new(),
-                title: format!("set {set}"),
-                creator: String::new(),
-                status: String::new(),
-                diffs: Vec::new(),
-                play_count: 0,
-                favourite_count: 0,
-                rating: 0.0,
-                ranked_date: String::new(),
-                custom: None,
-            }),
+            None => {
+                self.start_download(download::SetInfo {
+                    id: set,
+                    artist: String::new(),
+                    title: format!("set {set}"),
+                    creator: String::new(),
+                    status: String::new(),
+                    diffs: Vec::new(),
+                    play_count: 0,
+                    favourite_count: 0,
+                    rating: 0.0,
+                    ranked_date: String::new(),
+                    custom: None,
+                });
+                // The chat may be closed by the time it's done: say it's coming right away.
+                self.toast(download::download_text(None));
+            }
         }
     }
 
@@ -13075,11 +13095,14 @@ impl State {
                     self.toast(text.clone());
                 }
                 if let Some(s) = &mut self.mp {
+                    // Our own lines come back from the room too: they were never unread.
+                    if s.me().is_none_or(|p| p.name != from) {
+                        s.chat_unread += 1;
+                    }
                     s.chat.push((from, text));
                     if s.chat.len() > 200 {
                         s.chat.remove(0);
                     }
-                    s.chat_unread += 1;
                 }
             }
             ServerMsg::Welcome { .. } | ServerMsg::Pong { .. } => {}
@@ -14636,11 +14659,11 @@ impl State {
             canvas.text(x, 351.0, 10.0, rgba(0xFFD34D, 1.0), &text);
             canvas.rect(x, 363.0, tw, 1.0, rgba(0xFFD34D, 0.8));
         }
-        if let Some(t) = &self.toast {
-            if now < t.until {
-                let a = (t.until.duration_since(now).as_secs_f32() / 0.3).min(1.0);
-                let rise =
-                    (1.0 - render::progress(t.until - Duration::from_millis(1500), 160.0)) * 14.0;
+        if let Some(t) = &mut self.toast {
+            let until = *t.until.get_or_insert(now + t.lasts);
+            if now < until {
+                let a = (until.duration_since(now).as_secs_f32() / 0.3).min(1.0);
+                let rise = (1.0 - render::progress(until - t.lasts, 160.0)) * 14.0;
                 // Long messages get smaller print, then are cut short.
                 let room = canvas.width - 72.0;
                 let size = Canvas::fit_size(12.0, 8.0, room, &t.text);
@@ -14704,7 +14727,7 @@ impl State {
     fn boot_log(&self) -> Vec<String> {
         let songs = match &self.scan {
             Some((_, found)) => {
-                format!("songs  scanning... {} files", found.load(Ordering::Relaxed))
+                format!("songs  scanning... {} files", found.read())
             }
             None => format!("songs  {} difficulties", self.library.len()),
         };
@@ -15578,6 +15601,12 @@ impl State {
                 }
             }
         }
+        self.social.fetching = self
+            .downloads
+            .iter()
+            .filter(|j| j.set.custom.is_none())
+            .map(|j| (j.set.id, j.fraction()))
+            .collect();
     }
 
     /// Song select: once the selection has rested on a song for a moment, asks a mirror whether

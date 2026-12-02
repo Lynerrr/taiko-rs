@@ -1899,6 +1899,55 @@ fn rewind_and_replay_misses_reset_tko_play_events() {
 }
 
 #[test]
+fn alternation_rate_and_key_press_counts() {
+    let empty = Stats::default();
+    assert_eq!(empty.key_presses, [0, 0, 0, 0]);
+    assert_eq!(empty.alternation_rate(), None);
+
+    let mut one = Stats::default();
+    one.record_press(1);
+    assert_eq!(one.key_presses, [0, 1, 0, 0]);
+    assert_eq!(one.alternation_rate(), None);
+
+    let mut full_alt = Stats::default();
+    for key in [0, 2, 1, 3, 0] {
+        full_alt.record_press(key);
+    }
+    assert_eq!(full_alt.key_presses, [2, 1, 1, 1]);
+    assert_eq!(full_alt.alternation_rate(), Some(100.0));
+
+    let mut single_hand = Stats::default();
+    for key in [1, 1, 0, 1] {
+        single_hand.record_press(key);
+    }
+    assert_eq!(single_hand.key_presses, [1, 3, 0, 0]);
+    assert_eq!(single_hand.alternation_rate(), Some(0.0));
+
+    let mut mixed = Stats::default();
+    for key in [1, 2, 1, 1, 3] {
+        mixed.record_press(key);
+    }
+    // 4 consecutive pairs: L->R (alt), R->L (alt), L->L (same), L->R (alt) => 3/4 = 75%.
+    assert_eq!(mixed.key_presses, [0, 3, 1, 1]);
+    assert_eq!(mixed.alternation_rate(), Some(75.0));
+
+    // Out-of-range key indices are ignored.
+    mixed.record_press(4);
+    assert_eq!(mixed.key_presses, [0, 3, 1, 1]);
+    assert_eq!(mixed.alternation_rate(), Some(75.0));
+}
+
+#[test]
+fn gameplay_and_replay_record_key_presses_and_alternation() {
+    let mut g = tja_game("1212,");
+    press_through(&mut g, &[(0.0, 1), (500.0, 3), (1000.0, 1), (1500.0, 0)]);
+    // Pairs: LD->RK (alt), RK->LD (alt), LD->LK (same) => 2/3.
+    assert_eq!(g.stats.key_presses, [1, 2, 0, 1]);
+    let rate = g.stats.alternation_rate().expect("4 presses");
+    assert!((rate - 200.0 / 3.0).abs() < 1e-9);
+}
+
+#[test]
 fn seeking_autoplay_back_and_forth_lands_on_the_same_state() {
     let mut g = game();
     let mut mods = Mods::default();

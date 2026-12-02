@@ -15,6 +15,11 @@ text  678,328  Not for me
 text  782,330  N
 text  257,332  MAX COMBO  50
 text  457,332  BIG x2  0
+text  322,356  ALT -
+text  372,356  LK 0
+text  415,356  LD 0
+text  458,356  RD 0
+text  501,356  RK 0
 text  307,380  Windows: great +-34  ok +-80 ms
 text  299,430  Retry  (Enter)
 text  431,430  Song select  (Esc)
