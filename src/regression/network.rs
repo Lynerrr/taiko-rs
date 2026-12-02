@@ -4636,6 +4636,22 @@ fn the_lobby_buttons_name_their_keys_and_start_is_a_flat_accent_button() {
         !harness::shows(&c, "pick map   P preview"),
         "no line of hotkeys under the buttons"
     );
+    assert!(
+        harness::shows(&c, "Write a message..."),
+        "the chat's own key cap"
+    );
+    // The buttons left of Start keep within the players' column.
+    let column_end = 24.0 + ((c.width - 64.0) * 0.6).max(300.0);
+    for h in c.hits.iter().filter(|h| h.rect[1] == 424.0) {
+        if h.hit != crate::hit::Hit::Key(KeyCode::Enter) {
+            assert!(
+                h.rect[0] + h.rect[2] <= column_end + 0.01,
+                "{:?} ends at {} past the column's {column_end}",
+                h.hit,
+                h.rect[0] + h.rect[2]
+            );
+        }
+    }
     let start = c
         .hits
         .iter()

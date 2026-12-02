@@ -2122,8 +2122,6 @@ pub fn draw_lobby(
         label: String,
         value: String,
         key: KeyCode,
-        /// Set away from an open room's usual: drawn bright.
-        lit: bool,
     }
     let mut settings: Vec<Setting> = Vec::new();
     let password = match &s.edit_password {
@@ -2135,20 +2133,17 @@ pub fn draw_lobby(
         label: tr!("Password", "パスワード", "Пароль").into(),
         value: password,
         key: KeyCode::KeyK,
-        lit: s.locked,
     });
     settings.push(Setting {
         label: tr!("Players", "人数", "Игроков").into(),
         value: s.slots.to_string(),
         key: KeyCode::KeyL,
-        lit: false,
     });
     if let Some(m) = &s.map {
         settings.push(Setting {
             label: tr!("Match rate", "速度", "Скорость").into(),
             value: format!("{:.2}x", m.rate),
             key: KeyCode::BracketRight,
-            lit: (m.rate - 1.0).abs() > 1e-6,
         });
     }
     let mode = if defense.is_some() {
@@ -2160,7 +2155,6 @@ pub fn draw_lobby(
         label: tr!("Mode", "モード", "Режим").into(),
         value: mode.into(),
         key: KeyCode::KeyC,
-        lit: defense.is_some(),
     });
     // Who picks the mods and the difficulty (in Defense always the host).
     if let Some(m) = s.map.as_ref().filter(|m| m.defense.is_none()) {
@@ -2173,7 +2167,6 @@ pub fn draw_lobby(
             label: tr!("Mods", "MOD", "Моды").into(),
             value: who.into(),
             key: KeyCode::KeyF,
-            lit: m.host_mods,
         });
         let who = if m.freestyle {
             tr!("each their own", "各自で選ぶ", "каждый свою")
@@ -2184,7 +2177,6 @@ pub fn draw_lobby(
             label: tr!("Difficulty", "難易度", "Сложность").into(),
             value: who.into(),
             key: KeyCode::KeyV,
-            lit: m.freestyle,
         });
     }
     if let Some(d) = defense {
@@ -2200,7 +2192,6 @@ pub fn draw_lobby(
                 label: o.name().to_string(),
                 value: o.value(&d),
                 key,
-                lit: false,
             });
         }
     }
@@ -2267,7 +2258,7 @@ pub fn draw_lobby(
             }
         }
         let tx = x + crate::mobile::pick(30.0, 6.0);
-        c.text(tx, ty, 7.5, rgba(0x9a9ab0, 1.0), &st.label);
+        c.text(tx, ty, 7.5, [1.0, 1.0, 1.0, 0.55], &st.label);
         let label_w = Canvas::text_width(7.5, &st.label);
         if editing {
             c.input(
@@ -2286,12 +2277,14 @@ pub fn draw_lobby(
                 true,
             );
         } else {
-            let ink = if st.lit { 0xffffff } else { 0x8a8aa0 };
+            // Bright, but for an open room's empty password.
+            let open = st.key == KeyCode::KeyK && !s.locked;
+            let ink = [1.0, 1.0, 1.0, if open { 0.55 } else { 0.9 }];
             c.text_right(
                 x + w2 - 6.0,
                 ty,
                 7.5,
-                rgba(ink, 1.0),
+                ink,
                 &Canvas::fit(7.5, w2 - 46.0 - label_w, &st.value),
             );
         }
@@ -2343,26 +2336,29 @@ pub fn draw_lobby(
                     true,
                 );
             }
+            None if phone => {
+                let tap = tr!("Tap to write", "タップで書く", "Написать");
+                c.text(ix + 8.0, iy + text_y, 7.0, rgba(0x6f6f86, 1.0), tap);
+            }
             None => {
+                let kw = keycap(c, ix + 6.0, iy + ih / 2.0, "T", false);
                 c.text(
-                    ix + 8.0,
+                    ix + 12.0 + kw,
                     iy + text_y,
                     7.0,
                     rgba(0x6f6f86, 1.0),
-                    if phone {
-                        tr!("Tap to write", "タップで書く", "Написать")
-                    } else {
-                        tr!("T - write", "T - 書く", "T - написать")
-                    },
+                    tr!(
+                        "Write a message...",
+                        "メッセージを書く...",
+                        "Написать сообщение..."
+                    ),
                 );
             }
         }
         c.hit(ix, iy, iw, ih, Hit::LobbyChat);
         let line_h = crate::mobile::pick(11.0, 18.0);
         let lines = ((ch - 30.0 - ih - 6.0) / line_h).max(0.0) as usize;
-        // On a desktop each message opens with its writer's picture.
-        let av = if phone { 0.0 } else { 11.0 };
-        let (x0, room, colour) = (rx + 14.0 + av, rw - 28.0 - av, rgba(0xdedeea, 1.0));
+        let (x0, room, colour) = (rx + 14.0, rw - 28.0, rgba(0xdedeea, 1.0));
         if s.chat.is_empty() && lines > 0 {
             c.text_centered(
                 rx + rw / 2.0,
@@ -2385,16 +2381,6 @@ pub fn draw_lobby(
                 // The name as chat shows it everywhere (tags and shimmer), then what they said.
                 ChatRow::First { from, said } => {
                     let from = &s.chat[*from].0;
-                    if av > 0.0 && !from.is_empty() {
-                        c.avatar(
-                            from,
-                            x0 - av + 4.0,
-                            ly + CHAT_SIZE / 2.0,
-                            4.0,
-                            0x3a3a4c,
-                            1.0,
-                        );
-                    }
                     let name = rgba(0x8fc8ff, 1.0);
                     let nw =
                         crate::social::styled_name(c, x0, ly, CHAT_SIZE, from, name, room * 0.6);
@@ -2526,7 +2512,7 @@ pub fn draw_lobby(
             }
         }
     } else {
-        action_lane(c, s, have_map, download.is_some());
+        action_lane(c, s, have_map, download.is_some(), lx + lw);
     }
     if let Some(r) = s.results.as_ref().filter(|_| phone) {
         let finished: Vec<(&PlayerInfo, &Final)> = r
@@ -2623,7 +2609,8 @@ fn draw_difficulty_choices(
 /// left (those that don't fit are left to their keys), our own mods, and the main action (Ready,
 /// red until we're ready and green after, or the host's Start) as the lane's end. The keys go on
 /// a line under it.
-fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
+/// `column_end`: where the players' column ends; the buttons left of the main one keep within it.
+fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool, column_end: f32) {
     use crate::style::{self, Icon};
     let w = c.width;
     let (y, h) = (424.0, 30.0);
@@ -2670,7 +2657,7 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
     } else if s.is_host() {
         blocks.push((
             Some(&style::SEARCH),
-            tr!("Pick map", "曲を選ぶ", "Карта"),
+            tr!("Map", "曲を選ぶ", "Карта"),
             "M",
             Hit::Key(KeyCode::KeyM),
             false,
@@ -2782,12 +2769,36 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
     } else {
         right
     };
+    // The biggest labels that keep the row within the players' column (other languages run
+    // longer), down to a floor; past that it loses buttons from the right.
+    let end = column_end.min(main_x - 8.0);
+    let fits = |size: f32, icons: bool| {
+        let row: f32 = blocks
+            .iter()
+            .map(|(icon, label, key, ..)| {
+                let icon = icon.filter(|_| icons);
+                action_button_width(icon, label, key, size) + ACTION_GAP
+            })
+            .sum();
+        left + row - ACTION_GAP <= end
+    };
+    // A little smaller first, then without the icons, then as small as it goes.
+    let sizes = |from: f32, to: f32| {
+        let steps = ((from - to) / 0.25).round() as usize;
+        (0..=steps).map(move |k| from - k as f32 * 0.25)
+    };
+    let (size, icons) = sizes(ACTION_SIZE, 7.0)
+        .map(|size| (size, true))
+        .chain(sizes(ACTION_SIZE, ACTION_MIN_SIZE).map(|size| (size, false)))
+        .find(|&(size, icons)| fits(size, icons))
+        .unwrap_or((ACTION_MIN_SIZE, false));
     let mut x = left;
     for (icon, label, key, hit, lit) in blocks {
-        if x + action_button_width(icon, label, key) > main_x - 8.0 {
+        let icon = icon.filter(|_| icons);
+        if x + action_button_width(icon, label, key, size) > end {
             break;
         }
-        x += action_button(c, [x, y, h], icon, label, key, lit, hit, None) + 6.0;
+        x += action_button(c, [x, y, h], icon, label, key, size, lit, hit, None) + ACTION_GAP;
     }
     if let Some(me) = s.me().filter(|p| !p.spectator && !p.mods.is_empty()) {
         mod_badges(
@@ -2795,7 +2806,7 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
             x + 4.0,
             y + h / 2.0 - 5.5,
             Mods::from_list(&me.mods),
-            (main_x - x - 12.0).max(0.0),
+            (end - x - 4.0).max(0.0),
         );
     }
     if let Some((label, key, hit, icon, colour)) = main {
@@ -2807,6 +2818,7 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
             icon,
             &label,
             key,
+            ACTION_SIZE,
             false,
             hit,
             Some((fill, main_w)),
@@ -2824,26 +2836,56 @@ fn action_lane(c: &mut Canvas, s: &Session, have_map: bool, downloading: bool) {
 }
 
 const ACTION_SIZE: f32 = 8.0;
+const ACTION_MIN_SIZE: f32 = 6.5;
 const ACTION_ICON: f32 = 10.0;
+const ACTION_PAD: f32 = 7.0;
+const ACTION_GAP: f32 = 5.0;
 const KEYCAP_SIZE: f32 = 5.5;
 
 fn keycap_width(key: &str) -> f32 {
-    Canvas::text_width(KEYCAP_SIZE, key) + 7.0
+    Canvas::text_width(KEYCAP_SIZE, key) + 6.0
 }
 
-/// How wide `action_button` makes a button of its own size.
-fn action_button_width(icon: Option<&'static crate::style::Icon>, label: &str, key: &str) -> f32 {
+/// A key's small cap, its left edge at `x`, its middle at `mid`: outlined and muted on a
+/// plain surface, a dark see-through pill on a solid colour (`on_colour`), whatever the
+/// colour is. Returns its width.
+fn keycap(c: &mut Canvas, x: f32, mid: f32, key: &str, on_colour: bool) -> f32 {
+    let kw = keycap_width(key);
+    let (fill, edge, ink) = if on_colour {
+        ([0.0, 0.0, 0.0, 0.22], rgba(0, 0.0), [1.0, 1.0, 1.0, 0.85])
+    } else {
+        (rgba(0, 0.0), rgba(0x4a4a5e, 1.0), rgba(0x8a8aa0, 1.0))
+    };
+    let line = if on_colour { 0.0 } else { 1.0 };
+    c.round_rect([x, mid - 5.5], [kw, 11.0], 3.0, fill, edge, line);
+    c.text(
+        x + 3.0,
+        mid - KEYCAP_SIZE / 2.0 - 0.5,
+        KEYCAP_SIZE,
+        ink,
+        key,
+    );
+    kw
+}
+
+/// How wide `action_button` makes a button of its own size, its label `size` big.
+fn action_button_width(
+    icon: Option<&'static crate::style::Icon>,
+    label: &str,
+    key: &str,
+    size: f32,
+) -> f32 {
     let icon_w = if icon.is_some() {
-        ACTION_ICON + 6.0
+        ACTION_ICON + 4.0
     } else {
         0.0
     };
-    10.0 + icon_w + Canvas::text_width(ACTION_SIZE, label) + 7.0 + keycap_width(key) + 10.0
+    2.0 * ACTION_PAD + icon_w + Canvas::text_width(size, label) + 5.0 + keycap_width(key)
 }
 
-/// A lobby action: its icon, its label, then its key in a small muted cap. `fill`: a solid
-/// colour of its own and the width to take (the main action); else the block buttons' tones
-/// and as wide as it needs. Returns its width.
+/// A lobby action: its icon, its label, then its key in a small cap. `fill`: a solid colour of
+/// its own and the width to take (the main action); else the block buttons' tones and as wide
+/// as it needs. Returns its width.
 #[allow(clippy::too_many_arguments)]
 fn action_button(
     c: &mut Canvas,
@@ -2851,12 +2893,13 @@ fn action_button(
     icon: Option<&'static crate::style::Icon>,
     label: &str,
     key: &str,
+    size: f32,
     lit: bool,
     hit: Hit,
     fill: Option<(u32, f32)>,
 ) -> f32 {
     use crate::style;
-    let own = action_button_width(icon, label, key);
+    let own = action_button_width(icon, label, key, size);
     let w = fill.map_or(own, |(_, w)| w);
     let hover = c.hovered(x, y, w, h);
     let (bg, edge) = match fill {
@@ -2888,7 +2931,7 @@ fn action_button(
         0xe8e8f2
     };
     // The main action's content sits in its middle.
-    let mut cx = x + if solid { (w - own) / 2.0 } else { 0.0 } + 10.0;
+    let mut cx = x + if solid { (w - own) / 2.0 } else { 0.0 } + ACTION_PAD;
     let mid = y + h / 2.0;
     if let Some(icon) = icon {
         style::icon(
@@ -2899,37 +2942,11 @@ fn action_button(
             ink,
             1.0,
         );
-        cx += ACTION_ICON + 6.0;
+        cx += ACTION_ICON + 4.0;
     }
-    c.text(
-        cx,
-        mid - ACTION_SIZE / 2.0,
-        ACTION_SIZE,
-        rgba(ink, 1.0),
-        label,
-    );
-    cx += Canvas::text_width(ACTION_SIZE, label) + 7.0;
-    let (cap_ink, cap_edge) = if solid {
-        ([1.0, 1.0, 1.0, 0.8], [1.0, 1.0, 1.0, 0.45])
-    } else {
-        (rgba(0x8a8aa0, 1.0), rgba(0x4a4a5e, 1.0))
-    };
-    let kw = keycap_width(key);
-    c.round_rect(
-        [cx, mid - 5.5],
-        [kw, 11.0],
-        3.0,
-        rgba(0, 0.0),
-        cap_edge,
-        1.0,
-    );
-    c.text(
-        cx + 3.5,
-        mid - KEYCAP_SIZE / 2.0 - 0.5,
-        KEYCAP_SIZE,
-        cap_ink,
-        key,
-    );
+    c.text(cx, mid - size / 2.0, size, rgba(ink, 1.0), label);
+    cx += Canvas::text_width(size, label) + 5.0;
+    keycap(c, cx, mid, key, solid);
     c.hit(x, y, w, h, hit);
     w
 }
