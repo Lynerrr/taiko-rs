@@ -4918,3 +4918,211 @@ fn the_lobby_buttons_name_their_keys_and_start_is_a_flat_accent_button() {
         shape.fill
     );
 }
+
+/// Freestyle with many long difficulty names: inline chips and the overflow button stay inside the
+/// map panel across 4:3, 16:10, 16:9 and ultrawide, and every difficulty (including the last) is
+/// reachable and selectable by mouse and keyboard.
+#[test]
+fn freestyle_many_long_difficulties_stay_in_bounds_and_remain_selectable() {
+    let room = FakeRoom::new();
+    let mut songs = Songs::new("mp-freestyle-overflow", &[maps::basics()]);
+    let first = songs.paths[0].clone();
+    let base_text = std::fs::read_to_string(&first).unwrap();
+    let base_version = base_text
+        .lines()
+        .find(|l| l.starts_with("Version:"))
+        .unwrap()
+        .to_string();
+    let mut extra_versions = Vec::new();
+    for k in 1..=13 {
+        let name = format!("Diff {k:02} - Extended Marathon Challenge Arrangement");
+        let path = first.with_file_name(format!("diff_{k:02}.osu"));
+        std::fs::write(
+            &path,
+            base_text.replace(&base_version, &format!("Version:{name}")),
+        )
+        .unwrap();
+        songs.paths.push(path);
+        extra_versions.push(name);
+    }
+
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "overflow room"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+
+    let host = s
+        .library
+        .iter()
+        .position(|e| !e.meta.version.starts_with("Diff "))
+        .unwrap();
+    let e = &s.library[host];
+    let mut map = net::MapInfo {
+        hash: e.hash(),
+        artist: e.meta.artist.clone(),
+        title: e.meta.title.clone(),
+        version: e.meta.version.clone(),
+        ..lobby_map(&s)
+    };
+    map.freestyle = true;
+    room.send(&room_msg(Some(map), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host))
+    }));
+
+    let choices = s.lobby_freestyle_choices();
+    assert_eq!(
+        choices.len(),
+        14,
+        "all 14 difficulties of the set are loaded"
+    );
+    let last_idx = choices.last().unwrap().0;
+    let last_name = choices.last().unwrap().1.clone();
+    let first_idx = choices.first().unwrap().0;
+
+    // 1. Across 4:3, 16:10, 16:9 and ultrawide: every inline difficulty chip and the overflow
+    // toggle stay strictly inside the map panel's inner horizontal bounds `[ix, ix + iw]`.
+    for width in [640.0_f32, 768.0, 853.3, 1120.0] {
+        now += Duration::from_millis(16);
+        let _ = harness::frame_on(&mut s, now, width);
+        let lx = 24.0_f32;
+        let lw = ((width - 64.0) * 0.6).max(300.0);
+        let (ix, iw) = (lx + 14.0, lw - 28.0);
+        let menu_hit = s
+            .hits
+            .iter()
+            .find(|h| h.hit == crate::hit::Hit::LobbyDifficultyMenu)
+            .expect("overflow toggle button must be present when 14 long diffs overflow");
+        assert!(
+            menu_hit.rect[0] >= ix - 0.1 && menu_hit.rect[0] + menu_hit.rect[2] <= ix + iw + 0.1,
+            "overflow toggle {:?} out of map panel [{ix}, {}] at width {width}",
+            menu_hit.rect,
+            ix + iw
+        );
+        for h in s
+            .hits
+            .iter()
+            .filter(|h| matches!(h.hit, crate::hit::Hit::LobbyDifficulty(_)))
+        {
+            assert!(
+                h.rect[0] >= ix - 0.1 && h.rect[0] + h.rect[2] <= ix + iw + 0.1,
+                "difficulty chip {:?} overflows map panel [{ix}, {}] at width {width}",
+                h.rect,
+                ix + iw
+            );
+        }
+    }
+
+    // 2. Open the popover via click and verify it fits inside the viewport across all aspects.
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    for width in [640.0_f32, 768.0, 853.3, 1120.0] {
+        now += Duration::from_millis(16);
+        let _ = harness::frame_on(&mut s, now, width);
+        let overlay = s
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.hit == crate::hit::Hit::Overlay)
+            .expect("open difficulty popover surface");
+        assert!(
+            overlay.rect[0] >= 7.9
+                && overlay.rect[0] + overlay.rect[2] <= width - 7.9
+                && overlay.rect[1] >= 7.9
+                && overlay.rect[1] + overlay.rect[3] <= 418.1,
+            "popover {:?} clips outside viewport at width {width}",
+            overlay.rect
+        );
+    }
+
+    // 3. Mouse path: scroll down in the popover until the last difficulty is visible, then click it.
+    let mut found_last = false;
+    for _ in 0..8 {
+        now += Duration::from_millis(16);
+        let _ = frame(&mut s, now);
+        if s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(last_idx))
+        {
+            found_last = true;
+            break;
+        }
+        assert!(
+            s.hits
+                .iter()
+                .any(|h| matches!(h.hit, crate::hit::Hit::LobbyDifficultyScroll(d) if d > 0)),
+            "scroll-down button must be available while more difficulties remain below"
+        );
+        s.click(crate::hit::Hit::LobbyDifficultyScroll(3), None);
+    }
+    assert!(
+        found_last,
+        "last difficulty must be reachable by scrolling the popover"
+    );
+
+    s.click(crate::hit::Hit::LobbyDifficulty(last_idx), None);
+    assert!(
+        s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()),
+        "picking a difficulty closes the popover"
+    );
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Difficulty(Some(v)) if v == &last_name
+    )));
+
+    // After picking the last difficulty, it stays visible as an inline chip on the row.
+    now += Duration::from_millis(16);
+    let _ = frame(&mut s, now);
+    assert!(
+        s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(last_idx)),
+        "selected difficulty stays visible on the inline row"
+    );
+
+    // 4. Keyboard path: open popover, navigate to the first difficulty with Home + Enter, and
+    // verify Escape closes the popover without leaving the lobby.
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    s.key(KeyCode::Home, false, None, now, None);
+    s.key(KeyCode::Enter, false, None, now, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()));
+    assert_eq!(
+        s.mp.as_ref().and_then(|m| m.difficulty.or(m.map_entry)),
+        Some(first_idx),
+        "Home + Enter selects the first difficulty"
+    );
+
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_some()));
+    // Mouse wheel scrolls the open popover down so the last difficulty becomes visible.
+    for _ in 0..4 {
+        s.wheel(-1);
+    }
+    now += Duration::from_millis(16);
+    let _ = frame(&mut s, now);
+    assert!(
+        s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::LobbyDifficulty(last_idx)),
+        "mouse wheel scrolling reveals the last difficulty"
+    );
+    // Clicking outside closes the popover without leaving the lobby.
+    s.click(crate::hit::Hit::LobbyDifficultyMenuClose, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()));
+    assert_eq!(scene_name(&s), "Lobby");
+
+    s.click(crate::hit::Hit::LobbyDifficultyMenu, None);
+    assert!(s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_some()));
+    s.key(KeyCode::Escape, false, None, now, None);
+    assert!(
+        s.mp.as_ref().is_some_and(|m| m.difficulty_menu.is_none()),
+        "Escape closes the popover"
+    );
+    assert_eq!(
+        scene_name(&s),
+        "Lobby",
+        "Escape on the popover does not leave the lobby"
+    );
+}

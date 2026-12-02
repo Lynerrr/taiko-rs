@@ -92,8 +92,72 @@ impl Screen for Lobby {
             }
             return;
         }
-        if repeat || state.handle_global_key(code, window) {
+        let menu_open = state.mp.as_ref().is_some_and(|s| {
+            s.difficulty_menu.is_some() && !s.mapguessr && s.edit_password.is_none()
+        });
+        let menu_repeat = menu_open
+            && matches!(
+                code,
+                KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::PageUp | KeyCode::PageDown
+            );
+        if (repeat && !menu_repeat) || state.handle_global_key(code, window) {
             return;
+        }
+        if menu_open {
+            let choices = state.lobby_freestyle_choices();
+            let visible = multiplayer::difficulty_menu_visible_rows(crate::mobile::active());
+            match code {
+                KeyCode::Escape => {
+                    if let Some(s) = &mut state.mp {
+                        s.difficulty_menu = None;
+                    }
+                    return;
+                }
+                KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::PageUp | KeyCode::PageDown => {
+                    let delta = match code {
+                        KeyCode::ArrowUp => -1,
+                        KeyCode::ArrowDown => 1,
+                        KeyCode::PageUp => -(visible as i32),
+                        KeyCode::PageDown => visible as i32,
+                        _ => 0,
+                    };
+                    if let Some(menu) = state.mp.as_mut().and_then(|s| s.difficulty_menu.as_mut()) {
+                        menu.step_cursor(delta, choices.len(), visible);
+                    }
+                    return;
+                }
+                KeyCode::Home => {
+                    if let Some(menu) = state.mp.as_mut().and_then(|s| s.difficulty_menu.as_mut()) {
+                        menu.cursor = 0;
+                        menu.scroll = 0;
+                    }
+                    return;
+                }
+                KeyCode::End => {
+                    if let Some(menu) = state.mp.as_mut().and_then(|s| s.difficulty_menu.as_mut()) {
+                        menu.step_cursor(choices.len() as i32, choices.len(), visible);
+                    }
+                    return;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    let picked = state
+                        .mp
+                        .as_ref()
+                        .and_then(|s| s.difficulty_menu)
+                        .and_then(|m| choices.get(m.cursor).map(|(i, _, _)| *i));
+                    if let Some(i) = picked {
+                        state.pick_lobby_difficulty(i);
+                    } else if let Some(s) = &mut state.mp {
+                        s.difficulty_menu = None;
+                    }
+                    return;
+                }
+                _ => {
+                    if let Some(s) = &mut state.mp {
+                        s.difficulty_menu = None;
+                    }
+                }
+            }
         }
         let Some(s) = &mut state.mp else {
             state.scene = MpMenu::scene();
@@ -409,21 +473,7 @@ impl Screen for Lobby {
             }
             Some(s) => {
                 let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
-                let difficulties = match s.map_entry.filter(|_| freestyle) {
-                    Some(host) => library::freestyle_choices(&state.library, host)
-                        .into_iter()
-                        .map(|i| {
-                            let stars = state.map_stats(i).map_or(-1.0, |st| st.stars);
-                            (i, state.library[i].meta.version.clone(), stars)
-                        })
-                        .collect::<Vec<_>>(),
-                    None => Vec::new(),
-                };
-                let mut difficulties = difficulties;
-                difficulties.sort_by(|a, b| match (a.2 >= 0.0, b.2 >= 0.0) {
-                    (true, true) => a.2.total_cmp(&b.2),
-                    (x, y) => y.cmp(&x),
-                });
+                let difficulties = state.lobby_freestyle_choices();
                 let playing = s.difficulty.filter(|_| freestyle).or(s.map_entry);
                 let own_stats = s
                     .difficulty
