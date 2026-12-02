@@ -144,6 +144,8 @@ editor_recent = /maps/b.osu
 # chats: star out swear words; a chime when a friend messages you
 chat_filter = false
 message_sound = false
+# multiplayer lobby: a sound and the taskbar flashing when everyone's ready, waits for you, or the match starts
+lobby_alerts = false
 # pop-ups: a friend starts a map / comes online / messages you, a global chat line mentions you, friend requests
 notify_playing = true
 notify_online = false

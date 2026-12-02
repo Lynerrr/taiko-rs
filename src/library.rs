@@ -1039,6 +1039,53 @@ pub fn scan(
     scan_cached(inputs, found, &library_cache(), early)
 }
 
+/// How far a library scan is, for song select to show.
+#[derive(Default)]
+pub(crate) struct ScanProgress {
+    read: AtomicUsize,
+    total: AtomicUsize,
+    exact: AtomicBool,
+}
+
+impl ScanProgress {
+    pub(crate) fn read(&self) -> usize {
+        self.read.load(Ordering::Relaxed)
+    }
+
+    fn set_total(&self, total: usize, exact: bool) {
+        self.total.store(total, Ordering::Relaxed);
+        self.exact.store(exact, Ordering::Relaxed);
+    }
+
+    pub(crate) fn shown(&self) -> ScanShown {
+        ScanShown {
+            read: self.read(),
+            total: self.total.load(Ordering::Relaxed),
+            exact: self.exact.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// `total`: 0 while unknown; the last scan's count until `exact`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScanShown {
+    pub read: usize,
+    pub total: usize,
+    pub exact: bool,
+}
+
+impl ScanShown {
+    pub(crate) fn label(&self) -> String {
+        let read = self.read;
+        match (self.total, self.exact) {
+            (0, _) => format!("{read} files read"),
+            (total, true) => format!("{read} of {total} files read"),
+            (total, false) if read <= total => format!("{read} of about {total} files read"),
+            _ => format!("{read} files read"),
+        }
+    }
+}
+
 /// Where `p` really is: the same folder reached two ways (a link, another case on Windows) is
 /// the same place.
 fn place(p: &Path) -> PathBuf {
@@ -1053,6 +1100,18 @@ fn place(p: &Path) -> PathBuf {
 pub(crate) fn scan_cached(
     inputs: &[PathBuf],
     found: &AtomicUsize,
+    cache_path: &Path,
+    early: &mut dyn FnMut(Vec<Entry>),
+) -> Vec<Entry> {
+    let progress = ScanProgress::default();
+    let entries = scan_cached_counting(inputs, &progress, cache_path, early);
+    found.fetch_add(progress.read(), Ordering::Relaxed);
+    entries
+}
+
+fn scan_cached_counting(
+    inputs: &[PathBuf],
+    progress: &ScanProgress,
     cache_path: &Path,
     early: &mut dyn FnMut(Vec<Entry>),
 ) -> Vec<Entry> {
@@ -1090,6 +1149,13 @@ pub(crate) fn scan_cached(
         .filter(|f| scanned(&f.dir))
         .flat_map(|f| f.maps.iter().cloned())
         .collect();
+    // Cached under another path (the same Songs folder reached another way), the maps are still
+    // about as many.
+    let last_total = match cached.len() {
+        0 => cache.values().map(|f| f.maps.len()).sum(),
+        n => n,
+    };
+    progress.set_total(last_total, false);
     if !cached.is_empty() {
         early(entries_of(cached));
     }
@@ -1143,7 +1209,7 @@ pub(crate) fn scan_cached(
                             let was = cache.remove(&folder_key(&p));
                             match was {
                                 Some(f) if f.modified == modified && modified != 0 => {
-                                    found.fetch_add(f.maps.len(), Ordering::Relaxed);
+                                    progress.read.fetch_add(f.maps.len(), Ordering::Relaxed);
                                     kept.push(f);
                                 }
                                 was => {
@@ -1178,6 +1244,8 @@ pub(crate) fn scan_cached(
     }
     files.sort_by(|a, b| a.1.cmp(&b.1));
     files.dedup_by(|a, b| a.1 == b.1);
+    let unchanged_maps: usize = kept.iter().map(|f| f.maps.len()).sum();
+    progress.set_total(unchanged_maps + files.len(), true);
     let walked_ms = started.elapsed().as_millis();
 
     let read = |(dir, path): &(Option<usize>, PathBuf)| -> Vec<(Option<usize>, CachedMap)> {
@@ -1193,7 +1261,7 @@ pub(crate) fn scan_cached(
             }
         })
         .unwrap_or_default();
-        found.fetch_add(1, Ordering::Relaxed);
+        progress.read.fetch_add(1, Ordering::Relaxed);
         let (size, modified) = file_stats(path);
         maps.into_iter()
             .map(|(path, meta)| {
@@ -1420,8 +1488,8 @@ pub(crate) enum Scanned {
 
 /// Scans `inputs` on a background thread so the window appears at once, even with a huge
 /// library.
-pub(crate) fn start_scan(inputs: Vec<PathBuf>) -> (Receiver<Scanned>, Arc<AtomicUsize>) {
-    let found = Arc::new(AtomicUsize::new(0));
+pub(crate) fn start_scan(inputs: Vec<PathBuf>) -> (Receiver<Scanned>, Arc<ScanProgress>) {
+    let found = Arc::new(ScanProgress::default());
     let (tx, rx) = mpsc::channel();
     let counter = found.clone();
     std::thread::Builder::new()
@@ -1429,12 +1497,13 @@ pub(crate) fn start_scan(inputs: Vec<PathBuf>) -> (Receiver<Scanned>, Arc<Atomic
         .spawn(move || {
             let started = Instant::now();
             let early = tx.clone();
-            let library = scan(&inputs, &counter, &mut |cached| {
-                let _ = early.send(Scanned::Cached(cached));
-            });
+            let library =
+                scan_cached_counting(&inputs, &counter, &library_cache(), &mut |cached| {
+                    let _ = early.send(Scanned::Cached(cached));
+                });
             eprintln!(
                 "scanned {} files in {:.0} ms",
-                counter.load(Ordering::Relaxed),
+                counter.read(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
             let _ = tx.send(Scanned::Done(library));
@@ -1898,6 +1967,48 @@ mod tests {
             "only the TJA folder is read again: {log}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_scan_counts_towards_the_maps_it_reads_guessing_from_the_cache_first() {
+        let (root, songs, cache) = songs_folder("progress");
+        for set in ["1 a", "2 b", "3 c"] {
+            add_map(&songs, set, "5");
+        }
+        let inputs = [songs.clone()];
+        let first = ScanProgress::default();
+        scan_cached_counting(&inputs, &first, &cache, &mut |_| {
+            panic!("nothing cached yet")
+        });
+        let all_read = ScanShown {
+            read: 3,
+            total: 3,
+            exact: true,
+        };
+        assert_eq!(first.shown(), all_read);
+
+        let again = ScanProgress::default();
+        let mut early = None;
+        scan_cached_counting(&inputs, &again, &cache, &mut |_| {
+            early = Some(again.shown())
+        });
+        let guessed = ScanShown {
+            read: 0,
+            total: 3,
+            exact: false,
+        };
+        assert_eq!(early, Some(guessed));
+        assert_eq!(again.shown(), all_read);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_progress_reads_as_a_count_out_of_the_total_when_there_is_one() {
+        let label = |read, total, exact| ScanShown { read, total, exact }.label();
+        assert_eq!(label(5, 0, false), "5 files read");
+        assert_eq!(label(5, 40, false), "5 of about 40 files read");
+        assert_eq!(label(50, 40, false), "50 files read");
+        assert_eq!(label(5, 40, true), "5 of 40 files read");
     }
 
     fn quiet_scan_all(inputs: &[PathBuf], cache: &Path) -> (Vec<Entry>, String) {

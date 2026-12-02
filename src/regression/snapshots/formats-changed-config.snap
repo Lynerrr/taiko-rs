@@ -136,6 +136,8 @@ editor_follow_timing = false
 # chats: star out swear words; a chime when a friend messages you
 chat_filter = true
 message_sound = true
+# multiplayer lobby: a sound and the taskbar flashing when everyone's ready, waits for you, or the match starts
+lobby_alerts = true
 # pop-ups: a friend starts a map / comes online / messages you, a global chat line mentions you, friend requests
 notify_playing = false
 notify_online = true

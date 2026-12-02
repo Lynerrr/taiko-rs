@@ -206,6 +206,9 @@ pub struct Journey {
     pub length: JourneyLength,
     /// Rate-scaled recommendation mode (`Config::journey_rates`).
     pub rates: JourneyRates,
+    /// The player stepped the speed on the Journey screen this session: their `Config::rate`
+    /// wins over recommended rates even at 1.00x, which otherwise means "none chosen".
+    pub rate_chosen: bool,
     /// Whether Marathon's default 5-minute length cap applies when `length == JourneyLength::Any`.
     pub marathon_cap: bool,
     /// An easy session (`Config::journey_chill`).
@@ -479,6 +482,7 @@ impl Journey {
             focus: JourneyFocus::Any,
             length: JourneyLength::Any,
             rates: JourneyRates::Auto,
+            rate_chosen: false,
             marathon_cap: false,
             chill: false,
             settings: None,
