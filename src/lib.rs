@@ -1663,7 +1663,7 @@ impl State {
         let mods = Mods::from_list(&r.mods);
         let e = &self.library[entry];
         let mut results = Results::new(
-            results_title(&e.meta, None),
+            results_title(&e.meta, None, None),
             stats,
             game::Windows::for_map(
                 &e.meta,
@@ -1969,7 +1969,7 @@ impl State {
         let mods = Mods::from_list(&score.mods);
         let e = &self.library[entry];
         let mut results = Results::new(
-            results_title(&e.meta, None),
+            results_title(&e.meta, None, None),
             stats,
             game::Windows::for_map(
                 &e.meta,
@@ -2017,8 +2017,16 @@ impl State {
     }
 
     fn start_loading_from(&mut self, entry: usize, from: Option<f64>) {
-        let (rx, label) = self.begin_load(entry, from, false);
-        self.scene = Loading::scene(rx, label, entry, from);
+        self.start_loading_slice(entry, from, None);
+    }
+
+    pub(crate) fn start_loading_slice(&mut self, entry: usize, from: Option<f64>, to: Option<f64>) {
+        let (rx, mut label) = self.begin_load(entry, from, false);
+        if let Some(t) = to {
+            let at = fmt_time(t);
+            label.push_str(&format!("  (to {at})"));
+        }
+        self.scene = Loading::scene_slice(rx, label, entry, from, to);
     }
 
     /// Starts loading `entry` to play it (from map time `from`): the job, and the label to show
@@ -2091,7 +2099,13 @@ impl State {
     }
 
     /// Plays the map again, like starting it except that the intro is skipped.
+    #[cfg(test)]
     fn retry_from(&mut self, entry: usize, from: Option<f64>) {
+        self.retry_slice(entry, from, None);
+    }
+
+    /// Plays the map (or practice slice) again, skipping the intro.
+    pub(crate) fn retry_slice(&mut self, entry: usize, from: Option<f64>, to: Option<f64>) {
         if !self.cfg.instant_restart {
             if self
                 .pending_restart
@@ -2105,6 +2119,7 @@ impl State {
                 self.pending_restart = Some(RestartDelay {
                     entry,
                     from,
+                    to,
                     at: None,
                     held: None,
                     released: None,
@@ -2112,10 +2127,10 @@ impl State {
             }
             return;
         }
-        self.retry_now(entry, from);
+        self.retry_now_slice(entry, from, to);
     }
 
-    fn retry_now(&mut self, entry: usize, from: Option<f64>) {
+    fn retry_now_slice(&mut self, entry: usize, from: Option<f64>, to: Option<f64>) {
         if self.journey.marathon.is_some() && self.journey.in_play {
             // Hardcore cannot dodge a failing run via retry; normal marathons break the carried
             // combo so misses cannot be undone by restarting.
@@ -2127,7 +2142,7 @@ impl State {
             }
         }
         self.pending_restart = None;
-        self.start_loading_from(entry, from);
+        self.start_loading_slice(entry, from, to);
         if let Some(l) = self.scene.screen_mut::<Loading>() {
             l.retry = true;
         }
@@ -2165,12 +2180,15 @@ impl State {
             return;
         };
         r.at.get_or_insert(now);
-        let target = (r.entry, r.from);
-        let still_here = self.scene.song_play() == Some(target)
+        let target = (r.entry, r.from, r.to);
+        let still_here = self
+            .scene
+            .song_play()
+            .is_some_and(|(e, f)| (e, f, self.scene.song_play_end()) == target)
             || self
                 .scene
                 .screen_as::<ResultsScreen>()
-                .is_some_and(|s| (s.entry, s.from) == target);
+                .is_some_and(|s| (s.entry, s.from, s.to) == target);
         if !still_here {
             self.pending_restart = None;
             return;
@@ -2182,7 +2200,7 @@ impl State {
             return;
         }
         if self.restart_delay_progress(now).is_some_and(|p| p >= 1.0) {
-            self.retry_now(target.0, target.1);
+            self.retry_now_slice(target.0, target.1, target.2);
         }
     }
 
@@ -6521,10 +6539,11 @@ impl State {
     /// Plays the current map again from where it was started (in game, paused or on results).
     fn restart_map(&mut self) {
         if let Some((entry, from)) = self.scene.song_play() {
-            self.retry_from(entry, from);
+            let to = self.scene.song_play_end();
+            self.retry_slice(entry, from, to);
         } else if let Some(r) = self.scene.screen_as::<ResultsScreen>() {
-            let (entry, from) = (r.entry, r.from);
-            self.retry_from(entry, from);
+            let (entry, from, to) = (r.entry, r.from, r.to);
+            self.retry_slice(entry, from, to);
         }
     }
 
@@ -6717,11 +6736,14 @@ impl State {
                 2 if hardcore_marathon => self.marathon_end(),
                 // Normal marathon: skip this map, retry, settings, end the marathon.
                 1 if marathon => self.marathon_skip_map(),
-                2 if marathon => self.retry_now(entry, from),
+                2 if marathon => {
+                    let to = self.scene.song_play_end();
+                    self.retry_now_slice(entry, from, to);
+                }
                 4 if marathon => self.marathon_end(),
                 1 => {
-                    let (e, f) = (entry, from);
-                    self.retry_now(e, f);
+                    let (e, f, t) = (entry, from, self.scene.song_play_end());
+                    self.retry_now_slice(e, f, t);
                 }
                 2 => self.open_dropdown(),
                 3 => self.open_settings(),
@@ -7752,6 +7774,7 @@ impl State {
             if self.preview_on_top(vx, vy)
                 && (self.preview.time_at(vx, vy).is_some()
                     || self.preview.play_button_at(vx, vy)
+                    || self.preview.end_button_at(vx, vy)
                     || on_box)
             {
                 self.hover = None;
@@ -7864,6 +7887,23 @@ impl State {
         if pressed {
             self.select.menu = None;
             self.right_scroll = false;
+            let over_lobby = self
+                .scene
+                .screen_as::<Preview>()
+                .is_some_and(screens::screen::Screen::over_lobby);
+            if free
+                && !self.social.open
+                && !self.on_menu()
+                && self.in_song_select()
+                && !self.picking_lobby_map
+                && !over_lobby
+                && self.preview_on_top(vx, vy)
+                && let Some(t) = self.preview.time_at(vx, vy)
+                && let Some(e) = self.preview_target().and_then(|i| self.library.get(i))
+            {
+                self.preview.set_end_marker(e, t);
+                return;
+            }
             self.right_press =
                 (free && self.scene.is_select()).then(|| (vx, vy, self.hit_at(vx, vy)));
             return;
@@ -8035,6 +8075,22 @@ impl State {
                         .screen_as::<Preview>()
                         .is_some_and(screens::screen::Screen::over_lobby);
                     self.preview_button(lobby);
+                    return;
+                } else if self.preview.end_button_at(vx, vy) {
+                    let over_lobby = self
+                        .scene
+                        .screen_as::<Preview>()
+                        .is_some_and(screens::screen::Screen::over_lobby);
+                    if !over_lobby
+                        && !self.picking_lobby_map
+                        && let Some(e) = self.preview_target().and_then(|i| self.library.get(i))
+                    {
+                        if self.preview.end_marker(e).is_some() {
+                            self.preview.clear_end_marker();
+                        } else {
+                            self.preview.set_end_marker_at_playhead(e);
+                        }
+                    }
                     return;
                 } else if self.scene.is_select() && self.preview.box_at(vx, vy) {
                     self.open_preview();
@@ -14585,7 +14641,8 @@ impl State {
         if fail_restart {
             self.stop_audio();
             if let Some((entry, from)) = self.scene.song_play() {
-                self.retry_now(entry, from);
+                let to = self.scene.song_play_end();
+                self.retry_now_slice(entry, from, to);
             }
         }
         if let Some((entry, speed)) = editor_reload {
@@ -16890,6 +16947,7 @@ struct LiveAttempt {
 struct RestartDelay {
     entry: usize,
     from: Option<f64>,
+    to: Option<f64>,
     at: Option<Instant>,
     held: Option<keys::Chord>,
     released: Option<(Instant, f32)>,

@@ -657,6 +657,7 @@ fn draw_split_column(
     });
     preview.title_room = 0.0;
     preview.slid = 0.0;
+    preview.hide_end = state.picking_lobby_map;
     if let Some(clip) = state.preview.draw_panel(
         canvas,
         &state.library,
@@ -672,6 +673,7 @@ fn draw_split_column(
     ) {
         state.frame_clip = Some(clip);
     }
+    state.preview.hide_end = false;
     state.preview.split = None;
     state.preview.bare = false;
     // An EPIC map: the music's spectrum round its pill, and on landing on it a glint across the
@@ -1041,6 +1043,7 @@ fn draw_songs(
             let bw = Canvas::text_width(7.0, &legacy_label) + 24.0;
             state.preview.title_room = bw + 10.0;
             state.preview.slid = t * step;
+            state.preview.hide_end = state.picking_lobby_map;
             if let Some(clip) = state.preview.draw_panel(
                 canvas,
                 &state.library,
@@ -1056,6 +1059,7 @@ fn draw_songs(
             ) {
                 state.frame_clip = Some(clip);
             }
+            state.preview.hide_end = false;
             state.preview.title_room = 0.0;
             state.preview.slid = 0.0;
             // An EPIC map: the music's spectrum round its pill, and on landing on it a

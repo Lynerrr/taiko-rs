@@ -47,6 +47,7 @@ impl Preview {
         };
         self.graph_rect = None;
         self.play_rect = None;
+        self.end_rect = None;
         self.box_rect = None;
         let Some(i) = self.seen.filter(|&i| i < library.len()) else {
             (self.size_cap, self.size_shown) = (fitted(110.0), wanted.min(fitted(110.0)));
@@ -327,6 +328,7 @@ impl Preview {
             if !playing {
                 self.graph_rect = None;
                 self.play_rect = None;
+                self.end_rect = None;
             }
             if fade < 1.0 {
                 c.rect(
@@ -340,6 +342,7 @@ impl Preview {
         } else {
             self.graph_rect = None;
             self.play_rect = None;
+            self.end_rect = None;
         }
         // What's over the panel goes last, on the way out with a lane or without.
         let tip = od_hovered.map(|at| {
@@ -412,11 +415,13 @@ impl Preview {
     ) {
         self.graph_rect = None;
         self.play_rect = None;
+        self.end_rect = None;
         let loaded = self.map.as_ref().filter(|(mi, ..)| Some(*mi) == self.seen);
         let (Some((_, _, _, graph)), Some(game)) = (loaded, self.game.as_ref()) else {
             return;
         };
         let marker = self.marker(e);
+        let end_marker = self.end_marker(e);
         // The playhead goes where it was sent at once, not when the music gets there.
         self.timeline = draw_graph_classic(
             c,
@@ -425,16 +430,24 @@ impl Preview {
             self.pending_seek.unwrap_or(game.time()),
             e.meta.preview_time,
             marker,
+            end_marker,
         );
         self.graph_rect = Some(rect);
         self.drawn_in(c);
-        self.play_rect = draw_play_button_classic(
+        let allow_end =
+            !self.hide_end && button.is_some_and(|(verb, _)| verb != "Start the match from");
+        let (play_rect, end_rect) = draw_play_button(
             c,
             rect[0] + rect[2] / 2.0,
             rect[1] + rect[3] + 17.0,
             marker,
+            end_marker,
             button,
+            allow_end,
+            true,
         );
+        self.play_rect = play_rect;
+        self.end_rect = end_rect;
         // The same slack as `time_at`.
         c.hit(
             rect[0] - 2.0,
@@ -444,6 +457,9 @@ impl Preview {
             Hit::Preview,
         );
         if let Some([x, y, w, h]) = self.play_rect {
+            c.hit(x, y, w, h, Hit::Preview);
+        }
+        if let Some([x, y, w, h]) = self.end_rect {
             c.hit(x, y, w, h, Hit::Preview);
         }
     }
@@ -457,6 +473,7 @@ fn draw_graph_classic(
     now: f64,
     preview_at: f64,
     marker: Option<f64>,
+    end_marker: Option<f64>,
 ) -> (f64, f64) {
     let (t0, t1) = (g.start.min(0.0).max(g.start - 2000.0), g.end);
     let span = (t1 - t0).max(1.0);
@@ -501,11 +518,29 @@ fn draw_graph_classic(
         let px = x_of(preview_at);
         c.rect(px - 0.5, y + 1.0, 1.0, 5.0, rgba(0x86E05A, 1.0));
     }
+    if let Some(em) = end_marker {
+        let sx = x_of(marker.unwrap_or(t0));
+        let ex = x_of(em);
+        if ex > sx {
+            c.rect(sx, y + 1.0, ex - sx, h - 2.0, rgba(MARKER, 0.14));
+        }
+    }
     if let Some(m) = marker {
         // The picked start point: a blue line with a little flag.
         let mx = x_of(m);
         c.rect(mx - 0.75, y - 3.0, 1.5, h + 6.0, rgba(MARKER, 1.0));
         c.rect(mx + 0.75, y - 3.0, 6.0, 4.5, rgba(MARKER, 1.0));
+    }
+    if let Some(em) = end_marker {
+        // The picked end point: a coral line with a little flag pointing inward.
+        let ex = x_of(em);
+        c.rect(ex - 0.75, y - 3.0, 1.5, h + 6.0, rgba(END_MARKER, 1.0));
+        let flag = if ex - 0.75 - 6.0 >= x {
+            ex - 0.75 - 6.0
+        } else {
+            ex + 0.75
+        };
+        c.rect(flag, y - 3.0, 6.0, 4.5, rgba(END_MARKER, 1.0));
     }
     let hx = x_of(now);
     c.rect(hx - 0.75, y - 2.0, 1.5, h + 4.0, rgba(0xffffff, 0.95));
@@ -523,59 +558,4 @@ fn draw_graph_classic(
     );
     c.text_right(x + w, y + h + 5.0, 7.0, rgba(0x8a8aa0, 1.0), &peak);
     (t0, t1)
-}
-
-fn draw_play_button_classic(
-    c: &mut Canvas,
-    cx: f32,
-    y: f32,
-    marker: Option<f64>,
-    button: Option<(&str, &str)>,
-) -> Option<[f32; 4]> {
-    let (Some(t), Some((verb, hint))) = (marker, button) else {
-        let text = if crate::mobile::active() {
-            "tap or drag to scroll"
-        } else if button.is_some() {
-            "click / drag / wheel to scroll - play from where you stop"
-        } else {
-            "click / drag / wheel to scroll"
-        };
-        c.text_centered(cx, y + 4.0, 6.0, rgba(0x6f6f86, 1.0), text);
-        return None;
-    };
-    let label = format!("{verb} {}", fmt_time(t));
-    let (lw, hw) = (
-        Canvas::text_width(8.0, &label),
-        Canvas::text_width(6.0, hint),
-    );
-    let bw = 14.0 + 10.0 + lw + 10.0 + hw + 10.0;
-    let (bx, bh) = (cx - bw / 2.0, 17.0);
-    c.round_rect(
-        [bx, y],
-        [bw, bh],
-        5.0,
-        rgba(0x173049, 1.0),
-        rgba(MARKER, 1.0),
-        1.0,
-    );
-    // A play triangle out of thin slices (the font is plain ASCII).
-    for i in 0..7 {
-        let f = i as f32;
-        c.rect(
-            bx + 9.0 + f,
-            y + 4.5 + f * 0.5,
-            1.0,
-            8.0 - f,
-            rgba(0xffffff, 1.0),
-        );
-    }
-    c.text(bx + 24.0, y + 5.0, 8.0, rgba(0xffffff, 1.0), &label);
-    c.text(
-        bx + 24.0 + lw + 10.0,
-        y + 6.0,
-        6.0,
-        rgba(0x9ac8f0, 1.0),
-        hint,
-    );
-    Some([bx, y, bw, bh])
 }

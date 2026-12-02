@@ -1435,7 +1435,7 @@ impl State {
             a.crossfade_next(CROSSFADE_OUT_MS, CROSSFADE_IN_MS);
         }
         let skip_intro = self.cfg.journey_skip_intro;
-        super::loading::start_game(self, entry, None, skip_intro, map, track)
+        super::loading::start_game(self, entry, None, None, skip_intro, map, track)
     }
 
     /// In a marathon's play at map time `time`, its last note at `last_note`: once the end is

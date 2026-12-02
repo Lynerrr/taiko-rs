@@ -2285,6 +2285,25 @@ impl Game {
         self.skip_to(t);
     }
 
+    /// Ends play at map time `t` instead of the end of the song: notes starting after `t` count
+    /// as not played (no score, no misses) and the play finishes once `t` is passed.
+    pub fn stop_at(&mut self, t: f64) {
+        self.hp_exempt = true;
+        for (n, st) in self.map.notes.iter().zip(self.state.iter_mut()) {
+            if n.time > t {
+                st.judged = Some(Judge::Great);
+                st.judged_at = f64::NEG_INFINITY;
+                st.finished = true;
+            }
+        }
+        while self.cursor < self.map.notes.len() && self.state[self.cursor].finished {
+            self.cursor += 1;
+        }
+        self.end_time = self.end_time.min(t);
+        self.scares.retain(|&at| at <= t);
+        self.score_basis = None;
+    }
+
     /// Replays and autoplay: jumps to map time `t`, backwards or forwards. Everything before `t`
     /// is judged again, silently, from the recorded presses (or autoplay), and the music carries
     /// on from there.

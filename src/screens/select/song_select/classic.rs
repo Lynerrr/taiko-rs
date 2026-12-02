@@ -119,6 +119,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
             let label = tr!("Leaderboard >", "ランキング >", "Рейтинг >");
             let bw = Canvas::text_width(7.0, label) + 24.0;
             state.preview.title_room = bw + 10.0;
+            state.preview.hide_end = state.picking_lobby_map;
             if let Some(clip) = state.preview.draw_panel_classic(
                 canvas,
                 &state.library,
@@ -134,6 +135,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
             ) {
                 state.frame_clip = Some(clip);
             }
+            state.preview.hide_end = false;
             state.preview.title_room = 0.0;
             // An EPIC map: the music's spectrum round its pill, and on landing on it a
             // glint across the panel and sparks out of the pill.
