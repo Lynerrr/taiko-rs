@@ -269,8 +269,8 @@ pub struct Select {
     /// The collections list offers to export the player's own to osu!'s `collection.db`
     /// (there's an osu! install, and collections of their own).
     pub can_export: bool,
-    /// Files read so far while the library is still being scanned.
-    pub scanning: Option<usize>,
+    /// How far the library scan is, while it runs.
+    pub scanning: Option<crate::library::ScanShown>,
     /// The folder dialog is open (from the button shown when there are no maps at all).
     pub picking_folder: bool,
     /// Speed modifier shown in the header ("" at 1.0x).
@@ -2894,7 +2894,7 @@ impl Select {
                 222.0,
                 10.0,
                 rgba(0x8a8aa0, 1.0),
-                &format!("{n} files read"),
+                &n.label(),
             );
         } else if library.is_empty() && !cfg!(target_os = "android") {
             // Most likely osu! lives somewhere it wasn't looked for.

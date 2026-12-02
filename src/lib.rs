@@ -902,7 +902,7 @@ struct State {
     presence_at: Option<Instant>,
     empty_slots: EmptySlots,
     /// Background library scan: result channel and files-read counter.
-    scan: Option<(Receiver<Scanned>, Arc<AtomicUsize>)>,
+    scan: Option<(Receiver<Scanned>, Arc<library::ScanProgress>)>,
     /// The list is up from the cache, and the scan is checking it against the disk.
     scan_checking: bool,
     /// The scan running is a look again (`library_refresh`): Some(true) when the player asked for
@@ -5047,8 +5047,10 @@ impl State {
         self.cfg.save();
         library::set_songs_folder(folder);
         let inputs = song_inputs(&self.cfg);
+        let song_dirs: Vec<PathBuf> = inputs.iter().filter(|p| p.is_dir()).cloned().collect();
+        let same_folders = song_dirs == self.song_dirs && !self.library.is_empty();
         self.songs_dir = download_dir(&inputs);
-        self.song_dirs = inputs.iter().filter(|p| p.is_dir()).cloned().collect();
+        self.song_dirs = song_dirs;
         self.toast(match (&self.cfg.songs_folder, self.song_dirs.first()) {
             (Some(dir), _) => {
                 let dir = dir.display();
@@ -5065,6 +5067,11 @@ impl State {
             )
             .into(),
         });
+        // A fresh scan would empty the list until the cache answers, and start a running one over.
+        if same_folders {
+            self.refresh_library(false);
+            return Ok(());
+        }
         self.scan = Some(start_scan(library::with_custom(
             inputs,
             &self.custom_dir,
@@ -5072,7 +5079,7 @@ impl State {
         )));
         self.scan_checking = false;
         self.refreshing = None;
-        self.select.scanning = Some(0);
+        self.select.scanning = Some(library::ScanShown::default());
         Ok(())
     }
 
@@ -9663,7 +9670,7 @@ impl State {
             return;
         };
         if !self.scan_checking {
-            self.select.scanning = Some(found.load(Ordering::Relaxed));
+            self.select.scanning = Some(found.shown());
         }
         let scanned = match rx.try_recv() {
             Ok(scanned) => scanned,
@@ -14685,7 +14692,7 @@ impl State {
     fn boot_log(&self) -> Vec<String> {
         let songs = match &self.scan {
             Some((_, found)) => {
-                format!("songs  scanning... {} files", found.load(Ordering::Relaxed))
+                format!("songs  scanning... {} files", found.read())
             }
             None => format!("songs  {} difficulties", self.library.len()),
         };

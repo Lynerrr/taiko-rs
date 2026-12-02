@@ -162,7 +162,7 @@ pub fn state_with(cfg: Config, library: Vec<Entry>) -> State {
         None,
         PathBuf::from("/nonexistent"),
         Vec::new(),
-        Some((rx, Arc::new(AtomicUsize::new(0)))),
+        Some((rx, Arc::default())),
         false,
         false,
     );
