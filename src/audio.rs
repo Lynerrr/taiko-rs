@@ -2522,18 +2522,23 @@ pub fn change_speed(
     }
 }
 
-/// The stretch's search works on a mono copy decimated this many times, refined at full rate.
+/// The stretch's search works on a stereo copy decimated this many times, refined at full rate.
 pub(crate) const DEC: usize = 4;
 /// How much of each grain's error from `nominal` the search leans against (see `Grains::lean`).
 const LEAN: f64 = 0.15;
 
-/// `input` as the stretch's search wants it: frame pairs averaged to mono, `DEC` frames to a value.
-pub(crate) fn coarse_of(input: &[f32]) -> Vec<f32> {
+/// `input` as the stretch's search wants it: interleaved stereo averaged `DEC` frames to a pair.
+pub(crate) fn coarse_of(input: &[f32]) -> Vec<[f32; 2]> {
     input
         .chunks(2 * DEC)
         .map(|c| {
-            let n = c.len() / 2;
-            (0..n).map(|i| 0.5 * (c[2 * i] + c[2 * i + 1])).sum::<f32>() / n as f32
+            let n = (c.len() / 2).max(1) as f32;
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            for f in c.as_chunks::<2>().0 {
+                l += f[0];
+                r += f[1];
+            }
+            [l / n, r / n]
         })
         .collect()
 }
@@ -2544,50 +2549,62 @@ pub(crate) struct Heard<'a> {
     pub input: &'a [f32],
     pub base: usize,
     pub frames: usize,
-    pub coarse: &'a [f32],
+    pub coarse: &'a [[f32; 2]],
     pub coarse_base: usize,
 }
 
 impl Heard<'_> {
-    fn mono(&self, i: usize) -> f32 {
-        let at = (i - self.base) * 2;
-        0.5 * (self.input[at] + self.input[at + 1])
-    }
-
-    fn coarse_at(&self, i: usize) -> f32 {
-        self.coarse[i - self.coarse_base]
-    }
-
     fn coarse_end(&self) -> usize {
         self.coarse_base + self.coarse.len()
     }
 
-    /// How alike two stretches of the coarse copy are, and the second one's energy.
-    fn corr(&self, a: usize, b: usize, len: usize) -> (f32, f64) {
-        let (mut s, mut e) = (0.0f32, 0.0f64);
-        for i in 0..len {
-            let v = self.coarse_at(b + i);
-            s += self.coarse_at(a + i) * v;
-            e += f64::from(v) * f64::from(v);
+    /// Dot product `sum(a * b)` and second-slice energy `sum(b * b)` accumulated across 4 lanes so
+    /// LLVM vectorizes both coarse and fine stereo correlation loops.
+    fn dot_and_energy(a: &[f32], b: &[f32]) -> (f64, f64) {
+        let (ac, ar) = a.as_chunks::<4>();
+        let (bc, br) = b.as_chunks::<4>();
+        let (mut s, mut e) = ([0.0f32; 4], [0.0f32; 4]);
+        for (av, bv) in ac.iter().zip(bc) {
+            for k in 0..4 {
+                s[k] += av[k] * bv[k];
+                e[k] += bv[k] * bv[k];
+            }
         }
-        (s, e)
+        let mut sum = f64::from(s[0] + s[1] + s[2] + s[3]);
+        let mut eng = f64::from(e[0] + e[1] + e[2] + e[3]);
+        for (&av, &bv) in ar.iter().zip(br) {
+            sum += f64::from(av) * f64::from(bv);
+            eng += f64::from(bv) * f64::from(bv);
+        }
+        (sum, eng)
     }
 
-    /// The same on the song itself, every other frame.
-    fn fine_corr(&self, a: usize, b: usize, len: usize) -> f32 {
-        let mut s = 0.0f32;
-        let mut i = 0;
-        while i < len {
-            s += self.mono(a + i) * self.mono(b + i);
-            i += 2;
-        }
-        s
+    /// Stereo dot product and second-window energy on the coarse copy.
+    fn corr(&self, a: usize, b: usize, len: usize) -> (f64, f64) {
+        let a_off = a - self.coarse_base;
+        let b_off = b - self.coarse_base;
+        Self::dot_and_energy(
+            self.coarse[a_off..a_off + len].as_flattened(),
+            self.coarse[b_off..b_off + len].as_flattened(),
+        )
+    }
+
+    /// Full-rate stereo dot product and second-window energy over every frame in the overlap.
+    fn fine_corr(&self, a: usize, b: usize, len: usize) -> (f64, f64) {
+        let a_off = (a - self.base) * 2;
+        let b_off = (b - self.base) * 2;
+        let samples = len * 2;
+        Self::dot_and_energy(
+            &self.input[a_off..a_off + samples],
+            &self.input[b_off..b_off + samples],
+        )
     }
 }
 
 /// WSOLA time stretch of interleaved stereo, a grain at a time: overlap-adds Hann-windowed ~40 ms
 /// grains, choosing each grain's source position within +-8 ms of the search centre (itself up to
-/// 8 ms from `nominal`, see `lean`) so its waveform lines up with the previous grain. `in_of` maps an output frame to the input frame that should sound there.
+/// 8 ms from `nominal`, see `lean`) so its waveform lines up with the previous grain. `in_of` maps
+/// an output frame to the input frame that should sound there.
 pub(crate) struct Grains {
     pub win: usize,
     pub hop_out: usize,
@@ -2595,9 +2612,8 @@ pub(crate) struct Grains {
     window: Vec<f32>,
     prev: Option<usize>,
     lean: f64,
-    /// The next grain, and the first there was.
+    /// The next grain.
     pub k: usize,
-    first: usize,
 }
 
 impl Grains {
@@ -2614,7 +2630,6 @@ impl Grains {
             prev: None,
             lean: 0.0,
             k: first,
-            first,
         }
     }
 
@@ -2645,60 +2660,89 @@ impl Grains {
         }
         // Candidates nearest `nominal` first, so ties (silence) keep the grain on time.
         let around = |centre: usize, lo: usize, hi: usize| {
-            (0..=(hi - lo))
-                .flat_map(move |d| [centre.checked_sub(d), Some(centre + d)])
+            let max_d = centre.saturating_sub(lo).max(hi.saturating_sub(centre));
+            (0..=max_d)
+                .flat_map(move |d| {
+                    if d == 0 {
+                        [Some(centre), None]
+                    } else {
+                        [centre.checked_sub(d), Some(centre + d)]
+                    }
+                })
                 .flatten()
                 .filter(move |&c| c >= lo && c <= hi)
         };
-        let chosen = match self.prev {
-            None => nominal,
+        let (chosen, similarity) = match self.prev {
+            None => (nominal, 1.0f32),
             Some(p) => {
                 // Where the previous grain would naturally continue; find the candidate around
                 // `nominal` whose start looks most like it.
-                let target = p + hop_out;
+                let target = (p + hop_out).clamp(heard.base, frames.saturating_sub(hop_out));
                 // The search leans against where grains have been landing (see `lean`).
-                let centre = (nominal as f64 + self.lean).max(0.0) as usize;
-                let lo = centre.saturating_sub(search);
-                let hi = centre + search;
+                let centre = (nominal as f64 + self.lean).max(heard.base as f64) as usize;
+                let lo = centre.saturating_sub(search).max(heard.base);
+                let hi = (centre + search).min(frames - win);
                 let overlap = hop_out;
-                let (mut best, mut best_similarity) = (nominal, f32::MIN);
+                let (mut best, mut best_similarity) = (nominal.clamp(lo, hi), f64::NEG_INFINITY);
                 let len = overlap / DEC;
                 let at = target / DEC;
+                let rem = target % DEC;
                 let coarse_end = heard.coarse_end();
-                let loud_at = heard.corr(at, at, len).1.max(1e-12);
-                for cand in around(centre / DEC, lo / DEC, hi / DEC) {
-                    if (target + overlap) / DEC < coarse_end
-                        && (cand * DEC + overlap) / DEC < coarse_end
-                    {
-                        let (dot, loud) = heard.corr(at, cand, len);
-                        let similarity = dot / (loud_at * loud.max(1e-12)).sqrt() as f32;
-                        if similarity > best_similarity {
-                            best_similarity = similarity;
-                            best = cand * DEC;
+                if at >= heard.coarse_base && at + len <= coarse_end {
+                    let loud_at = heard.corr(at, at, len).1.max(1e-12);
+                    for cand in around(centre / DEC, lo / DEC, hi / DEC) {
+                        if cand >= heard.coarse_base && cand + len <= coarse_end {
+                            let (dot, loud) = heard.corr(at, cand, len);
+                            let sim = dot / (loud_at * loud.max(1e-12)).sqrt();
+                            if sim > best_similarity {
+                                best_similarity = sim;
+                                best = cand * DEC + rem;
+                            }
                         }
                     }
                 }
-                let (mut fine, mut fine_similarity) = (best, f32::MIN);
-                let fine_lo = best.saturating_sub(DEC);
-                for c in around(
-                    best,
-                    fine_lo,
-                    (best + DEC).min(frames - win - 1).max(fine_lo),
-                ) {
-                    let v = heard.fine_corr(target.min(frames - overlap - 1), c, overlap);
-                    if v > fine_similarity {
-                        fine_similarity = v;
+                let (mut fine, mut fine_similarity) = (best, f64::NEG_INFINITY);
+                let fine_lo = best.saturating_sub(DEC).max(heard.base);
+                let fine_hi = (best + DEC).min(frames - win).max(fine_lo);
+                let fine_loud_at = heard.fine_corr(target, target, overlap).1.max(1e-12);
+                for c in around(best.clamp(fine_lo, fine_hi), fine_lo, fine_hi) {
+                    let (dot, loud) = heard.fine_corr(target, c, overlap);
+                    let sim = dot / (fine_loud_at * loud.max(1e-12)).sqrt();
+                    if sim > fine_similarity {
+                        fine_similarity = sim;
                         fine = c;
                     }
                 }
-                fine
+                (fine, fine_similarity as f32)
             }
         };
         // The search reaches further than the check above allows for (it leans, and goes by the
         // hop, not the window): near the end of the song a grain must still fit.
-        let chosen = chosen.min(frames - win);
+        let chosen = chosen.clamp(heard.base, frames - win);
         let (input, base) = (heard.input, heard.base);
-        for (i, &weight) in self.window[..win].iter().enumerate() {
+        if self.prev.is_none() {
+            // No previous grain to crossfade from: copy the first half at unity gain so the track
+            // starts without a fade-in dip or a normalisation click.
+            for i in 0..hop_out {
+                let (to, from) = ((out_pos + i - out_base) * 2, (chosen + i - base) * 2);
+                out[to] = input[from];
+                out[to + 1] = input[from + 1];
+            }
+        } else {
+            // Scale the overlap by the inverse expected RMS of the Hann crossfade for this
+            // grain's correlation: unity when perfectly aligned (r = 1), equal-power when
+            // uncorrelated (r = 0), avoiding 50 Hz amplitude modulation on dense music.
+            let r = similarity.clamp(0.0, 1.0);
+            let dip = 2.0 * (1.0 - r);
+            for (i, &w) in self.window[..hop_out].iter().enumerate() {
+                let (to, from) = ((out_pos + i - out_base) * 2, (chosen + i - base) * 2);
+                let gain = 1.0 / (1.0 - dip * w * (1.0 - w)).sqrt();
+                out[to] = (out[to] + input[from] * w) * gain;
+                out[to + 1] = (out[to + 1] + input[from + 1] * w) * gain;
+            }
+        }
+        for (offset, &weight) in self.window[hop_out..win].iter().enumerate() {
+            let i = hop_out + offset;
             let (to, from) = ((out_pos + i - out_base) * 2, (chosen + i - base) * 2);
             out[to] += input[from] * weight;
             out[to + 1] += input[from + 1] * weight;
@@ -2712,25 +2756,6 @@ impl Grains {
         self.prev = Some(chosen);
         self.k += 1;
         true
-    }
-
-    /// Evens out output frames `from..to` of `out` (which starts at output frame `out_base`), once
-    /// every grain over them is in: what the windows over each add up to (`win` is two hops: two
-    /// at most).
-    pub fn normalise(&self, out: &mut [f32], out_base: usize, from: usize, to: usize) {
-        let (hop_out, win, k) = (self.hop_out, self.win, self.k);
-        for i in from..to {
-            let last = (i / hop_out).min(k.saturating_sub(1));
-            let n: f32 = (last.saturating_sub(1)..=last)
-                .filter(|&g| g >= self.first && g < k && g * hop_out <= i && i < g * hop_out + win)
-                .map(|g| self.window[i - g * hop_out])
-                .sum();
-            if n > 1e-3 {
-                let at = (i - out_base) * 2;
-                out[at] /= n;
-                out[at + 1] /= n;
-            }
-        }
     }
 }
 
@@ -2763,7 +2788,6 @@ fn time_stretch(
     }
     let used = (grains.k * grains.hop_out + grains.hop_out).min(out_frames);
     out.truncate(used * 2);
-    grains.normalise(&mut out, 0, 0, used);
     out
 }
 
@@ -2832,6 +2856,214 @@ mod stretch_end_tests {
                 let out_frames = (frames as f64 / speed) as usize;
                 let _ = time_stretch(&samples, rate, |t| t * speed, out_frames);
             }
+        }
+    }
+
+    /// Relative amplitude of the 50 Hz (and 100 Hz) grain-rate envelope ripple.
+    fn grain_rate_buzz(samples: &[f32], sr: u32) -> f64 {
+        let step = (sr / 1000) as usize;
+        let frames = samples.len() / 2;
+        let blocks = frames / step;
+        let env: Vec<f64> = (0..blocks)
+            .map(|b| {
+                let start = b * step * 2;
+                let e: f64 = samples[start..start + step * 2]
+                    .iter()
+                    .map(|&s| f64::from(s) * f64::from(s))
+                    .sum();
+                (e / (step * 2) as f64).sqrt()
+            })
+            .collect();
+        let mean = env.iter().sum::<f64>() / env.len().max(1) as f64;
+        if mean < 1e-9 {
+            return 0.0;
+        }
+        let dft_mag = |freq_hz: f64| -> f64 {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, &v) in env.iter().enumerate() {
+                let angle = std::f64::consts::TAU * freq_hz * i as f64 / 1000.0;
+                let x = v - mean;
+                re += x * angle.cos();
+                im -= x * angle.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / env.len() as f64
+        };
+        (dft_mag(50.0).hypot(dft_mag(100.0))) / mean
+    }
+
+    fn max_channel_jump(samples: &[f32]) -> f32 {
+        let mut worst = 0.0f32;
+        for w in samples.as_chunks::<2>().0.windows(2) {
+            worst = worst
+                .max((w[1][0] - w[0][0]).abs())
+                .max((w[1][1] - w[0][1]).abs());
+        }
+        worst
+    }
+
+    #[test]
+    fn keep_pitch_preserves_stereo_phase_without_buzz() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 3;
+        // Anti-phase stereo harmonic tone: mono sum (L + R) is identically zero, so mono
+        // correlation cannot phase-align grains and causes severe 50 Hz cancellation buzz.
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let v = 0.55 * (std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.25 * (std::f32::consts::TAU * 440.0 * t).sin();
+            samples.push(v);
+            samples.push(-v);
+        }
+        let in_jump = max_channel_jump(&samples);
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            assert!(out.samples.iter().all(|s| s.is_finite()));
+            let mid = &out.samples[4000..out.samples.len() - 4000];
+            let buzz = grain_rate_buzz(mid, sr);
+            assert!(
+                buzz < 0.03,
+                "rate {rate}: 50 Hz grain buzz {buzz:.4} on anti-phase stereo signal"
+            );
+            let jump = max_channel_jump(mid);
+            assert!(
+                jump <= in_jump * 1.25,
+                "rate {rate}: sample jump {jump:.4} exceeds input {in_jump:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_pitch_starts_and_ends_without_normalisation_clicks() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 2;
+        // Cosine starts at +0.8 (like a mid-song preview snippet), exposing any start/end
+        // normalisation threshold cliff as a full-scale step click.
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let v = 0.8 * (std::f32::consts::TAU * 220.0 * t).cos();
+            samples.push(v);
+            samples.push(v);
+        }
+        let in_jump = max_channel_jump(&samples);
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            let jump = max_channel_jump(&out.samples);
+            assert!(
+                jump <= in_jump * 1.5,
+                "rate {rate}: click/discontinuity jump {jump:.4} vs input {in_jump:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_pitch_avoids_grain_rate_buzz_on_broadband_audio() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 3;
+        // Low-passed stereo noise (simulating cymbals / reverb / dense mix) where linear Hann
+        // crossfade dips -3 dB every 20 ms without correlation-adaptive gain.
+        let raw = noise(frames, 7);
+        let mut samples = vec![0.0f32; frames * 2];
+        let (mut bl, mut br) = (0.0f32, 0.0f32);
+        let mut peak = 0.0f32;
+        for i in 0..frames {
+            bl = 0.9 * bl + 0.1 * raw[i * 2];
+            br = 0.9 * br + 0.1 * raw[i * 2 + 1];
+            samples[i * 2] = bl;
+            samples[i * 2 + 1] = br;
+            peak = peak.max(bl.abs()).max(br.abs());
+        }
+        for s in &mut samples {
+            *s = *s / peak * 0.85;
+        }
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            let mid = &out.samples[4000..out.samples.len() - 4000];
+            let buzz = grain_rate_buzz(mid, sr);
+            assert!(
+                buzz < 0.05,
+                "rate {rate}: 50 Hz grain buzz {buzz:.4} on broadband stereo audio"
+            );
+            let out_peak = mid.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(
+                out_peak <= 1.05,
+                "rate {rate}: excessive peak {out_peak:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_pitch_keeps_multi_harmonic_signal_clean_across_rates() {
+        let sr = 48_000u32;
+        let frames = sr as usize * 3;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let env = 0.3 + 0.7 * (0.5 - 0.5 * (std::f32::consts::TAU * 2.0 * t).cos());
+            let l = env
+                * (0.30 * (std::f32::consts::TAU * 110.0 * t).sin()
+                    + 0.25 * (std::f32::consts::TAU * 220.0 * t).sin()
+                    + 0.20 * (std::f32::consts::TAU * 440.0 * t).sin()
+                    + 0.12 * (std::f32::consts::TAU * 1320.0 * t).sin());
+            let r = env
+                * (0.30 * (std::f32::consts::TAU * 110.0 * t + 0.4).sin()
+                    + 0.25 * (std::f32::consts::TAU * 220.0 * t + 0.8).sin()
+                    + 0.20 * (std::f32::consts::TAU * 440.0 * t + 1.2).sin()
+                    + 0.12 * (std::f32::consts::TAU * 1320.0 * t + 1.6).sin());
+            samples.push(l);
+            samples.push(r);
+        }
+        let in_jump = max_channel_jump(&samples);
+        for rate in [0.75, 0.9, 1.1, 1.25, 1.5] {
+            let out = change_rate(
+                Track {
+                    samples: samples.clone(),
+                    rate: 1.0,
+                    stream: None,
+                },
+                sr,
+                rate,
+                true,
+            );
+            assert!(out.samples.iter().all(|s| s.is_finite()));
+            let out_peak = out.samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(
+                out_peak <= 1.05,
+                "rate {rate}: excessive peak {out_peak:.3}"
+            );
+            let jump = max_channel_jump(&out.samples);
+            assert!(
+                jump <= in_jump * 1.5,
+                "rate {rate}: sample jump {jump:.4} exceeds input {in_jump:.4}"
+            );
         }
     }
 }

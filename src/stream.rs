@@ -132,7 +132,7 @@ struct Pipeline {
     dev_next: i64,
     dev_over: bool,
     /// The coarse copy of them for the stretch, from value `coarse_base`.
-    coarse: Vec<f32>,
+    coarse: Vec<[f32; 2]>,
     coarse_base: usize,
     grains: Option<Grains>,
     /// Output being added up, from frame `out_base`; it's final up to `ready`.
@@ -379,7 +379,6 @@ impl Pipeline {
         if self.out.len() < end {
             self.out.resize(end, 0.0);
         }
-        g.normalise(&mut self.out, self.out_base, self.ready, ready);
         self.ready = ready;
         Ok(more)
     }
