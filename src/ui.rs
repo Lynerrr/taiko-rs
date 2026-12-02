@@ -227,6 +227,25 @@ impl<'a> ListLayout<'a> {
                 .count();
         first..last
     }
+
+    /// The open section whose heading has scrolled past the top of the list while its songs
+    /// remain in view, and its Y offset relative to `top` (`0.0` while pinned, negative as the
+    /// next section pushes it off the top).
+    fn sticky_section(&self, open: &[bool], scroll: f32) -> Option<(usize, f32)> {
+        if !self.headings || self.sections.is_empty() {
+            return None;
+        }
+        let si = self.tops.partition_point(|&t| t < scroll).checked_sub(1)?;
+        if !open[si] || scroll <= self.tops[si] + 0.5 {
+            return None;
+        }
+        let end = self.tops.get(si + 1).copied().unwrap_or(self.total);
+        if end <= scroll {
+            return None;
+        }
+        let y_off = (end - scroll - self.heading_h).min(0.0);
+        Some((si, y_off))
+    }
 }
 
 pub struct Select {
@@ -1516,14 +1535,46 @@ impl Select {
         }
     }
 
+    /// Where section `s`'s heading starts in the settled layout.
+    fn section_top(&self, s: usize) -> f32 {
+        let (song_h, diff_h, section_h) = self.row_heights();
+        let open: Vec<bool> = (0..self.sections.len())
+            .map(|i| self.section_open(i))
+            .collect();
+        let cursor_hidden = self.cursor_section().is_some_and(|si| !open[si]);
+        let extras = self
+            .group_of
+            .get(self.cursor)
+            .copied()
+            .filter(|_| !cursor_hidden)
+            .map(|g| (g, self.groups[g].len() as f32 * diff_h))
+            .into_iter()
+            .collect();
+        let layout = ListLayout::new(
+            &self.sections,
+            &open,
+            self.headings,
+            (song_h, section_h),
+            extras,
+        );
+        layout.tops.get(s).copied().unwrap_or(0.0)
+    }
+
     /// A click on heading `s`: opens it or closes it, the selection staying where it is and the
-    /// list staying where it's looking.
+    /// list staying where it's looking (when closing a sticky heading whose own row is scrolled
+    /// above the viewport, jumps back to that heading so it stays in view).
     pub fn click_section(&mut self, s: usize, library: &[Entry]) {
         let Some(label) = self.sections.get(s).map(|sec| sec.label.clone()) else {
             return;
         };
-        self.free(library, WHEEL_TAU);
         let open = !self.label_open(&label);
+        let top = (!open).then(|| self.section_top(s));
+        let scrolled_past = top.is_some_and(|t| self.anim.scroll > t + 0.5);
+        let free = self.free(library, WHEEL_TAU);
+        if let Some(t) = top.filter(|_| scrolled_past) {
+            free.now = t;
+            free.goal = t;
+        }
         self.set_open(&label, open);
         if self.auto_open.as_ref() == Some(&label) {
             self.auto_open = None;
@@ -3341,9 +3392,82 @@ impl Select {
                 None => trunks.push((g, dx)),
             }
         }
+        let sticky = layout.sticky_section(&section_open, scroll);
+        let pointer_on_sticky = sticky.is_some_and(|(_, y_off)| {
+            let bottom_y = top + y_off + section_h;
+            c.hovered(20.0, top - 2.0, lw + 8.0, (bottom_y - (top - 2.0)).max(0.0))
+        });
+        let draw_section = |c: &mut Canvas,
+                            si: usize,
+                            y: f32,
+                            rh: f32,
+                            open: bool,
+                            hover: bool,
+                            holds_cursor: bool| {
+            let sec = &self.sections[si];
+            // Without a colour of its own a heading is neutral outside Legacy: the
+            // accent is the selection's.
+            let col = sec.colour.unwrap_or_else(|| {
+                if legacy {
+                    accent()
+                } else {
+                    crate::style::role::NEUTRAL
+                }
+            });
+            // A heading on the panel: its name on a pill of its colour, a line of it on.
+            if hover {
+                c.round_rect(
+                    [24.0, y],
+                    [lw, rh - 3.0],
+                    6.0,
+                    hover_fill(1.0),
+                    rgba(0, 0.0),
+                    0.0,
+                );
+            }
+            if holds_cursor {
+                crate::style::brackets_in(
+                    c,
+                    [21.0, y - 3.0, lw + 6.0, rh + 3.0],
+                    1.0,
+                    crate::style::role::primary(),
+                );
+            }
+            c.hit(24.0, y, lw, rh, Hit::SectionHeader(si));
+            let n = sec.groups.len();
+            let ty = y + 6.0 * hk;
+            c.text(32.0, ty, 7.0, rgba(col, 1.0), if open { "v" } else { ">" });
+            let label = fit(sec.label.clone(), 7.0, lw - 140.0);
+            let pw = Canvas::text_width(7.0, &label) + 14.0;
+            crate::style::pill(c, 44.0, y + 1.5, pw, rh - 6.0, col);
+            c.text(51.0, ty, 7.0, rgba(0xffffff, 1.0), &label);
+            let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
+            let after = c.text(
+                44.0 + pw + 8.0,
+                ty,
+                7.0,
+                rgba(0x8a8aa0, 1.0),
+                &fit(count, 7.0, lw - pw - 40.0),
+            );
+            let line_x = 44.0 + pw + 8.0 + after + 8.0;
+            if line_x < 16.0 + lw {
+                c.rect(
+                    line_x,
+                    y + rh / 2.0 - 1.5,
+                    16.0 + lw - line_x,
+                    1.0,
+                    rgba(col, 0.3),
+                );
+            }
+        };
         let mut lights = std::mem::take(&mut self.anim.card_light);
         let mut covers = std::mem::take(&mut self.anim.covers);
         for (row, ry, rh, alpha) in &rows {
+            if let Row::Section(si) = row
+                && sticky.is_some_and(|(s, _)| s == *si)
+            {
+                continue;
+            }
             let y = top + ry - self.scroll;
             // Drawn until wholly past an edge: the list's clip cuts the rest.
             if y + rh <= top || y >= bottom || *alpha < 0.02 {
@@ -3353,64 +3477,10 @@ impl Select {
             drawn += 1;
             match row {
                 Row::Section(si) => {
-                    let sec = &self.sections[*si];
-                    // Without a colour of its own a heading is neutral outside Legacy: the
-                    // accent is the selection's.
-                    let col = sec.colour.unwrap_or_else(|| {
-                        if legacy {
-                            accent()
-                        } else {
-                            crate::style::role::NEUTRAL
-                        }
-                    });
                     let open = section_open[*si];
-                    let hover = c.hovered(24.0, y, lw, rh - 2.0);
+                    let hover = !pointer_on_sticky && c.hovered(24.0, y, lw, rh - 2.0);
                     let holds_cursor = cursor_section == Some(*si) && !open;
-                    // A heading on the panel: its name on a pill of its colour, a line of it on.
-                    if hover {
-                        c.round_rect(
-                            [24.0, y],
-                            [lw, rh - 3.0],
-                            6.0,
-                            hover_fill(1.0),
-                            rgba(0, 0.0),
-                            0.0,
-                        );
-                    }
-                    if holds_cursor {
-                        crate::style::brackets_in(
-                            c,
-                            [21.0, y - 3.0, lw + 6.0, rh + 3.0],
-                            1.0,
-                            crate::style::role::primary(),
-                        );
-                    }
-                    c.hit(24.0, y, lw, *rh, Hit::SectionHeader(*si));
-                    let n = sec.groups.len();
-                    let ty = y + 6.0 * hk;
-                    c.text(32.0, ty, 7.0, rgba(col, 1.0), if open { "v" } else { ">" });
-                    let label = fit(sec.label.clone(), 7.0, lw - 140.0);
-                    let pw = Canvas::text_width(7.0, &label) + 14.0;
-                    crate::style::pill(c, 44.0, y + 1.5, pw, rh - 6.0, col);
-                    c.text(51.0, ty, 7.0, rgba(0xffffff, 1.0), &label);
-                    let count = format!("{n} song{}", if n == 1 { "" } else { "s" });
-                    let after = c.text(
-                        44.0 + pw + 8.0,
-                        ty,
-                        7.0,
-                        rgba(0x8a8aa0, 1.0),
-                        &fit(count, 7.0, lw - pw - 40.0),
-                    );
-                    let line_x = 44.0 + pw + 8.0 + after + 8.0;
-                    if line_x < 16.0 + lw {
-                        c.rect(
-                            line_x,
-                            y + rh / 2.0 - 1.5,
-                            16.0 + lw - line_x,
-                            1.0,
-                            rgba(col, 0.3),
-                        );
-                    }
+                    draw_section(c, *si, y, *rh, open, hover, holds_cursor);
                 }
                 Row::Song(g) => {
                     let e = &library[self.visible[g.start]];
@@ -3419,7 +3489,7 @@ impl Select {
                         cursor_row = drawn - 1;
                     }
                     // Under the pointer by where the row is, not where its card has moved to.
-                    let hover = !open && c.hovered(24.0, y, lw, rh - 4.0);
+                    let hover = !open && !pointer_on_sticky && c.hovered(24.0, y, lw, rh - 4.0);
                     // The main menu's look: a card with the map's picture, its left edge on the
                     // list's wave (`list_wave`) and its right edge on the list's; one under the
                     // pointer comes out a little and brightens.
@@ -3620,7 +3690,7 @@ impl Select {
                             let label = "update";
                             let bw = Canvas::text_width(6.0, label) + 10.0;
                             let bx = x0 + rw - 12.0 - bw;
-                            let hover = c.hovered(bx, by, bw, bh);
+                            let hover = !pointer_on_sticky && c.hovered(bx, by, bw, bh);
                             c.round_rect(
                                 [bx, by],
                                 [bw, bh],
@@ -3712,7 +3782,7 @@ impl Select {
                             rgba(col, 0.0),
                             1.0,
                         );
-                    } else if c.hovered(dl, y, dw, rh - 3.0) {
+                    } else if !pointer_on_sticky && c.hovered(dl, y, dw, rh - 3.0) {
                         c.round_rect(
                             [dl, y],
                             [dw, rh - 3.0],
@@ -3896,6 +3966,36 @@ impl Select {
             let (dy, a) = crate::menu_shift::card_drop(f, cursor_row);
             c.transform_since(outline_start, [0.0, 0.0], 1.0, 0.0, dy);
             c.fade_since(outline_start, a, 1.0);
+        }
+        // Sticky header for the open section currently scrolled off the top of the viewport.
+        // Drawn after the rows and selection outline so scrolling items pass cleanly underneath,
+        // and inside the list clip so it never overlaps the search row or source tabs.
+        if let Some((si, y_off)) = sticky {
+            let sy = top + y_off;
+            let sticky_start = c.shapes.len();
+            let bg = if legacy {
+                rgba(crate::style::tone::PANEL, crate::style::tone::OVERLAY_ALPHA)
+            } else {
+                rgba(crate::style::PANEL_COLD, crate::style::tone::OVERLAY_ALPHA)
+            };
+            c.rect(20.0, sy - 2.0, lw + 8.0, section_h + 2.0, bg);
+            c.rect(
+                24.0,
+                sy + section_h - 1.0,
+                lw,
+                crate::style::tone::LINE,
+                rgba(crate::style::tone::EDGE, 0.7),
+            );
+            let hover_y = sy.max(top - 2.0);
+            let hover = c.hovered(24.0, hover_y, lw, (sy + section_h - hover_y).max(0.0));
+            draw_section(c, si, sy, section_h, true, hover, false);
+            if let Some(f) = arriving {
+                let (dy, a) = crate::menu_shift::card_drop(f, 0);
+                if dy != 0.0 || a < 1.0 {
+                    c.transform_since(sticky_start, [0.0, 0.0], 1.0, 0.0, dy);
+                    c.fade_since(sticky_start, a, 1.0);
+                }
+            }
         }
         // Rows scrolling past the edges slide under them instead of over the search row.
         c.clip_since(list_start, 20.0, top - 2.0, lw + 8.0, bottom - top + 4.0);

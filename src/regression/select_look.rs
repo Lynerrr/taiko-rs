@@ -4096,3 +4096,201 @@ fn song_names_show_romanised_unless_original_names_is_on() {
     assert!(shows(&c, "только звёзды"), "the title in its own script");
     assert!(shows(&c, "かめりあ"), "the artist in its own script");
 }
+
+/// Scrolling down inside an expanded folder pins its header to the top of the list viewport
+/// (above scrolling song rows, clipped below the search bar and source tabs), disappears when
+/// scrolled back or collapsed, and clicking it collapses the folder while keeping its heading
+/// in view.
+#[test]
+fn sticky_folder_header_pins_when_scrolled_past_and_collapses_cleanly() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = std::env::temp_dir().join(format!("taiko-rs-sticky-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _guard = TempDir(root.clone());
+
+    let mut entries = Vec::new();
+    for i in 0..16 {
+        let dir = root.join(format!("tja/pack/song_{i:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("track.tja");
+        std::fs::write(
+            &file,
+            format!(
+                "TITLE:TJA Track {i:02}\nBPM:120\n\nCOURSE:Oni\nLEVEL:8\n#START\n1020,\n#END\n"
+            ),
+        )
+        .unwrap();
+        let mut meta = crate::beatmap::Meta {
+            title: format!("TJA Track {i:02}"),
+            artist: "Taiko".into(),
+            creator: "mapper".into(),
+            version: "Oni".into(),
+            mode: 1,
+            od: 6.0,
+            hp: 5.0,
+            ..Default::default()
+        };
+        meta.level = Some(8.0);
+        entries.push(crate::library::Entry::from_parts(
+            std::path::PathBuf::from(format!("{}#Oni", file.display())),
+            meta,
+            1000,
+            1_700_000_000 + i as u64,
+        ));
+    }
+    let sample_osu = maps::all()[0].text();
+    for i in 0..12 {
+        let dir = root.join(format!("osu/set_{i:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("map.osu");
+        std::fs::write(&file, &sample_osu).unwrap();
+        let meta = crate::beatmap::Meta {
+            title: format!("Osu Track {i:02}"),
+            artist: "Artist".into(),
+            creator: "mapper".into(),
+            version: "Oni".into(),
+            mode: 1,
+            od: 6.0,
+            hp: 5.0,
+            ..Default::default()
+        };
+        entries.push(crate::library::Entry::from_parts(
+            file,
+            meta,
+            1000,
+            1_700_000_000 + i as u64,
+        ));
+    }
+
+    let cfg = Config {
+        main_menu: true,
+        song_headings: true,
+        ..harness::config()
+    };
+    let mut s = state_with(cfg, entries);
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    s.select.sort = crate::ui::SortMode::Folder;
+    s.select.set_headings(true, &s.library);
+    s.select.refilter(&s.library);
+    s.select.set_cursor(0);
+
+    let hit_at = |c: &Canvas, x: f32, y: f32| {
+        c.hits
+            .iter()
+            .rev()
+            .find(|h| h.contains(x, y))
+            .map(|h| h.hit)
+    };
+
+    // At the top of the list: normal folder header at `top`, no duplicate hit box.
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let top = s.select.list_top();
+    let headers: Vec<_> = c
+        .hits
+        .iter()
+        .filter(|h| h.hit == Hit::SectionHeader(0))
+        .collect();
+    assert_eq!(headers.len(), 1, "one folder header at top");
+    assert!((headers[0].rect[1] - top).abs() < 1.0);
+    assert!(s.select.open_sections().contains(&0));
+
+    // Scroll deep into the expanded TJA folder: sticky header pins at `top`, stays below the
+    // search row / tabs, and wins hit-testing over the scrolling song rows underneath.
+    s.select.scroll_by(3, &s.library);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(
+        s.select.list_scroll() > 100.0,
+        "scrolled into folder, got {}",
+        s.select.list_scroll()
+    );
+    assert!(shows(&c, "TJA"), "sticky folder label stays visible");
+    let sticky_hits: Vec<_> = c
+        .hits
+        .iter()
+        .filter(|h| h.hit == Hit::SectionHeader(0))
+        .collect();
+    assert_eq!(
+        sticky_hits.len(),
+        1,
+        "sticky header replaces the scrolled-off section hit box"
+    );
+    let r = sticky_hits[0].rect;
+    assert!(
+        r[1] >= top - 2.0 && r[1] <= top + 0.5,
+        "sticky header is pinned at list top ({top}), got y={}",
+        r[1]
+    );
+    assert_eq!(
+        hit_at(&c, r[0] + 24.0, r[1] + r[3] * 0.5),
+        Some(Hit::SectionHeader(0)),
+        "sticky header is z-ordered above scrolling song rows"
+    );
+    for h in c
+        .hits
+        .iter()
+        .filter(|h| matches!(h.hit, Hit::SortList | Hit::SongSource(_)))
+    {
+        assert!(
+            r[1] >= h.rect[1] + h.rect[3] - 0.5,
+            "sticky header (y={}) never covers {:?} (bottom={})",
+            r[1],
+            h.hit,
+            h.rect[1] + h.rect[3]
+        );
+    }
+
+    // Clicking the sticky header collapses the folder and brings the collapsed header back to
+    // the top of the list so it isn't stranded offscreen.
+    s.click(Hit::SectionHeader(0), None);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    assert!(!s.select.open_sections().contains(&0), "folder collapsed");
+    assert!(
+        s.select.list_scroll() < 1.0,
+        "scroll returns to collapsed header, got {}",
+        s.select.list_scroll()
+    );
+    let collapsed = c
+        .hits
+        .iter()
+        .find(|h| h.hit == Hit::SectionHeader(0))
+        .expect("collapsed header stays visible");
+    assert!((collapsed.rect[1] - top).abs() < 1.0);
+
+    // Re-open folder 0 and verify classic layout (`legacy_menu`) also pins the sticky header.
+    s.click(Hit::SectionHeader(0), None);
+    s.cfg.legacy_menu = true;
+    now += Duration::from_millis(16);
+    let _ = frame(&mut s, now);
+    s.select.scroll_by(3, &s.library);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let classic_top = s.select.list_top();
+    let classic_sticky = c
+        .hits
+        .iter()
+        .find(|h| h.hit == Hit::SectionHeader(0))
+        .expect("classic sticky header present");
+    assert!(
+        classic_sticky.rect[1] >= classic_top - 2.0 && classic_sticky.rect[1] <= classic_top + 0.5,
+        "classic sticky header pinned at list top ({classic_top}), got {}",
+        classic_sticky.rect[1]
+    );
+    assert_eq!(
+        hit_at(
+            &c,
+            classic_sticky.rect[0] + 24.0,
+            classic_sticky.rect[1] + classic_sticky.rect[3] * 0.5
+        ),
+        Some(Hit::SectionHeader(0)),
+        "classic sticky header wins hit-testing above scrolling rows"
+    );
+}
