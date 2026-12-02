@@ -392,15 +392,43 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     let pad = 16.0;
     let inner_w = pw - pad * 2.0;
 
+    let header_h = 41.0;
+    let section_hdr_h = 11.0;
+    let row_h = 25.0;
+    let row_step = 28.0;
+    let sw_row_h = 24.0;
+    let sw_row_step = 27.0;
+    let rule_gap = 8.0;
+    let flow_h = 28.0;
+    let flow_gap = 6.0;
     // Height adapts cleanly to the active flow mode so there's never dead space or hidden rows.
     let sub_h = match flow {
-        JourneyFlow::Off => 30.0,
-        JourneyFlow::Nonstop => 64.0,
-        JourneyFlow::Marathon => 156.0,
+        JourneyFlow::Off => 28.0,
+        JourneyFlow::Nonstop => 58.0,
+        JourneyFlow::Marathon => 142.0,
     };
-    let ph = 320.0 + sub_h;
+    let sub_after_gap = 8.0;
+    let help_h = 34.0;
+    let hint_gap = 6.0;
+    let hint_h = 7.0;
+    let bottom_pad = 9.0;
+
+    let ph = header_h
+        + section_hdr_h
+        + row_step * 3.0
+        + sw_row_step
+        + rule_gap
+        + section_hdr_h
+        + flow_h
+        + flow_gap
+        + sub_h
+        + sub_after_gap
+        + help_h
+        + hint_gap
+        + hint_h
+        + bottom_pad;
     let x = (w - pw) / 2.0;
-    let y = ((h - ph) / 2.0).max(16.0);
+    let y = ((h - ph) / 2.0).max(8.0);
 
     // Solid modal surface (0.99 alpha over 0.80 scrim: zero bleed-through).
     c.round_rect(
@@ -417,9 +445,9 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     // Header + close button.
     let heading = tr!("JOURNEY SETTINGS", "ジャーニー設定", "НАСТРОЙКИ JOURNEY");
     let tw = Canvas::text_width(12.0, heading);
-    style::title(c, x + (pw - tw) / 2.0, y + 14.0, 12.0, 0xffffff, heading);
+    style::title(c, x + (pw - tw) / 2.0, y + 11.0, 12.0, 0xffffff, heading);
     let close_x = x + pw - 32.0;
-    let close_y = y + 10.0;
+    let close_y = y + 6.0;
     let close_h = c.hovered(close_x, close_y, 22.0, 22.0);
     c.round_rect(
         [close_x, close_y],
@@ -437,7 +465,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         "x",
     );
     c.hit(close_x, close_y, 22.0, 22.0, hit::Hit::JourneySettings);
-    style::rule(c, x + pad, y + 38.0, inner_w);
+    style::rule(c, x + pad, y + 34.0, inner_w);
 
     let row_index_of = |id: SettingId| visible.iter().position(|&v| v == id);
 
@@ -500,7 +528,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         );
     };
 
-    let mut cy = y + 48.0;
+    let mut cy = y + header_h;
     let rx = x + pad;
 
     // --- SECTION 1: MAP POOL (always active) ---
@@ -511,10 +539,9 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         rgba(0x22d4c0, 0.95),
         tr!("MAP POOL", "選曲フィルター", "ПОДБОР КАРТ"),
     );
-    cy += 14.0;
+    cy += section_hdr_h;
 
     // 1. Focus (segmented chips)
-    let row_h = 28.0;
     draw_row_bg(
         c,
         rx,
@@ -529,7 +556,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     let label_col = if offline_focus { 0x74728a } else { 0xffffff };
     c.text(
         rx + 8.0,
-        cy + 9.5,
+        cy + (row_h - 9.0) / 2.0,
         9.0,
         rgba(label_col, 1.0),
         tr!("Focus", "フォーカス", "Фокус"),
@@ -541,8 +568,8 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         (seg_w - chip_gap * (JourneyFocus::ALL.len() - 1) as f32) / JourneyFocus::ALL.len() as f32;
     for (k, &f) in JourneyFocus::ALL.iter().enumerate() {
         let bx = seg_left + k as f32 * (chip_w + chip_gap);
-        let by = cy + 4.0;
-        let bh = row_h - 8.0;
+        let by = cy + 3.0;
+        let bh = row_h - 6.0;
         let on = state.cfg.journey_focus == f;
         let hov = c.hovered(bx, by, chip_w, bh);
         let fill = if on {
@@ -586,7 +613,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         );
         c.hit(bx, by, chip_w, bh, hit::Hit::JourneyFocus(f));
     }
-    cy += 32.0;
+    cy += row_step;
 
     // 2. Length (segmented chips)
     draw_row_bg(
@@ -601,7 +628,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     );
     c.text(
         rx + 8.0,
-        cy + 9.5,
+        cy + (row_h - 9.0) / 2.0,
         9.0,
         rgba(0xffffff, 1.0),
         tr!("Length", "長さ", "Длина"),
@@ -611,8 +638,8 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         / JourneyLength::ALL.len() as f32;
     for (k, &len) in JourneyLength::ALL.iter().enumerate() {
         let bx = seg_left + k as f32 * (lchip_w + chip_gap);
-        let by = cy + 4.0;
-        let bh = row_h - 8.0;
+        let by = cy + 3.0;
+        let bh = row_h - 6.0;
         let on = state.cfg.journey_length == len;
         let hov = c.hovered(bx, by, lchip_w, bh);
         let fill = if on {
@@ -647,7 +674,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         );
         c.hit(bx, by, lchip_w, bh, hit::Hit::JourneyLength(len));
     }
-    cy += 32.0;
+    cy += row_step;
 
     // 3. Rates (Auto / Off / On segmented chips)
     draw_row_bg(
@@ -663,7 +690,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     let offline_rates = state.journey.local_mode;
     c.text(
         rx + 8.0,
-        cy + 9.5,
+        cy + (row_h - 9.0) / 2.0,
         9.0,
         rgba(if offline_rates { 0x74728a } else { 0xffffff }, 1.0),
         tr!("Rates", "レート", "Рейты"),
@@ -672,8 +699,8 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         (seg_w - chip_gap * (JourneyRates::ALL.len() - 1) as f32) / JourneyRates::ALL.len() as f32;
     for (k, &mode) in JourneyRates::ALL.iter().enumerate() {
         let bx = seg_left + k as f32 * (rchip_w + chip_gap);
-        let by = cy + 4.0;
-        let bh = row_h - 8.0;
+        let by = cy + 3.0;
+        let bh = row_h - 6.0;
         let on = state.cfg.journey_rates == mode;
         let hov = c.hovered(bx, by, rchip_w, bh);
         let fill = if on {
@@ -717,10 +744,9 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         );
         c.hit(bx, by, rchip_w, bh, hit::Hit::JourneyRates(mode));
     }
-    cy += 32.0;
+    cy += row_step;
 
     // 4. Chill (switch)
-    let sw_row_h = 26.0;
     draw_row_bg(
         c,
         rx,
@@ -736,7 +762,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     }
     c.text(
         rx + 8.0,
-        cy + 8.5,
+        cy + (sw_row_h - 9.0) / 2.0,
         9.0,
         rgba(0xffffff, 1.0),
         tr!("Chill mode", "チルモード", "Чилл-режим"),
@@ -748,7 +774,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     );
     c.text(
         rx + 102.0,
-        cy + 9.5,
+        cy + (sw_row_h - 7.5) / 2.0,
         7.5,
         rgba(0x8888a4, 1.0),
         &Canvas::fit(7.5, inner_w - 140.0, chill_note),
@@ -761,10 +787,10 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         ],
         state.cfg.journey_chill,
     );
-    cy += 30.0;
+    cy += sw_row_step;
 
     style::rule(c, rx, cy, inner_w);
-    cy += 10.0;
+    cy += rule_gap;
 
     // --- SECTION 2: SESSION FLOW ---
     c.text(
@@ -774,10 +800,9 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         rgba(0x22d4c0, 0.95),
         tr!("SESSION FLOW", "進行モード", "РЕЖИМ СЕССИИ"),
     );
-    cy += 14.0;
+    cy += section_hdr_h;
 
     // 4. Flow mode cards (Manual | Non-stop | Marathon)
-    let flow_h = 30.0;
     draw_row_bg(
         c,
         rx,
@@ -825,7 +850,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
         );
         c.hit(bx, by, fw, bh, hit::Hit::JourneyFlow(f));
     }
-    cy += flow_h + 8.0;
+    cy += flow_h + flow_gap;
 
     // Contextual sub-card directly tied to the chosen Flow mode.
     let sub_accent = match flow {
@@ -854,37 +879,38 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             );
             c.text(
                 sub_rx + 4.0,
-                cy + 11.0,
+                cy + (sub_h - 7.5) / 2.0,
                 7.5,
                 rgba(0x8888a4, 1.0),
                 &Canvas::fit(7.5, sub_rw - 8.0, note),
             );
         }
         JourneyFlow::Nonstop => {
-            let sy = cy + 5.0;
+            let sy = cy + 4.0;
+            let nrow_h = 24.0;
             draw_row_bg(
                 c,
                 sub_rx,
                 sy,
                 sub_rw,
-                26.0,
+                nrow_h,
                 SettingId::SkipIntro,
                 0x22c8b8,
                 &mut active_id,
             );
             if let Some(idx) = row_index_of(SettingId::SkipIntro) {
-                c.hit(sub_rx, sy, sub_rw, 26.0, hit::Hit::JourneySetting(idx, 1));
+                c.hit(sub_rx, sy, sub_rw, nrow_h, hit::Hit::JourneySetting(idx, 1));
             }
             c.text(
                 sub_rx + 6.0,
-                sy + 8.5,
+                sy + (nrow_h - 9.0) / 2.0,
                 9.0,
                 rgba(0xffffff, 1.0),
                 tr!("Skip intros", "イントロをスキップ", "Скип интро"),
             );
             c.text(
                 sub_rx + 100.0,
-                sy + 9.5,
+                sy + (nrow_h - 7.5) / 2.0,
                 7.5,
                 rgba(0x8888a4, 1.0),
                 &Canvas::fit(
@@ -901,36 +927,37 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
                 c,
                 [
                     sub_rx + sub_rw - style::SWITCH[0] - 6.0,
-                    sy + (26.0 - style::SWITCH[1]) / 2.0,
+                    sy + (nrow_h - style::SWITCH[1]) / 2.0,
                 ],
                 state.cfg.journey_skip_intro,
             );
-            up_next_row(c, [sub_rx, sy + 28.0, sub_rw, 26.0], &mut active_id);
+            up_next_row(c, [sub_rx, sy + 26.0, sub_rw, nrow_h], &mut active_id);
         }
         JourneyFlow::Marathon => {
             c.text(
                 sub_rx + 6.0,
-                cy + 6.0,
+                cy + 5.0,
                 6.5,
                 rgba(0xffd24a, 0.95),
                 tr!("MARATHON OPTIONS", "マラソン設定", "НАСТРОЙКИ МАРАФОНА"),
             );
-            let mut my = cy + 19.0;
+            let mut my = cy + 16.0;
 
             // Between maps (Wheel | Short | Seamless)
+            let gap_row_h = 24.0;
             draw_row_bg(
                 c,
                 sub_rx,
                 my,
                 sub_rw,
-                26.0,
+                gap_row_h,
                 SettingId::Gap,
                 0xffd24a,
                 &mut active_id,
             );
             c.text(
                 sub_rx + 6.0,
-                my + 8.5,
+                my + (gap_row_h - 8.5) / 2.0,
                 8.5,
                 rgba(0xffffff, 1.0),
                 tr!("Between maps", "譜面の間", "Между картами"),
@@ -939,8 +966,8 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             let g_w = (sub_rw - 120.0 - 8.0) / 3.0;
             for (k, &g) in MarathonGap::ALL.iter().enumerate() {
                 let bx = g_left + k as f32 * (g_w + 4.0);
-                let by = my + 3.0;
-                let bh = 20.0;
+                let by = my + 2.5;
+                let bh = gap_row_h - 5.0;
                 let on = state.cfg.journey_gap == g;
                 let hov = c.hovered(bx, by, g_w, bh);
                 let fill = if on {
@@ -967,10 +994,11 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
                 );
                 c.hit(bx, by, g_w, bh, hit::Hit::MarathonGap(g));
             }
-            my += 28.0;
+            my += 26.0;
 
             // Skip intros
-            let mrow_h = 24.0;
+            let mrow_h = 22.0;
+            let mrow_step = 24.0;
             draw_row_bg(
                 c,
                 sub_rx,
@@ -986,7 +1014,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             }
             c.text(
                 sub_rx + 6.0,
-                my + 7.5,
+                my + (mrow_h - 8.5) / 2.0,
                 8.5,
                 rgba(0xffffff, 1.0),
                 tr!("Skip intros", "イントロをスキップ", "Скип интро"),
@@ -999,10 +1027,10 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
                 ],
                 state.cfg.journey_skip_intro,
             );
-            my += 26.0;
+            my += mrow_step;
 
             up_next_row(c, [sub_rx, my, sub_rw, mrow_h], &mut active_id);
-            my += 26.0;
+            my += mrow_step;
 
             // Hardcore
             let hc_col = if state.cfg.journey_hardcore {
@@ -1025,7 +1053,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             }
             c.text(
                 sub_rx + 6.0,
-                my + 7.5,
+                my + (mrow_h - 8.5) / 2.0,
                 8.5,
                 rgba(
                     if state.cfg.journey_hardcore {
@@ -1044,7 +1072,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             );
             c.text(
                 sub_rx + 86.0,
-                my + 8.5,
+                my + (mrow_h - 7.0) / 2.0,
                 7.0,
                 rgba(0x8888a4, 1.0),
                 &Canvas::fit(7.0, sub_rw - 122.0, hc_note),
@@ -1057,7 +1085,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
                 ],
                 state.cfg.journey_hardcore,
             );
-            my += 26.0;
+            my += mrow_step;
 
             // Save played maps
             draw_row_bg(
@@ -1075,7 +1103,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             }
             c.text(
                 sub_rx + 6.0,
-                my + 7.5,
+                my + (mrow_h - 8.5) / 2.0,
                 8.5,
                 rgba(0xffffff, 1.0),
                 tr!("Save maps", "譜面を保存", "Сохранять карты"),
@@ -1090,7 +1118,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             let note_x = sub_rx + 14.0 + save_lbl_w;
             c.text(
                 note_x,
-                my + 8.5,
+                my + (mrow_h - 7.0) / 2.0,
                 7.0,
                 rgba(0x8888a4, 1.0),
                 &Canvas::fit(
@@ -1109,12 +1137,12 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
             );
         }
     }
-    cy += sub_h + 10.0;
+    cy += sub_h + sub_after_gap;
 
     // Footer help strip: full wrapped description (never truncated with '...').
     c.round_rect(
         [rx, cy],
-        [inner_w, 36.0],
+        [inner_w, help_h],
         style::radius::SMALL,
         rgba(0x0a0c15, 0.96),
         rgba(style::tone::EDGE, 0.45),
@@ -1127,12 +1155,13 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     {
         c.text(
             rx + 8.0,
-            cy + 7.0 + k as f32 * 12.0,
+            cy + 6.0 + k as f32 * 12.0,
             7.0,
             rgba(0xb4b4cc, 1.0),
             &line,
         );
     }
+    cy += help_h + hint_gap;
 
     let hint = tr!(
         "Up/Down select   Left/Right change   Esc close",
@@ -1141,10 +1170,10 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     );
     c.text_centered(
         x + pw / 2.0,
-        y + ph - 16.0,
-        7.0,
+        cy,
+        hint_h,
         rgba(0x787890, 1.0),
-        &Canvas::fit(7.0, inner_w, hint),
+        &Canvas::fit(hint_h, inner_w, hint),
     );
 }
 
