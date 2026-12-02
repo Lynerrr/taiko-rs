@@ -57,7 +57,7 @@ impl State {
         if !s.is_host() || s.in_match {
             return;
         }
-        let (Some(i), Some(mut m)) = (s.map_entry, s.map.clone()) else {
+        let (Some(i), Some(mut m)) = (s.playing_entry(), s.map.clone()) else {
             return;
         };
         m.from = self.preview.marker(&self.library[i]);

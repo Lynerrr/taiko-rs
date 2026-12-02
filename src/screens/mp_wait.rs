@@ -10,18 +10,27 @@ pub(crate) struct MpWait {
     loaded: Option<Box<(Beatmap, Arc<Track>)>>,
     /// When the match starts, once the server has said.
     pub(crate) start: Option<Instant>,
+    /// The library entry actually loaded for this match (picked freestyle difficulty or host map).
+    pub(crate) entry: usize,
+    /// The map left the library while waiting (e.g. library refreshed).
+    pub(crate) gone: bool,
     /// Map time the match starts at.
     from: Option<f64>,
+    /// Defense co-op match (never ranked or saved).
+    defense: bool,
 }
 
 impl MpWait {
-    /// Waiting for the match on the map `rx` loads, from map time `from`.
-    pub(crate) fn scene(rx: Job<Loaded>, from: Option<f64>) -> Scene {
+    /// Waiting for the match on `entry` (`rx` loading it), from map time `from`.
+    pub(crate) fn scene(rx: Job<Loaded>, entry: usize, from: Option<f64>, defense: bool) -> Scene {
         Scene::Other(Box::new(MpWait {
             rx,
             loaded: None,
             start: None,
+            entry,
+            gone: false,
             from,
+            defense,
         }))
     }
 }
@@ -57,6 +66,10 @@ impl Screen for MpWait {
         true
     }
 
+    fn map_entry(&self) -> Option<usize> {
+        (!self.gone).then_some(self.entry)
+    }
+
     #[cfg(test)]
     fn loading(&self) -> bool {
         self.rx.is_busy()
@@ -80,6 +93,7 @@ impl Screen for MpWait {
                     ..Default::default()
                 }));
             }
+            state.clear_pending_play();
             state.scene = super::lobby::Lobby::scene();
         }
     }
@@ -98,10 +112,14 @@ impl Screen for MpWait {
                     s.client.send(net::ClientMsg::Loaded(false));
                 }
                 state.status = format!("failed to load map: {e}");
+                state.clear_pending_play();
                 next = Some(super::lobby::Lobby::scene());
             }
             None => {}
-            Some(None) => next = Some(super::lobby::Lobby::scene()),
+            Some(None) => {
+                state.clear_pending_play();
+                next = Some(super::lobby::Lobby::scene());
+            }
         }
         if self.start.is_some_and(|at| frame.now >= at)
             && let Some(loaded) = self.loaded.take()
@@ -119,7 +137,7 @@ impl Screen for MpWait {
                 .and_then(|s| s.map.as_ref())
                 .and_then(|m| m.defense);
             // Defense is played on the Maze, whatever else bent the lane.
-            let mut mods = state.pending_mods;
+            let mut mods = std::mem::take(&mut state.pending_mods);
             if defense.is_some_and(|d| d.maze) && !mods.has(mods::Mod::Maze) {
                 mods.toggle(mods::Mod::Maze);
             }
@@ -132,20 +150,26 @@ impl Screen for MpWait {
                 game.set_defense(team, me, d);
             }
             game.set_scroll_speed(state.cfg.scroll_speed);
-            if let Some(entry) = state
-                .mp
-                .as_ref()
-                .and_then(|s| s.map_entry)
-                .and_then(|i| state.library.get(i))
-            {
+            let played_path = (!self.gone)
+                .then(|| state.library.get(self.entry))
+                .flatten()
+                .or_else(|| {
+                    state
+                        .mp
+                        .as_ref()
+                        .and_then(|s| s.playing_entry())
+                        .and_then(|i| state.library.get(i))
+                })
+                .map(|e| e.path.clone());
+            if let Some(path) = &played_path {
                 let live_pp = pp::Live::start(
-                    entry.path.clone(),
+                    path.clone(),
                     stars::read,
                     game.rate(),
-                    state.pending_mods,
+                    mods,
                     game.scroll_speed(),
                     game.seed(),
-                    Default::default(),
+                    game.half(),
                 );
                 game.set_live_pp(live_pp);
             }
@@ -156,24 +180,32 @@ impl Screen for MpWait {
                 game.start_from(t, sound(&state.audio), state.play_offset);
             }
             game.set_record(true);
+            let defense_match = self.defense || defense.is_some();
+            let eligible = !self.gone
+                && self.entry < state.library.len()
+                && self.from.is_none()
+                && !defense_match
+                && !state.auto
+                && !mods.unranked();
+            super::play::prepare_score_work(state, self.entry, &game, eligible);
             if let Some(s) = &mut state.mp {
                 s.inputs_sent = 0;
                 s.skip_asked = false;
                 s.skip_votes = None;
             }
-            if let Some(dir) = state
-                .mp
-                .as_ref()
-                .and_then(|s| s.map_entry)
-                .and_then(|i| state.library.get(i))
-                .and_then(|e| e.path.parent())
+            if let Some(dir) = played_path.as_deref().and_then(|p| p.parent())
                 && let Some(tko) = game.tko()
             {
                 let preload = tko.pictures_from(game.time(), render::PICTURE_SLOTS as usize);
                 state.pictures.preload(dir, &preload);
             }
             state.play = Some(Box::new(game));
-            next = Some(super::mp_play::MpPlay::scene());
+            next = Some(super::mp_play::MpPlay::scene(
+                self.entry,
+                self.gone,
+                self.from,
+                defense_match,
+            ));
         }
         if let Some(s) = &state.mp {
             multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);

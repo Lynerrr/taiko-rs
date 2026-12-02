@@ -198,6 +198,7 @@ use screens::lobby::Lobby;
 use screens::map_editor::MapEditor;
 use screens::menu::{update_badge, updating_badge};
 use screens::mp_menu::MpMenu;
+use screens::mp_play::MpPlay;
 use screens::mp_results::MpResults;
 use screens::mp_wait::MpWait;
 use screens::play::{FAIL_RESTART_LINGER, PlayScreen, draw_spectate_all, pause_label, pause_width};
@@ -588,9 +589,9 @@ struct State {
     journey_supported: bool,
     /// The server lists `online::PLAY_MARK_FEATURE`.
     play_marks: bool,
-    /// The answer to `Request::PlayMark` for the solo play going on.
+    /// The answer to `Request::PlayMark` for the play going on.
     play_mark: Option<Receiver<Option<String>>>,
-    /// The map of the solo play going on, read for its pp while it's played so that the play's
+    /// The map of the play going on, read for its pp while it's played so that the play's
     /// end only has its counts left to put through the formula.
     pp_prepared: Job<Option<pp::Prepared>>,
     /// The server lists `online::TJA_LOBBY_FILES_FEATURE`: as a lobby host we send our TJA
@@ -1290,7 +1291,7 @@ impl State {
             s.map
                 .as_ref()
                 .filter(|_| {
-                    let playing = s.difficulty.or(s.map_entry);
+                    let playing = s.playing_entry();
                     playing.is_some() && playing == self.preview_target()
                 })
                 .map(|m| m.rate)
@@ -2310,7 +2311,7 @@ impl State {
         let lobby_map = self
             .mp
             .as_ref()
-            .and_then(|s| s.difficulty.or(s.map_entry))
+            .and_then(|s| s.playing_entry())
             .filter(|_| lobby);
         lobby_map.or_else(|| self.select.selected())
     }
@@ -3131,6 +3132,14 @@ impl State {
             }
         }
         self.play = None;
+        self.play_mark = None;
+        self.pp_prepared = Job::idle();
+    }
+
+    pub(crate) fn clear_pending_play(&mut self) {
+        self.play_mark = None;
+        self.pp_prepared = Job::idle();
+        self.pending_mods = Mods::NONE;
     }
 
     /// A play (or calibration) is running, not paused.
@@ -5533,8 +5542,11 @@ impl State {
                     .map(Path::to_path_buf);
             }
             Scene::Other(s) if s.song_play().is_some() => s.song_play()?.0,
-            // A match, played or spectated: the room's map.
-            Scene::Other(s) if s.in_match() || s.spectating() => self.mp.as_ref()?.map_entry?,
+            // A match, played or spectated: the difficulty played (host's when spectating).
+            Scene::Other(s) if s.in_match() => s
+                .map_entry()
+                .or_else(|| self.mp.as_ref()?.playing_entry())?,
+            Scene::Other(s) if s.spectating() => self.mp.as_ref()?.map_entry?,
             // A friend's play: the library's copy of the map.
             Scene::Other(s) if s.watching() => s.watched_map()?,
             Scene::Other(s) if s.settings() => match self.behind.as_deref() {
@@ -5945,7 +5957,12 @@ impl State {
         // In a match: waiting for it to start, or playing it.
         let in_match = || {
             let s = self.mp.as_ref()?;
-            let label = s.map.as_ref().map(map_label).unwrap_or_default();
+            let label = s
+                .playing_entry()
+                .and_then(|i| self.library.get(i))
+                .map(Entry::label)
+                .or_else(|| s.map.as_ref().map(map_label))
+                .unwrap_or_default();
             let (n, rate) = (
                 players(s),
                 rate_text(s.map.as_ref().map(|m| m.rate).unwrap_or(1.0)),
@@ -6464,7 +6481,7 @@ impl State {
             // The room's map is the song of its match, of the wait for it and of its results;
             // the lobby only shows it.
             Scene::Other(s) if s.in_room() && !s.room_lobby() => {
-                self.mp.as_ref().and_then(|s| s.map_entry)
+                self.mp.as_ref().and_then(|s| s.playing_entry())
             }
             _ => None,
         }
@@ -6474,7 +6491,7 @@ impl State {
     fn offset_entry(&self) -> Option<usize> {
         match &self.scene {
             Scene::Other(s) if s.spectating() => self.mp.as_ref().and_then(|s| s.map_entry),
-            Scene::Other(s) if s.room_lobby() => self.mp.as_ref().and_then(|s| s.map_entry),
+            Scene::Other(s) if s.room_lobby() => self.mp.as_ref().and_then(|s| s.playing_entry()),
             Scene::Other(s) if s.watching() => s.watched_map(),
             Scene::Other(sel) if sel.select_screen() => self.select.selected(),
             Scene::Other(s) if s.map_from_song_select() => self.select.selected(),
@@ -8486,7 +8503,7 @@ impl State {
             s.difficulty_menu = None;
             return;
         }
-        let playing = s.difficulty.or(s.map_entry);
+        let playing = s.playing_entry();
         let cursor = playing
             .and_then(|p| choices.iter().position(|(i, _, _)| *i == p))
             .unwrap_or(0);
@@ -9263,24 +9280,30 @@ impl State {
     }
 
     /// Whether the live play is of a TJA chart (`Entry::is_tja`): a song played on its own, or
-    /// the lobby's map in a match.
+    /// the difficulty played in a match.
     pub(crate) fn live_is_tja(&self) -> bool {
-        self.behind_settings()
-            .unwrap_or(&self.scene)
+        let scene = self.behind_settings().unwrap_or(&self.scene);
+        scene
             .song_play()
             .map(|p| p.0)
-            .or_else(|| self.mp.as_ref().and_then(|s| s.map_entry))
+            .or_else(|| {
+                scene
+                    .screen()
+                    .and_then(|s| s.map_entry().filter(|_| s.in_match()))
+            })
+            .or_else(|| self.mp.as_ref().and_then(|s| s.playing_entry()))
             .and_then(|i| self.library.get(i))
             .is_some_and(Entry::is_tja)
     }
 
     /// The map of the live play, as the server is told it.
     fn live_map(&self) -> Option<online::PlayedMap> {
-        let entry = self
-            .behind_settings()
-            .unwrap_or(&self.scene)
-            .song_play()
-            .map(|p| p.0);
+        let scene = self.behind_settings().unwrap_or(&self.scene);
+        let entry = scene.song_play().map(|p| p.0).or_else(|| {
+            scene
+                .screen()
+                .and_then(|s| s.map_entry().filter(|_| s.in_match()))
+        });
         if let Some(e) = entry.and_then(|i| self.library.get(i)) {
             return Some(online::PlayedMap {
                 hash: e.hash(),
@@ -9297,8 +9320,8 @@ impl State {
     }
 
     /// Follows the live play; once it's gone without going to the leaderboards (failed, quit,
-    /// restarted, from a start point, a lobby match), tells the server it was played, for the
-    /// profile's play count and play time, and how it ended.
+    /// restarted, from a start point, or an unranked/forfeited/Defense/slice lobby match), tells
+    /// the server it was played, for the profile's play count and play time, and how it ended.
     fn track_play(&mut self) {
         // A TJA chart's play stays on this computer.
         if self.live_is_tja() {
@@ -10189,6 +10212,24 @@ impl State {
             .filter(|r| !r.gone)
             .and_then(|r| self.library.get(r.entry))
             .map(|e| e.path.clone());
+        let mp_wait_path = self
+            .scene
+            .screen_as::<MpWait>()
+            .filter(|w| !w.gone)
+            .and_then(|w| self.library.get(w.entry))
+            .map(|e| e.path.clone());
+        let mp_play_path = self
+            .scene
+            .screen_as::<MpPlay>()
+            .filter(|p| !p.gone)
+            .and_then(|p| self.library.get(p.entry))
+            .map(|e| e.path.clone());
+        let mp_diff_path = self
+            .mp
+            .as_ref()
+            .and_then(|s| s.difficulty)
+            .and_then(|i| self.library.get(i))
+            .map(|e| e.path.clone());
         self.stars.clear();
         self.preview.forget();
         eprintln!("found {} playable difficulties", library.len());
@@ -10214,6 +10255,34 @@ impl State {
                 }
                 None => {
                     r.gone = true;
+                }
+            }
+        }
+        if let Some(w) = self.scene.screen_mut::<MpWait>() {
+            match mp_wait_path
+                .as_deref()
+                .and_then(|path| self.library.iter().position(|e| e.path == path))
+            {
+                Some(i) => {
+                    w.entry = i;
+                    w.gone = false;
+                }
+                None => {
+                    w.gone = true;
+                }
+            }
+        }
+        if let Some(p) = self.scene.screen_mut::<MpPlay>() {
+            match mp_play_path
+                .as_deref()
+                .and_then(|path| self.library.iter().position(|e| e.path == path))
+            {
+                Some(i) => {
+                    p.entry = i;
+                    p.gone = false;
+                }
+                None => {
+                    p.gone = true;
                 }
             }
         }
@@ -10304,18 +10373,39 @@ impl State {
             self.play_when_scanned = false;
             self.start_loading(0);
         }
-        self.find_lobby_map();
+        self.find_lobby_map_with(mp_diff_path);
     }
 
     /// A lobby map may have been announced before our library was ready, or the library may have
     /// been refreshed/replaced while in the lobby (shifting or removing indices).
     fn find_lobby_map(&mut self) {
+        let prev_diff = self
+            .mp
+            .as_ref()
+            .and_then(|s| s.difficulty)
+            .and_then(|i| self.library.get(i))
+            .filter(|e| !self.select.gone.contains(&e.path))
+            .map(|e| e.path.clone());
+        self.find_lobby_map_with(prev_diff);
+    }
+
+    fn find_lobby_map_with(&mut self, prev_diff: Option<PathBuf>) {
         if let Some(s) = &mut self.mp
             && let Some(m) = &s.map
         {
             let had = s.have_map;
             s.map_entry = find_map(&self.library, m);
             s.have_map = s.map_entry.is_some();
+            let old_diff = s.difficulty;
+            s.difficulty = match (s.map_entry.filter(|_| m.freestyle), prev_diff) {
+                (Some(host), Some(path)) => library::freestyle_choices(&self.library, host)
+                    .into_iter()
+                    .find(|&i| i != host && self.library[i].path == path),
+                _ => None,
+            };
+            if old_diff.is_some() && s.difficulty.is_none() {
+                s.client.send(net::ClientMsg::Difficulty(None));
+            }
             if !s.have_map {
                 s.ready = false;
             }
@@ -13097,6 +13187,7 @@ impl State {
                         .screen_mut::<MpWait>()
                         .is_some_and(|w| w.start.is_none())
                 {
+                    self.clear_pending_play();
                     self.scene = Lobby::scene();
                     self.toast("the match started without you (map didn't load in time)".into());
                 }
@@ -13148,7 +13239,7 @@ impl State {
                                 .plus(self.cfg.mods.free())
                         };
                         let rx = self.load_with(i, map.rate, mods);
-                        self.scene = MpWait::scene(rx, map.from);
+                        self.scene = MpWait::scene(rx, i, map.from, map.defense.is_some());
                     }
                     None => s.client.send(net::ClientMsg::Loaded(false)),
                 }
@@ -13302,6 +13393,8 @@ impl State {
                     self.stop_audio();
                     self.mp_status = why;
                     self.scene = MpMenu::scene();
+                    self.drop_finished_play();
+                    self.clear_pending_play();
                 }
             }
             ServerMsg::GuessRound {

@@ -218,6 +218,13 @@ impl Session {
     pub fn owns_room(&self) -> bool {
         self.server.is_some()
     }
+
+    /// The library entry the player plays or previews in the lobby: their picked freestyle
+    /// difficulty when freestyle is active, else the host's map.
+    pub fn playing_entry(&self) -> Option<usize> {
+        let freestyle = self.map.as_ref().is_some_and(|m| m.freestyle);
+        self.difficulty.filter(|_| freestyle).or(self.map_entry)
+    }
 }
 
 pub type Connecting = Receiver<Result<Session, String>>;

@@ -920,26 +920,30 @@ fn alt_f4_leaves_the_map_only_when_asked_to() {
 /// What `updating_server` saw: the key of every play sent to it, the plays it stored (once per
 /// key) and how many social links it took.
 #[derive(Default)]
-struct Updating {
-    sent: Vec<Option<String>>,
+pub(super) struct Updating {
+    pub(super) sent: Vec<Option<String>>,
     /// The pp each play was sent with.
-    pps: Vec<Option<f64>>,
-    stored: std::collections::HashSet<String>,
-    links: usize,
+    pub(super) pps: Vec<Option<f64>>,
+    pub(super) stored: std::collections::HashSet<String>,
+    pub(super) links: usize,
     /// The pp total its profile of the player says, and how many times it was asked for it.
-    profile_pp: f64,
-    profiles: usize,
+    pub(super) profile_pp: f64,
+    pub(super) profiles: usize,
     /// The total its answer to a play says (100 when not set).
-    answer_pp: Option<f64>,
+    pub(super) answer_pp: Option<f64>,
     /// The (map, rate) of each `Request::PlayMark`, answered `mark-<n>`.
-    marks_given: Vec<(u64, f64)>,
+    pub(super) marks_given: Vec<(u64, f64)>,
     /// The mark each play was sent with.
-    play_marks: Vec<Option<String>>,
+    pub(super) play_marks: Vec<Option<String>>,
+    /// Full submitted score payloads kept in arrival order.
+    pub(super) submits: Vec<online::ScoreSubmit>,
+    /// `Request::Played` events recorded as `(map_hash, attempt_end)`.
+    pub(super) played: Vec<(Option<u64>, Option<online::AttemptEnd>)>,
 }
 
 /// What `score_server` does with the first play sent to it.
 #[derive(Clone, Copy)]
-enum FirstPlay {
+pub(super) enum FirstPlay {
     /// Stores it and closes the connection without an answer, then moves the social link
     /// (`Down::Moving`): the server is being updated.
     Vanishes,
@@ -956,7 +960,9 @@ fn updating_server() -> (String, std::sync::Arc<std::sync::Mutex<Updating>>) {
 
 /// A server that lists `SUBMIT_KEY_FEATURE`, `MOVING_FEATURE` and `PLAY_MARK_FEATURE` and does
 /// `first_play` with the first play sent. Every later play is stored once per key and answered.
-fn score_server(first_play: FirstPlay) -> (String, std::sync::Arc<std::sync::Mutex<Updating>>) {
+pub(super) fn score_server(
+    first_play: FirstPlay,
+) -> (String, std::sync::Arc<std::sync::Mutex<Updating>>) {
     use crate::online::{Down, Envelope, Reply, Request};
     use std::sync::{Arc, Mutex};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1030,6 +1036,13 @@ fn score_server(first_play: FirstPlay) -> (String, std::sync::Arc<std::sync::Mut
                         };
                         let _ = online::write_line(&mut out, &Reply::Profile(Box::new(profile)));
                     }
+                    Request::Played { map, attempt, .. } => {
+                        seen.lock()
+                            .unwrap()
+                            .played
+                            .push((map.map(|m| m.hash), attempt.map(|a| a.ended)));
+                        let _ = online::write_line(&mut out, &Reply::Counted);
+                    }
                     Request::SubmitScore { play, .. } => {
                         let key = play.operation_key.clone();
                         let (first, answer_pp) = {
@@ -1040,6 +1053,7 @@ fn score_server(first_play: FirstPlay) -> (String, std::sync::Arc<std::sync::Mut
                             seen.sent.push(key.clone());
                             seen.pps.push(play.pp);
                             seen.play_marks.push(play.play_mark.clone());
+                            seen.submits.push(*play);
                             let first = seen.sent.len() == 1;
                             if let Some(k) = &key
                                 && !(first && matches!(first_play, FirstPlay::Refused(_)))

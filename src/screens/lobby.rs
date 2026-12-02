@@ -474,11 +474,13 @@ impl Screen for Lobby {
             Some(s) => {
                 let freestyle = s.map.as_ref().is_some_and(|m| m.freestyle);
                 let difficulties = state.lobby_freestyle_choices();
-                let playing = s.difficulty.filter(|_| freestyle).or(s.map_entry);
-                let own_stats = s
-                    .difficulty
-                    .filter(|_| freestyle)
-                    .map(|i| (state.library[i].meta.version.clone(), state.map_stats(i)));
+                let playing = s.playing_entry();
+                let own_stats = s.difficulty.filter(|_| freestyle).and_then(|i| {
+                    state
+                        .library
+                        .get(i)
+                        .map(|e| (e.meta.version.clone(), state.map_stats(i)))
+                });
                 let shown = playing.and_then(|i| state.library.get(i)).map(|entry| {
                     multiplayer::LobbyPreview {
                         entry,
