@@ -516,6 +516,9 @@ pub struct PlayerInfo {
     /// The mods they picked themselves (the speed ones are the host's, in the map).
     #[serde(default)]
     pub mods: Vec<String>,
+    /// The host is in song select picking the next map.
+    #[serde(default)]
+    pub picking: bool,
     /// Freestyle: the difficulty of the set they play, by name. None: the host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub difficulty: Option<String>,
@@ -593,6 +596,9 @@ pub enum ClientMsg {
     SetSlots(u32),
     /// Host: take a player out of the lobby (they can't come back to it).
     Kick(u32),
+    /// Host: in song select picking the lobby's next map (true), or back (false). Rooms that
+    /// don't know it ignore it.
+    Picking(bool),
 }
 
 /// A piece of a map set archive sent from the host's Songs folder. `data` is base64; the
@@ -1345,6 +1351,7 @@ fn room_loop(
                         live: Live::default(),
                         result: None,
                         spectator: false,
+                        picking: false,
                         points: 0,
                         guessed: false,
                         tries: 0,
@@ -1371,6 +1378,7 @@ fn room_loop(
                         .or_else(|| players.iter().find(|p| p.hello).map(|p| p.info.id));
                     for p in &mut players {
                         p.info.host = Some(p.info.id) == host_id;
+                        p.info.picking = false;
                     }
                 }
                 dirty = true;
@@ -1399,6 +1407,7 @@ fn room_loop(
                             host_id = Some(to);
                             for q in &mut players {
                                 q.info.host = q.info.id == to;
+                                q.info.picking = false;
                             }
                             dirty = true;
                         }
@@ -1837,6 +1846,13 @@ fn room_loop(
                             .collect();
                         if p.info.mods != list {
                             p.info.mods = list;
+                            dirty = true;
+                        }
+                    }
+                    ClientMsg::Picking(on) => {
+                        let on = on && is_host;
+                        if p.info.picking != on {
+                            p.info.picking = on;
                             dirty = true;
                         }
                     }
@@ -2725,6 +2741,7 @@ mod tests {
             },
             result: None,
             spectator: false,
+            picking: false,
             points: 0,
             guessed: false,
             tries: 0,
@@ -3158,6 +3175,34 @@ mod tests {
                 tower_buys: 1
             })
         );
+    }
+
+    #[test]
+    fn only_the_host_says_it_picks_a_map_and_handing_the_role_over_ends_it() {
+        let server = host(0, false).unwrap();
+        let addr = format!("127.0.0.1:{}", server.port);
+        let mut a = Client::connect(&addr, "alice", Some(server.token)).unwrap();
+        wait_for(&mut a, |m| matches!(m, ServerMsg::Welcome { .. }));
+        let mut b = Client::connect(&addr, "bob", None).unwrap();
+        wait_for(&mut b, |m| matches!(m, ServerMsg::Welcome { .. }));
+        let picking = |m: &ServerMsg, name: &str| match m {
+            ServerMsg::Room { players, .. } => players.iter().any(|p| p.name == name && p.picking),
+            _ => false,
+        };
+        b.send(ClientMsg::Picking(true));
+        a.send(ClientMsg::Picking(true));
+        let room = wait_for(&mut b, |m| picking(m, "alice"));
+        assert!(!picking(&room, "bob"), "only the host's is taken");
+        let ServerMsg::Room { players, .. } = room else {
+            unreachable!()
+        };
+        let bob = players.iter().find(|p| p.name == "bob").unwrap().id;
+        a.send(ClientMsg::GiveHost(bob));
+        wait_for(&mut b, |m| {
+            matches!(m, ServerMsg::Room { players, .. }
+                if players.iter().any(|p| p.name == "bob" && p.host)
+                    && players.iter().all(|p| !p.picking))
+        });
     }
 
     #[test]

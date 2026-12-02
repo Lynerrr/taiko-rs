@@ -1,6 +1,6 @@
 unknown map: have_map false
 prepare without the map: Lobby
-chat: [("host", "what the ****")] unread 1
+chat: [("host", "what the ****")] unread 0
 skip votes: Some((1, 2))
 typed chat sent: true
 rejected: MpMenu status "the room is full"

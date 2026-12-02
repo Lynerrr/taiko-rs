@@ -223,7 +223,7 @@ impl Select {
                 222.0,
                 10.0,
                 rgba(0x8a8aa0, 1.0),
-                &format!("{n} files read"),
+                &n.label(),
             );
         } else if library.is_empty() && !cfg!(target_os = "android") {
             // Most likely osu! lives somewhere it wasn't looked for.

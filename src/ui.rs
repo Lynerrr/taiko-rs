@@ -269,8 +269,8 @@ pub struct Select {
     /// The collections list offers to export the player's own to osu!'s `collection.db`
     /// (there's an osu! install, and collections of their own).
     pub can_export: bool,
-    /// Files read so far while the library is still being scanned.
-    pub scanning: Option<usize>,
+    /// How far the library scan is, while it runs.
+    pub scanning: Option<crate::library::ScanShown>,
     /// The folder dialog is open (from the button shown when there are no maps at all).
     pub picking_folder: bool,
     /// Speed modifier shown in the header ("" at 1.0x).
@@ -2894,7 +2894,7 @@ impl Select {
                 222.0,
                 10.0,
                 rgba(0x8a8aa0, 1.0),
-                &format!("{n} files read"),
+                &n.label(),
             );
         } else if library.is_empty() && !cfg!(target_os = "android") {
             // Most likely osu! lives somewhere it wasn't looked for.
@@ -5308,6 +5308,8 @@ pub struct Results {
     pub watched: Option<String>,
     /// Failed: Sudden Death / Perfect, or the HP bar under half at the end.
     pub failed: bool,
+    /// `replay` is a failed play's, overwritten by the next fail unless the player keeps it.
+    pub keep_replay: bool,
     /// The play's performance points (kept plays only).
     pub pp: Option<f64>,
     /// The pp taken apart, like osu!'s performance breakdown (once worked out).
@@ -5374,6 +5376,7 @@ impl Results {
             rank: None,
             watched: None,
             failed: false,
+            keep_replay: false,
             pp: None,
             breakdown: None,
             no_pp: None,
@@ -5415,12 +5418,24 @@ impl Results {
         if let Some((st, windows)) = d.stats {
             // The counts stay the leaderboard's; the replay adds what it doesn't keep.
             let s = &mut self.stats;
-            (s.errors, s.error_offsets, s.roll_ticks, s.swells, s.strong) = (
+            (
+                s.errors,
+                s.error_offsets,
+                s.roll_ticks,
+                s.swells,
+                s.strong,
+                s.key_presses,
+                s.alternations,
+                s.last_press_left,
+            ) = (
                 st.errors,
                 st.error_offsets,
                 st.roll_ticks,
                 st.swells,
                 st.strong,
+                st.key_presses,
+                st.alternations,
+                st.last_press_left,
             );
             self.windows = windows;
             self.partial = false;
@@ -5554,6 +5569,7 @@ impl Results {
                 text,
             );
         }
+        self.draw_alternation(c, cx);
         self.draw_vote(c, cx);
         let hint = if let Some(o) = &self.opened {
             let place = if o.online { "online" } else { "local" };
@@ -5637,6 +5653,9 @@ impl Results {
             ));
             buttons.push(("Export video  (V)", Hit::Key(KeyCode::KeyV), false));
         }
+        if self.keep_replay {
+            buttons.push(("Save replay  (K)", Hit::Key(KeyCode::KeyK), false));
+        }
         let back = if self.opened.is_some() {
             "Back  (Esc)"
         } else if self.journey {
@@ -5689,6 +5708,56 @@ impl Results {
             chevron(c, ax, cy + ch / 2.0 + bob, down, rgba(pink, a));
         }
         c.hit(x0, cy, cw, ch, Hit::Key(key));
+    }
+
+    /// Alternation rate and per-key press counts (LK/LD/RD/RK) under the main stat columns.
+    fn draw_alternation(&self, c: &mut Canvas, cx: f32) {
+        let s = &self.stats;
+        let alt = if self.partial {
+            "ALT -".to_string()
+        } else {
+            match s.alternation_rate() {
+                Some(pct) => format!("ALT {pct:.0}%"),
+                None => "ALT -".to_string(),
+            }
+        };
+        let key_label = |name: &str, count: u32| {
+            if self.partial {
+                format!("{name} -")
+            } else {
+                format!("{name} {count}")
+            }
+        };
+        let items = [
+            (0xc8c8d8, alt),
+            (crate::game::KAT, key_label("LK", s.key_presses[0])),
+            (crate::game::DON, key_label("LD", s.key_presses[1])),
+            (crate::game::DON, key_label("RD", s.key_presses[2])),
+            (crate::game::KAT, key_label("RK", s.key_presses[3])),
+        ];
+        let max_w = (c.width - 48.0).min(360.0);
+        let mut size = 9.0_f32;
+        let mut gap = 12.0_f32;
+        let measure = |sz: f32, g: f32| -> f32 {
+            items
+                .iter()
+                .map(|(_, text)| Canvas::text_width(sz, text))
+                .sum::<f32>()
+                + g * (items.len() - 1) as f32
+        };
+        let mut total = measure(size, gap);
+        if total > max_w && total > 0.0 {
+            let scale = max_w / total;
+            size = (size * scale).max(6.0);
+            gap = (gap * scale).max(4.0);
+            total = measure(size, gap);
+        }
+        let mut x = cx - total / 2.0;
+        let y = 356.0 + (9.0 - size) / 2.0;
+        for (col, text) in &items {
+            let w = c.text(x, y, size, rgba(*col, 1.0), text);
+            x += w + gap;
+        }
     }
 
     /// Like and Not for me, right of the stats, in the main menu's look: one panel, the two

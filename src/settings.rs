@@ -63,6 +63,7 @@ pub enum Item {
     InstantRestart,
     ChatFilter,
     MessageSound,
+    LobbyAlerts,
     NotifyPlaying,
     NotifyOnline,
     NotifyMessages,
@@ -145,7 +146,7 @@ pub enum Item {
     AccentHue,
 }
 
-pub const ITEMS: [(&str, Item); 150] = [
+pub const ITEMS: [(&str, Item); 151] = [
     ("LIBRARY", Item::SongsFolder),
     ("LIBRARY", Item::JourneySaveTo),
     ("LIBRARY", Item::JourneySaveOnLike),
@@ -275,6 +276,7 @@ pub const ITEMS: [(&str, Item); 150] = [
     ("SKIN", Item::AccentHue),
     ("ONLINE", Item::ChatFilter),
     ("ONLINE", Item::MessageSound),
+    ("ONLINE", Item::LobbyAlerts),
     ("ONLINE", Item::NotifyMessages),
     ("ONLINE", Item::NotifyMentions),
     ("ONLINE", Item::NotifyRequests),
@@ -622,6 +624,7 @@ impl Item {
             Item::HitFlash => tr!("Hit flash", "ヒット時の光", "Вспышка при попадании"),
             Item::ChatFilter => tr!("Chat filter", "チャットフィルター", "Фильтр чата"),
             Item::MessageSound => tr!("Message sound", "メッセージの音", "Звук сообщений"),
+            Item::LobbyAlerts => tr!("Lobby alerts", "ロビーの通知", "Уведомления лобби"),
             Item::NotifyMessages => tr!(
                 "Notify: messages",
                 "通知: メッセージ",
@@ -864,6 +867,7 @@ impl Item {
             | Item::HitFlash
             | Item::ChatFilter
             | Item::MessageSound
+            | Item::LobbyAlerts
             | Item::NotifyPlaying
             | Item::NotifyOnline
             | Item::NotifyMessages
@@ -1167,6 +1171,11 @@ impl Item {
                 "A soft chime when a friend messages you (not while you're playing).",
                 "フレンドからメッセージが届くと小さく鳴ります (プレイ中は鳴りません)。",
                 "Тихий звон, когда друг пишет вам (не во время игры)."
+            ),
+            Item::LobbyAlerts => tr!(
+                "In a multiplayer lobby, a sound (and the taskbar flashing while the game is in the background) when everyone's ready, when everyone waits only for you, and when the match starts.",
+                "マルチのロビーで、全員の準備ができた時、あなただけを待っている時、試合が始まる時に音で知らせます (ゲームが裏にある時はタスクバーも点滅)。",
+                "В лобби мультиплеера звук (а если игра свёрнута — ещё и мигание на панели задач), когда все готовы, когда ждут только вас и когда начинается матч."
             ),
             Item::NotifyMessages => tr!(
                 "A pop-up when a friend messages you (they still count as unread when off).",

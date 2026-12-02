@@ -272,19 +272,33 @@ pub struct FrameRate {
 
 impl FrameRate {
     /// Counts a frame of the screen that came up at `screen`, drawn under frame cap `cap`
-    /// (0 = none); returns the new answer when it changes.
+    /// (0 = none); `held` is true while a temporary cap (pause menu, unfocused window) is
+    /// holding the rate down. Returns the new answer when it changes.
     pub fn frame(
         &mut self,
         now: Instant,
         uncapped: bool,
         screen: Instant,
         cap: u32,
+        held: bool,
     ) -> Option<bool> {
+        if !uncapped {
+            self.window = None;
+            self.trying = false;
+            return std::mem::take(&mut self.fast).then_some(false);
+        }
+        if held {
+            // A temporary cap (pause menu or unfocused window) shouldn't tear down the frame
+            // queue or re-arm a swapchain rebuild when gameplay resumes.
+            self.window = None;
+            return None;
+        }
         if cap != self.cap {
             self.cap = cap;
+            self.window = None;
             self.tried_on = None;
         }
-        if !uncapped {
+        if cap > 0 && (cap as f64) < FAST_FPS {
             self.window = None;
             self.trying = false;
             return std::mem::take(&mut self.fast).then_some(false);
@@ -551,7 +565,7 @@ mod tests {
         (0..(fps * secs) as u32)
             .filter_map(|_| {
                 *t += step;
-                r.frame(*t, uncapped, screen, 0)
+                r.frame(*t, uncapped, screen, 0, false)
             })
             .collect()
     }
@@ -594,11 +608,60 @@ mod tests {
         let unfocused: Vec<bool> = (0..60)
             .filter_map(|_| {
                 t += step;
-                r.frame(t, true, song, 30)
+                r.frame(t, true, song, 30, false)
             })
             .collect();
         assert_eq!(unfocused, [false]);
         assert_eq!(on_screen(&mut r, &mut t, 4000.0, 1.2, true, song), [true]);
+    }
+
+    #[test]
+    fn temporary_cap_pause_keeps_queue_without_rebuilding_on_resume() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, song), [true]);
+        let step = Duration::from_secs_f64(1.0 / 144.0);
+        let paused: Vec<bool> = (0..288)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 144, true)
+            })
+            .collect();
+        assert!(paused.is_empty());
+        assert!(on_screen(&mut r, &mut t, 4000.0, 2.0, true, song).is_empty());
+    }
+
+    #[test]
+    fn temporary_cap_after_failed_try_does_not_retry_on_resume() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        assert_eq!(
+            on_screen(&mut r, &mut t, 1500.0, 1.2, true, song),
+            [true, false]
+        );
+        let step = Duration::from_secs_f64(1.0 / 144.0);
+        let paused: Vec<bool> = (0..288)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 144, true)
+            })
+            .collect();
+        assert!(paused.is_empty());
+        assert!(on_screen(&mut r, &mut t, 1500.0, 5.0, true, song).is_empty());
+    }
+
+    #[test]
+    fn configured_cap_below_fast_fps_never_tries_queue() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        let song = t;
+        let step = Duration::from_secs_f64(1.0 / 1200.0);
+        let changes: Vec<bool> = (0..3600)
+            .filter_map(|_| {
+                t += step;
+                r.frame(t, true, song, 1200, false)
+            })
+            .collect();
+        assert!(changes.is_empty());
     }
 
     #[test]

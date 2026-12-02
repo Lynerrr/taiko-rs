@@ -443,6 +443,10 @@ impl Screen for Lobby {
             }
             None => return Some(MpMenu::scene()),
         }
+        // Both lobbies show the chat: what came while the player was away is read once back.
+        if let Some(s) = &mut state.mp {
+            s.chat_unread = 0;
+        }
         None
     }
 }
