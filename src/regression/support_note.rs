@@ -122,3 +122,126 @@ fn the_note_thanks_the_supporters_under_its_text() {
     }
     assert_snapshot("support-note-thanks", &screen(&c, VOLATILE));
 }
+
+#[test]
+fn the_note_reads_goal_from_the_server_and_falls_back_to_boosty_for_older_servers() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    struct FakeHttp {
+        url: String,
+        hits: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeHttp {
+        fn start(body: &'static str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let hits_bg = Arc::clone(&hits);
+            let stop_bg = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !stop_bg.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            hits_bg.fetch_add(1, Ordering::SeqCst);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                            let mut buf = [0u8; 1024];
+                            let _ = stream.read(&mut buf);
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            return;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => return,
+                    }
+                }
+            });
+            Self {
+                url: format!("http://{addr}/"),
+                hits,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn hits(&self) -> usize {
+            self.hits.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for FakeHttp {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn wait_loaded(note: &mut support::Note) -> Option<support::Goal> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            note.poll();
+            if let Some(goal) = note.goal() {
+                return goal;
+            }
+            assert!(Instant::now() < deadline, "support note timed out loading");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // Current server returns both names and goal; Boosty endpoint is not contacted.
+    let server =
+        FakeHttp::start(r#"{"names":["Alice","Bob"],"goal":{"raised":9.67,"target":43.0}}"#);
+    let boosty = FakeHttp::start(
+        r#"{"data":[{"type":"money","currencyCurrentSums":{"USD":2.0},"currencyTargetSums":{"USD":43.0}}]}"#,
+    );
+    let mut note = support::Note::open_from(server.url.clone(), boosty.url.clone(), Instant::now());
+    let goal = wait_loaded(&mut note);
+    assert_eq!(server.hits(), 1);
+    assert_eq!(boosty.hits(), 0);
+    assert_eq!(note.supporters(), &["Alice", "Bob"]);
+    assert_eq!(
+        goal,
+        Some(support::Goal {
+            raised: 9.67,
+            target: 43.0,
+        })
+    );
+
+    // Older server omits goal; client falls back to Boosty while keeping server supporter names.
+    let legacy = FakeHttp::start(r#"{"names":["Alice"]}"#);
+    let fallback = FakeHttp::start(
+        r#"{"data":[{"type":"money","currencyCurrentSums":{"USD":12.5},"currencyTargetSums":{"USD":43.0}}]}"#,
+    );
+    let mut legacy_note =
+        support::Note::open_from(legacy.url.clone(), fallback.url.clone(), Instant::now());
+    let fallback_goal = wait_loaded(&mut legacy_note);
+    assert_eq!(legacy.hits(), 1);
+    assert_eq!(fallback.hits(), 1);
+    assert_eq!(legacy_note.supporters(), &["Alice"]);
+    assert_eq!(
+        fallback_goal,
+        Some(support::Goal {
+            raised: 12.5,
+            target: 43.0,
+        })
+    );
+}
