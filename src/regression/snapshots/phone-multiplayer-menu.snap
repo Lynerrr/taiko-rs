@@ -6,13 +6,13 @@ text  264,27   SETTINGS
 text  354,27   MULTIPLAYER
 text  467,27   DOWNLOAD
 text  551,27   Tab
-text  859,28   127.0.0.1:9   no connection
+text  995,28   Offline
 text   68,29   a
 text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text  213,66   ONLINE ACCOUNT
+text  213,67   ONLINE ACCOUNT
 text  225,105  Name or email
 text  225,157  Password
 text  505,208  LOG IN
@@ -20,6 +20,14 @@ text  305,258  CREATE ACCOUNT
 text  620,258  FORGOT PASSWORD?
 text  365,298  An account plays online: lobbies, friends, leaderboards.
 text  395,318  No account yet? CREATE ACCOUNT takes a minute.
+text  389,462  ↑↓
+text  413,462   Navigate
+text  505,462  Enter
+text  546,462   Select
+text  624,462  Esc
+text  651,462   Back
+text  484,465    ·
+text  603,465    ·
 hit   188,20     59x22   Tab(0)
 hit   254,20     82x22   Tab(1)
 hit   344,20    105x22   Tab(2)

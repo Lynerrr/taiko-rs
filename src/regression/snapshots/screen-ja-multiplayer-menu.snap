@@ -8,13 +8,13 @@ text  236,27   設定
 text  285,27   マルチ
 text  343,27   ダウンロード
 text  427,27   Tab
-text  698,28   127.0.0.1:9   接続なし
+text  784,28   オフライン
 text   68,29   a
 text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text  217,64   オンラインアカウント
+text  217,65   オンラインアカウント
 text  229,95   名前かメール
 text  229,133  パスワード
 text  402,170  ログイン
@@ -22,7 +22,14 @@ text  276,205  アカウント作成
 text  472,205  パスワードを忘れた?
 text  317,236  アカウントでオンライン: ロビー・フレンド・ランキング。
 text  345,250  まだない? 「アカウント作成」はすぐです。
-text  238,462  Up/Down select   type to edit   Enter   Tab or Esc back
+text  317,462  ↑↓
+text  341,462   移動
+text  396,462  Enter
+text  437,462   決定
+text  492,462  Esc
+text  519,462   戻る
+text  375,465    ·
+text  471,465    ·
 hit   188,20     30x22   Tab(0)
 hit   226,20     41x22   Tab(1)
 hit   275,20     51x22   Tab(2)

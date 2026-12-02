@@ -12,6 +12,7 @@ use crate::net::{self, Client, Final, Live, MapInfo, PlayerInfo, Server, Status}
 use crate::online;
 use crate::render::{accent, rgba};
 use crate::{multiverse, shapeshift};
+use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::KeyCode;
 
 pub struct Session {
@@ -393,10 +394,10 @@ impl Menu {
                     Row::NewSlots,
                     Row::HostOnline,
                 ]);
-                rows.extend([Row::LogOut, Row::ChangePassword]);
                 if self.has_email == Some(false) {
                     rows.push(Row::LinkEmail);
                 }
+                rows.extend([Row::ChangePassword, Row::LogOut]);
             }
             (false, _) => rows.extend([
                 Row::User,
@@ -627,12 +628,15 @@ fn server_label(server: &str) -> &str {
         .unwrap_or(server)
 }
 
-/// What a menu row shows: a text field (label left, its value or a placeholder right, a caret
-/// when selected), a stepper (label left, `< value >` right) or an action (its label centred).
+/// What a menu row shows: a text field (label left, its value or a placeholder after it, a caret
+/// when selected), the same with the value against the right edge as a stepper's, a stepper
+/// (label left, `< value >` right), an action (its label centred) or the card's main action.
 enum RowLook<'a> {
     Field(crate::text_input::Field, &'a str, &'a str, bool),
+    FieldRight(crate::text_input::Field, &'a str, &'a str, bool),
     Stepper(&'a str),
     Action,
+    Primary,
 }
 
 /// One row of the multiplayer menu, `h` tall.
@@ -648,26 +652,56 @@ fn menu_row(
     label: &str,
     look: RowLook,
 ) {
-    let bg = if sel {
-        0x34344a
-    } else if c.hovered(x, y, w, h) {
-        0x262634
+    let hover = c.hovered(x, y, w, h);
+    let primary = matches!(look, RowLook::Primary);
+    let (fill, border) = if primary {
+        // A tint of the accent under white text reads whatever accent the player picked.
+        let strength = if sel {
+            0.34
+        } else if hover {
+            0.28
+        } else {
+            0.22
+        };
+        (rgba(accent(), strength), rgba(accent(), 1.0))
     } else {
-        0x1d1d27
+        let bg = if sel {
+            0x34344a
+        } else if hover {
+            0x262634
+        } else {
+            0x1d1d27
+        };
+        (rgba(bg, 1.0), rgba(0x2a2a38, 1.0))
     };
-    c.round_rect([x, y], [w, h], 7.0, rgba(bg, 1.0), rgba(0x2a2a38, 1.0), 1.0);
+    c.round_rect([x, y], [w, h], 7.0, fill, border, 1.0);
     if sel {
         crate::style::selector(c, "multiplayer", [x - 3.0, y - 3.0, w + 6.0, h + 6.0]);
     }
     c.hit(x, y, w, h, Hit::MpRow(i));
     let ty = y + h / 2.0 - 4.5;
+    let value_right = matches!(look, RowLook::FieldRight(..));
     match look {
-        RowLook::Field(field, value, hint, secret) => {
+        RowLook::Field(field, value, hint, secret)
+        | RowLook::FieldRight(field, value, hint, secret) => {
             c.text(x + 12.0, ty, 9.0, rgba(0x9a9ab0, 1.0), label);
             let room = w - 34.0 - Canvas::text_width(9.0, label);
+            let span = if value_right {
+                let shown = if value.is_empty() {
+                    Canvas::fit(9.0, room, hint)
+                } else if secret {
+                    "*".repeat(value.graphemes(true).count())
+                } else {
+                    value.to_string()
+                };
+                // Room for the caret after the last character.
+                (Canvas::text_width(9.0, &shown) + 2.0).min(room)
+            } else {
+                room
+            };
             c.input(
                 field,
-                [x + w - 12.0 - room, ty, room, 11.0],
+                [x + w - 12.0 - span, ty, span, 11.0],
                 9.0,
                 value,
                 hint,
@@ -684,29 +718,154 @@ fn menu_row(
             c.text_right(x + w - 26.0, ty, 9.0, rgba(0xffffff, 1.0), value);
             c.text_right(x + w - 34.0 - vw, ty, 9.0, rgba(arrows, 1.0), "<");
         }
-        RowLook::Action => {
+        RowLook::Action | RowLook::Primary => {
             let size = Canvas::fit_size(11.0, 7.0, w - 16.0, label);
             c.text_centered(
                 x + w / 2.0,
                 y + h / 2.0 - size / 2.0,
                 size,
-                rgba(if sel { 0xffffff } else { 0xc8c8d8 }, 1.0),
+                rgba(if sel || primary { 0xffffff } else { 0xc8c8d8 }, 1.0),
                 label,
             );
         }
     }
 }
 
-/// A card of the menu, the song select's look: dark, a thin border.
+/// A card of the menu, as the room's panels: deep enough that a busy background doesn't muddy
+/// its text, with a hairline edge.
 fn card(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    c.round_rect([x, y], [w, h], 8.0, rgba(0x10121a, 0.87), HAIRLINE, 1.0);
+}
+
+/// The cards' edge: white, barely there.
+const HAIRLINE: [f32; 4] = [1.0, 1.0, 1.0, 0.06];
+
+/// A card's heading: quiet, so the accent is left for the screen's title, the selection and the
+/// main button.
+fn card_heading(c: &mut Canvas, x: f32, y: f32, text: &str) {
+    c.text(x, y + 1.0, 7.5, [1.0, 1.0, 1.0, 0.45], text);
+}
+
+/// A small button for what F5 does, its right edge at `right`; hands back its width.
+fn refresh_chip(c: &mut Canvas, right: f32, y: f32) -> f32 {
+    let (h, size) = (
+        crate::mobile::pick(13.0, 20.0),
+        crate::mobile::pick(6.5, 8.0),
+    );
+    let label = tr!("Refresh", "更新", "Обновить");
+    let w = Canvas::text_width(size, label) + 12.0;
+    let x = right - w;
+    let hover = c.hovered(x, y, w, h);
     c.round_rect(
         [x, y],
         [w, h],
-        8.0,
-        rgba(0x15151d, 0.86),
-        rgba(0x2a2a38, 1.0),
+        4.0,
+        [1.0, 1.0, 1.0, if hover { 0.1 } else { 0.04 }],
+        [1.0, 1.0, 1.0, if hover { 0.3 } else { 0.14 }],
         1.0,
     );
+    c.hit(x, y, w, h, Hit::Key(KeyCode::F5));
+    c.text(
+        x + 6.0,
+        y + (h - size) / 2.0,
+        size,
+        rgba(if hover { 0xffffff } else { 0x9a9ab0 }, 1.0),
+        label,
+    );
+    w
+}
+
+/// The empty list's Refresh button, with its key on a keycap, centred on `cx`: what F5 does.
+fn refresh_button(c: &mut Canvas, cx: f32, y: f32, h: f32) {
+    let size = crate::mobile::pick(7.5, 9.0);
+    let key_size = (size * 0.85).round();
+    let label = tr!("Refresh", "更新", "Обновить");
+    let label_w = Canvas::text_width(size, label);
+    let key_w = Canvas::text_width(key_size, "F5") + 8.0;
+    let w = 12.0 + label_w + 7.0 + key_w + 5.0;
+    let x = (cx - w / 2.0).round();
+    let hover = c.hovered(x, y, w, h);
+    c.round_rect(
+        [x, y],
+        [w, h],
+        5.0,
+        [1.0, 1.0, 1.0, if hover { 0.1 } else { 0.04 }],
+        [1.0, 1.0, 1.0, if hover { 0.3 } else { 0.14 }],
+        1.0,
+    );
+    c.hit(x, y, w, h, Hit::Key(KeyCode::F5));
+    c.text(
+        x + 12.0,
+        y + (h - size) / 2.0,
+        size,
+        rgba(if hover { 0xffffff } else { 0xc8c8d8 }, 1.0),
+        label,
+    );
+    let kx = x + 12.0 + label_w + 7.0;
+    c.round_rect(
+        [kx, y + 4.0],
+        [key_w, h - 8.0],
+        3.0,
+        [1.0, 1.0, 1.0, 0.06],
+        [1.0, 1.0, 1.0, 0.25],
+        1.0,
+    );
+    c.text_centered(
+        kx + key_w / 2.0,
+        y + (h - key_size) / 2.0,
+        key_size,
+        rgba(0x9a9ab0, 1.0),
+        "F5",
+    );
+}
+
+/// A dark fade up from the bottom edge behind the key hints, so they stay readable over a bright
+/// background.
+fn hint_scrim(c: &mut Canvas) {
+    const BANDS: usize = 12;
+    const BAND_H: f32 = 6.0;
+    let bottom = crate::render::VIRTUAL_HEIGHT;
+    for k in 0..BANDS {
+        let t = (k + 1) as f32 / BANDS as f32;
+        c.rect(
+            0.0,
+            bottom - BAND_H * (BANDS - k) as f32,
+            c.width,
+            BAND_H,
+            [0.0, 0.0, 0.0, 0.5 * t * t],
+        );
+    }
+}
+
+/// Key hints centred along `y` as compact pairs, the key bright and what it does muted; smaller
+/// when they don't fit in `room`.
+fn key_hints(c: &mut Canvas, y: f32, room: f32, pairs: &[(&str, &str)]) {
+    const GAP: &str = "  ·  ";
+    let line = pairs
+        .iter()
+        .map(|(key, action)| format!("{key} {action}"))
+        .collect::<Vec<_>>()
+        .join(GAP);
+    let size = Canvas::fit_size(8.0, 6.0, room, &line);
+    let width = Canvas::text_width(size, &line);
+    if width > room {
+        c.text_centered(
+            c.width / 2.0,
+            y,
+            size,
+            rgba(0x6f6f86, 1.0),
+            &Canvas::fit(size, room, &line),
+        );
+        return;
+    }
+    let mut x = c.width / 2.0 - width / 2.0;
+    for (n, (key, action)) in pairs.iter().enumerate() {
+        if n > 0 {
+            x += c.text(x, y, size, rgba(0x55556a, 1.0), GAP);
+        }
+        x += c.text(x, y, size, rgba(0xc8c8d8, 1.0), key);
+        x += c.text(x, y, size, rgba(0x6f6f86, 1.0), &format!(" {action}"));
+    }
 }
 
 /// A small padlock (a locked lobby), `size` tall at (x, y).
@@ -732,15 +891,34 @@ fn padlock(c: &mut Canvas, x: f32, y: f32, size: f32, colour: u32) {
 /// The multiplayer menu. Logged out, the account's card (log in, or a form to make one, get a
 /// lost password back...). Logged in, the server's lobbies on the left (a padlock on the ones
 /// with a password, how full they are) and the account and a new lobby's settings on the
-/// right; joining a locked lobby asks for its password first.
+/// right; joining a locked lobby asks for its password first. The header says whether the
+/// server answers; its address shows only under the pointer.
 pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: bool) {
     let w = c.width;
-    let state = match &menu.online {
-        Some(Ok(())) => tr!("online", "オンライン", "онлайн"),
-        Some(Err(_)) => tr!("no connection", "接続なし", "нет связи"),
-        None => tr!("connecting...", "接続中...", "подключение..."),
+    let (state, light) = match &menu.online {
+        Some(Ok(())) => (tr!("Online", "オンライン", "Онлайн"), 0x86E05A),
+        Some(Err(_)) => (tr!("Offline", "オフライン", "Не в сети"), 0xE5484D),
+        None => (
+            tr!("Connecting...", "接続中...", "Подключение..."),
+            0xFFD34D,
+        ),
     };
-    crate::settings::tab_bar(c, 2, &format!("{}   {state}", server_label(server)));
+    let [sx, sy, sw, sh] = crate::settings::tab_bar(c, 2, state);
+    let dot = (sh * 0.3).max(2.0);
+    c.circle(
+        sx - dot - 4.0,
+        sy + sh / 2.0 - 0.5,
+        dot,
+        rgba(light, 1.0),
+        rgba(light, 1.0),
+        0.0,
+    );
+    let status_hovered = c.hovered(
+        sx - 2.0 * dot - 8.0,
+        sy - 4.0,
+        sw + 2.0 * dot + 12.0,
+        sh + 8.0,
+    );
     let rows = menu.rows();
     let cursor = menu.cursor.min(rows.len() - 1);
     let in_lobbies = menu.account.is_some() && menu.form == Form::Main;
@@ -750,6 +928,7 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
         (false, _) => draw_account(c, menu, &rows, cursor),
     }
 
+    hint_scrim(c);
     let room = w - 48.0;
     let msg = if busy { "connecting..." } else { status };
     let size = Canvas::fit_size(9.0, 6.5, room, msg);
@@ -760,20 +939,40 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
         rgba(0xFFD34D, 1.0),
         &Canvas::fit(size, room, msg),
     );
+    let navigate = ("↑↓", tr!("Navigate", "移動", "Навигация"));
+    let select = ("Enter", tr!("Select", "決定", "Выбрать"));
+    let back = ("Esc", tr!("Back", "戻る", "Назад"));
     let hints = match (in_lobbies, menu.joining.is_some()) {
-        (true, true) => "type the password   Enter join   Esc cancel",
-        (true, false) => {
-            "Up/Down select   Left/Right lobbies or new lobby   Enter join / change   F5 refresh   Tab or Esc back"
-        }
-        _ => "Up/Down select   type to edit   Enter   Tab or Esc back",
+        (true, true) => vec![
+            ("Enter", tr!("Join", "参加", "Войти")),
+            ("Esc", tr!("Cancel", "キャンセル", "Отмена")),
+        ],
+        (true, false) => vec![
+            navigate,
+            select,
+            ("F5", tr!("Refresh", "更新", "Обновить")),
+            back,
+        ],
+        _ => vec![navigate, select, back],
     };
-    c.text_centered(
-        w / 2.0,
-        462.0,
-        8.0,
-        rgba(0x55556a, 1.0),
-        &Canvas::fit_hints(8.0, room, hints),
-    );
+    key_hints(c, 462.0, room, &hints);
+
+    if status_hovered {
+        let address = server_label(server);
+        let tw = Canvas::text_width(7.0, address);
+        let (bw, bh) = (tw + 12.0, 15.0);
+        let bx = (sx + sw - bw).max(4.0);
+        let by = sy + sh + 6.0;
+        c.round_rect(
+            [bx, by],
+            [bw, bh],
+            4.0,
+            rgba(0x10121a, 0.96),
+            [1.0, 1.0, 1.0, 0.14],
+            1.0,
+        );
+        c.text(bx + 6.0, by + 4.0, 7.0, rgba(0xc8c8d8, 1.0), address);
+    }
 }
 
 /// Logged out (or in one of the account's forms): its card, in the middle.
@@ -792,7 +991,7 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         "オンラインアカウント",
         "ОНЛАЙН-АККАУНТ"
     ));
-    c.text(x, top + 12.0, 9.0, rgba(accent(), 1.0), heading);
+    card_heading(c, x, top + 12.0, heading);
     let mut y = top + 32.0;
     let steps = |c: &mut Canvas, y: f32| {
         for (k, line) in menu.steps().iter().enumerate() {
@@ -911,7 +1110,7 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     col,
                     rh,
                     tr!("LOG IN", "ログイン", "ВОЙТИ"),
-                    RowLook::Action,
+                    RowLook::Primary,
                 );
                 y += step;
             }
@@ -1004,16 +1203,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
 
     // The lobbies.
     card(c, lx, top, lw, bottom - top);
-    c.text(
-        lx + 14.0,
-        top + 12.0,
-        9.0,
-        rgba(accent(), 1.0),
-        tr!("LOBBIES", "ロビー", "ЛОББИ"),
-    );
+    card_heading(c, lx + 14.0, top + 12.0, tr!("LOBBIES", "ロビー", "ЛОББИ"));
     let count = menu.rooms.len();
+    let chip = refresh_chip(c, lx + lw - 14.0, top + crate::mobile::pick(9.0, 6.0));
     c.text_right(
-        lx + lw - 14.0,
+        lx + lw - 14.0 - chip - 8.0,
         top + 13.0,
         7.0,
         rgba(0x6f6f86, 1.0),
@@ -1039,22 +1233,51 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         .map(|p| p.saturating_sub(shown - 1))
         .unwrap_or(0);
     if lobby_rows.is_empty() {
-        let msg = match &menu.online {
-            Some(Err(e)) => e.clone(),
-            _ => tr!(
-                "Nobody is hosting right now: open a lobby on the right.",
-                "今はロビーがありません: 右で作ろう。",
-                "Сейчас никто не хостит: создай лобби справа."
-            )
-            .to_string(),
+        let (title, subtitle) = match &menu.online {
+            Some(Err(e)) => (
+                tr!(
+                    "Can't reach the server",
+                    "サーバーにつながりません",
+                    "Сервер недоступен"
+                ),
+                e.clone(),
+            ),
+            _ => (
+                tr!(
+                    "No open lobbies",
+                    "開いているロビーはありません",
+                    "Открытых лобби нет"
+                ),
+                tr!(
+                    "Create one on the right or press F5 to refresh",
+                    "右で作るか、F5で更新",
+                    "Создай лобби справа или обнови по F5"
+                )
+                .to_string(),
+            ),
         };
+        let (cx, room) = (lx + lw / 2.0, lw - 28.0);
+        let button_h = crate::mobile::pick(18.0, 26.0);
+        let (title_h, subtitle_y, button_y) = (10.0, 18.0, 39.0);
+        let block = button_y + button_h;
+        let y = ((list_top + bottom) / 2.0 - block / 2.0).round();
+        let size = Canvas::fit_size(title_h, 7.0, room, title);
         c.text_centered(
-            lx + lw / 2.0,
-            list_top + 60.0,
-            8.0,
-            rgba(0x6f6f86, 1.0),
-            &Canvas::fit(8.0, lw - 28.0, &msg),
+            cx,
+            y,
+            size,
+            rgba(0xe0e0ee, 1.0),
+            &Canvas::fit(size, room, title),
         );
+        let size = Canvas::fit_size(7.0, 6.0, room, &subtitle);
+        c.text_centered(
+            cx,
+            y + subtitle_y,
+            size,
+            rgba(0x8a8aa0, 1.0),
+            &Canvas::fit(size, room, &subtitle),
+        );
+        refresh_button(c, cx, y + button_y, button_h);
     }
     for (n, &(i, k)) in lobby_rows.iter().enumerate().skip(first).take(shown) {
         let Some(r) = menu.rooms.get(k) else { continue };
@@ -1144,80 +1367,125 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         );
     }
 
-    // The account.
-    let has_link = rows.contains(&Row::LinkEmail);
-    let account_h = crate::mobile::pick(1.0, 1.4) * if has_link { 108.0 } else { 80.0 };
-    card(c, rx, top, rw, account_h);
-    c.text(
-        rx + 14.0,
-        top + 12.0,
-        9.0,
-        rgba(accent(), 1.0),
-        tr!("ACCOUNT", "アカウント", "АККАУНТ"),
-    );
+    // The account, logged in: one quiet row (the name, then what can be done with it), so the
+    // new lobby under it stands out. Narrow, the actions go under the name.
+    let pad = 14.0;
+    let actions: Vec<(usize, &str)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match r {
+            Row::LinkEmail => Some((i, tr!("Link an email", "メールを登録", "Привязать почту"))),
+            Row::ChangePassword => Some((
+                i,
+                tr!("Change password", "パスワード変更", "Сменить пароль"),
+            )),
+            Row::LogOut => Some((i, tr!("Log out", "ログアウト", "Выйти"))),
+            _ => None,
+        })
+        .collect();
+    const GAP: &str = "  ·  ";
+    let width = |size: f32, line: &[(usize, &str)]| {
+        line.iter()
+            .map(|(_, label)| Canvas::text_width(size, label))
+            .sum::<f32>()
+            + Canvas::text_width(size, GAP) * line.len().saturating_sub(1) as f32
+    };
     let who = menu.account.as_deref().unwrap_or("");
-    c.text(
-        rx + 14.0,
-        top + crate::mobile::pick(27.0, 30.0),
-        8.0,
-        rgba(0xc8c8d8, 1.0),
-        &Canvas::fit(
-            8.0,
-            rw - 28.0,
-            &tr!("logged in as {who}", "{who} でログイン中", "ты вошёл как {who}"; [] [who]),
-        ),
+    let (line_h, name_size) = (
+        crate::mobile::pick(30.0, 42.0),
+        crate::mobile::pick(8.0, 9.0),
     );
-    let half = (rw - 28.0 - 8.0) / 2.0;
-    let mut y = top + crate::mobile::pick(44.0, 50.0);
-    for (i, r) in rows.iter().enumerate() {
-        match *r {
-            Row::LogOut => {
-                half_row(
-                    c,
-                    i == cursor,
-                    i,
-                    rx + 14.0,
-                    y,
-                    half,
-                    tr!("LOG OUT", "ログアウト", "ВЫЙТИ"),
-                );
-                half_row(
-                    c,
-                    i + 1 == cursor,
-                    i + 1,
-                    rx + 22.0 + half,
-                    y,
-                    half,
-                    tr!("CHANGE PASSWORD", "パスワード変更", "СМЕНИТЬ ПАРОЛЬ"),
-                );
-                y += crate::mobile::pick(30.0, 46.0);
+    let size = crate::mobile::pick(7.0, 8.5);
+    let room = rw - 2.0 * pad;
+    let name_min = Canvas::text_width(name_size, who).min(60.0);
+    let one_line = name_min + 16.0 + width(size, &actions) <= room;
+    let mut lines: Vec<Vec<(usize, &str)>> = Vec::new();
+    for &action in &actions {
+        match lines.last_mut() {
+            Some(line)
+                if one_line || width(size, &[line.as_slice(), &[action]].concat()) <= room =>
+            {
+                line.push(action)
             }
-            Row::LinkEmail => {
-                half_row(
+            _ => lines.push(vec![action]),
+        }
+    }
+    let second = crate::mobile::pick(17.0, 28.0);
+    let account_h = if one_line {
+        line_h
+    } else {
+        line_h + second * lines.len() as f32
+    };
+    card(c, rx, top, rw, account_h);
+    let name_y = top + (line_h - name_size) / 2.0;
+    let name_room = if one_line {
+        room - width(size, &actions) - 16.0
+    } else {
+        room
+    };
+    c.text(
+        rx + pad,
+        name_y,
+        name_size,
+        rgba(0xffffff, 1.0),
+        &Canvas::fit(name_size, name_room, who),
+    );
+    let hit_h = crate::mobile::pick(16.0, 28.0);
+    for (k, line) in lines.iter().enumerate() {
+        let y = if one_line {
+            top + (line_h - size) / 2.0
+        } else {
+            name_y + second * (k + 1) as f32
+        };
+        let mut ax = rx + rw - pad - width(size, line);
+        for (n, &(i, label)) in line.iter().enumerate() {
+            if n > 0 {
+                ax += c.text(ax, y, size, rgba(0x55556a, 1.0), GAP);
+            }
+            let label_w = Canvas::text_width(size, label);
+            let area = [ax - 4.0, y + size / 2.0 - hit_h / 2.0, label_w + 8.0, hit_h];
+            let sel = i == cursor;
+            if sel {
+                crate::style::selector(
                     c,
-                    i == cursor,
-                    i,
-                    rx + 14.0,
-                    y,
-                    rw - 28.0,
-                    tr!("LINK AN EMAIL", "メールを登録", "ПРИВЯЗАТЬ ПОЧТУ"),
+                    "multiplayer",
+                    [area[0] - 3.0, area[1] - 3.0, area[2] + 6.0, area[3] + 6.0],
                 );
             }
-            _ => {}
+            let hover = c.hovered(area[0], area[1], area[2], area[3]);
+            c.hit(area[0], area[1], area[2], area[3], Hit::MpRow(i));
+            let colour = if sel {
+                0xffffff
+            } else if hover {
+                0xe0e0ee
+            } else {
+                0x8a8aa0
+            };
+            ax += c.text(ax, y, size, rgba(colour, 1.0), label);
         }
     }
 
-    // A new lobby.
+    // A new lobby, its card as tall as what's in it.
+    let (row_h, row_step, last_step) = (
+        crate::mobile::pick(28.0, 42.0),
+        crate::mobile::pick(34.0, 48.0),
+        crate::mobile::pick(38.0, 50.0),
+    );
+    let (button_h, button_gap) = (crate::mobile::pick(32.0, 46.0), 7.0);
+    let (note_gap, note_h) = (8.0, 7.0);
     let ny = top + account_h + 12.0;
-    card(c, rx, ny, rw, bottom - ny);
-    c.text(
-        rx + 14.0,
+    let mut new_h = 32.0 + 2.0 * row_step + last_step + button_gap + button_h + pad;
+    if !phone {
+        new_h += note_gap + note_h;
+    }
+    card(c, rx, ny, rw, new_h);
+    card_heading(
+        c,
+        rx + pad,
         ny + 12.0,
-        9.0,
-        rgba(accent(), 1.0),
         tr!("NEW LOBBY", "ロビーを作る", "НОВОЕ ЛОББИ"),
     );
-    let (fx, fw) = (rx + 14.0, rw - 28.0);
+    let (fx, fw) = (rx + pad, rw - 2.0 * pad);
     let mut y = ny + 32.0;
     for (i, r) in rows.iter().enumerate() {
         let sel = i == cursor;
@@ -1235,11 +1503,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(28.0, 42.0),
+                    row_h,
                     tr!("Mode", "モード", "Режим"),
                     RowLook::Stepper(mode),
                 );
-                y += crate::mobile::pick(34.0, 48.0);
+                y += row_step;
             }
             Row::NewPassword => {
                 menu_row(
@@ -1249,16 +1517,16 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(28.0, 42.0),
+                    row_h,
                     tr!("Password", "パスワード", "Пароль"),
-                    RowLook::Field(
+                    RowLook::FieldRight(
                         crate::text_input::Field::Account(4),
                         &menu.new_password,
                         tr!("none: open to all", "なし: 誰でも", "нет: для всех"),
                         true,
                     ),
                 );
-                y += crate::mobile::pick(34.0, 48.0);
+                y += row_step;
             }
             Row::NewSlots => {
                 let slots = menu.slots().to_string();
@@ -1269,13 +1537,15 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(28.0, 42.0),
+                    row_h,
                     tr!("Players", "人数", "Игроков"),
                     RowLook::Stepper(&slots),
                 );
-                y += crate::mobile::pick(38.0, 50.0);
+                y += last_step;
             }
             Row::HostOnline => {
+                // Apart from the settings above it: the card's one way on.
+                y += button_gap;
                 menu_row(
                     c,
                     sel,
@@ -1283,11 +1553,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     fx,
                     y,
                     fw,
-                    crate::mobile::pick(32.0, 46.0),
+                    button_h,
                     tr!("OPEN LOBBY", "ロビーを開く", "ОТКРЫТЬ ЛОББИ"),
-                    RowLook::Action,
+                    RowLook::Primary,
                 );
-                y += 40.0;
+                y += button_h + note_gap;
             }
             _ => {}
         }
@@ -1306,7 +1576,7 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         )
     };
     if !phone {
-        let size = Canvas::fit_size(7.0, 6.0, fw, note);
+        let size = Canvas::fit_size(note_h, 6.0, fw, note);
         c.text_centered(
             rx + rw / 2.0,
             y,
