@@ -84,13 +84,23 @@ pub struct PastMap {
     pub outcome: PastOutcome,
 }
 
-/// Background task that checks the cache, prunes old cache folders, downloads the set if needed,
-/// and parses the target difficulty — keeping all disk I/O off the render/gameplay thread.
+/// Verifies local candidates and cached files, downloading the requested revision when needed.
+/// All chart reads, hashing and downloads stay off the render/gameplay thread.
 pub struct DownloadTask {
     pub done: Arc<AtomicU64>,
     pub total: Arc<AtomicU64>,
     pub cancel: Arc<AtomicBool>,
-    pub rx: Receiver<Result<(PathBuf, Entry), String>>,
+    pub rx: Receiver<Result<PreparedMap, String>>,
+}
+
+pub enum PreparedMap {
+    Local(PathBuf),
+    Cached {
+        folder: PathBuf,
+        entry: Box<Entry>,
+    },
+    /// No matching local file; downloading waits until this map enters the prefetch window.
+    Pending,
 }
 
 impl DownloadTask {
@@ -886,10 +896,10 @@ impl Journey {
     pub fn enqueue_item(&mut self, item: JourneyItem, library: &[Entry]) {
         self.remember_item(&item);
         let protected = self.protected_cache_folders();
-        let source = if let Some(path) = find_in_library(&item, library) {
-            MapSource::Local(path)
-        } else if self.queue.len() < MAX_PREFETCH_AHEAD {
-            start_item_download(&item, &protected)
+        let candidates = library_candidates(&item, library);
+        let download_allowed = self.queue.len() < MAX_PREFETCH_AHEAD;
+        let source = if download_allowed || !candidates.is_empty() {
+            start_item_download(&item, &protected, candidates, download_allowed)
         } else {
             MapSource::Pending
         };
@@ -904,7 +914,7 @@ impl Journey {
         for q in self.queue.iter_mut().take(MAX_PREFETCH_AHEAD) {
             if matches!(q.source, MapSource::Pending) {
                 // Worker thread checks the cache first before downloading from mirrors.
-                q.source = start_item_download(&q.item, &protected);
+                q.source = start_item_download(&q.item, &protected, Vec::new(), true);
                 changed = true;
             }
             let finished = match &mut q.source {
@@ -914,10 +924,11 @@ impl Journey {
             if let Some(res) = finished {
                 changed = true;
                 q.source = match res {
-                    Ok((folder, entry)) => MapSource::Cached {
-                        folder,
-                        entry: Box::new(entry),
-                    },
+                    Ok(PreparedMap::Local(path)) => MapSource::Local(path),
+                    Ok(PreparedMap::Cached { folder, entry }) => {
+                        MapSource::Cached { folder, entry }
+                    }
+                    Ok(PreparedMap::Pending) => MapSource::Pending,
                     Err(e) => MapSource::Failed(e),
                 };
             }
@@ -1154,21 +1165,38 @@ pub fn set_key_of(item: &JourneyItem) -> String {
     }
 }
 
-/// Searches the player's local library for a matching map by exact `map_hash` or `set_id + version`.
-pub fn find_in_library(item: &JourneyItem, library: &[Entry]) -> Option<PathBuf> {
-    if let Some(h) = item.map_hash
-        && let Some(e) = library.iter().find(|e| e.known_hash() == Some(h))
-    {
-        return Some(e.path.clone());
+fn library_candidates(item: &JourneyItem, library: &[Entry]) -> Vec<PathBuf> {
+    library
+        .iter()
+        .filter(|e| {
+            item.map_hash
+                .is_some_and(|hash| e.known_hash() == Some(hash))
+                || (item.set_id.is_some()
+                    && e.set_id() == item.set_id
+                    && e.meta.version.eq_ignore_ascii_case(&item.version))
+        })
+        .map(|e| e.path.clone())
+        .collect()
+}
+
+fn expected_md5(item: &JourneyItem) -> Option<&str> {
+    let md5 = item.md5.as_str();
+    (md5.len() == 32 && md5.bytes().all(|b| b.is_ascii_hexdigit())).then_some(md5)
+}
+
+fn matches_item(path: &Path, item: &JourneyItem) -> bool {
+    let md5 = expected_md5(item);
+    if md5.is_none() && item.map_hash.is_none() {
+        return path.is_file();
     }
-    if let Some(set_id) = item.set_id
-        && let Some(e) = library
-            .iter()
-            .find(|e| e.meta.set_id == Some(set_id) && e.meta.version == item.version)
-    {
-        return Some(e.path.clone());
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    if let Some(md5) = md5 {
+        download::md5_hex(&bytes).eq_ignore_ascii_case(md5)
+    } else {
+        item.map_hash == Some(crate::net::map_hash(&bytes))
     }
-    None
 }
 
 fn find_in_cache(item: &JourneyItem) -> Option<(PathBuf, Entry)> {
@@ -1203,10 +1231,12 @@ fn item_to_set_info(item: &JourneyItem) -> Option<download::SetInfo> {
     })
 }
 
-fn start_item_download(item: &JourneyItem, protected: &[PathBuf]) -> MapSource {
-    let Some(info) = item_to_set_info(item) else {
-        return MapSource::Failed("Map has no downloadable set ID".into());
-    };
+fn start_item_download(
+    item: &JourneyItem,
+    protected: &[PathBuf],
+    candidates: Vec<PathBuf>,
+    download_allowed: bool,
+) -> MapSource {
     let done = Arc::new(AtomicU64::new(0));
     let total = Arc::new(AtomicU64::new(0));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1215,28 +1245,46 @@ fn start_item_download(item: &JourneyItem, protected: &[PathBuf]) -> MapSource {
     let item = item.clone();
     let protected = protected.to_vec();
     std::thread::spawn(move || {
-        let loaded = if let Some(cached) = find_in_cache(&item) {
-            Ok(cached)
-        } else if c.load(Ordering::Relaxed) {
-            Err(download::CANCELLED.into())
-        } else {
+        let loaded = (|| {
+            if c.load(Ordering::Relaxed) {
+                return Err(download::CANCELLED.into());
+            }
+            if let Some(path) = candidates
+                .into_iter()
+                .find(|path| matches_item(path, &item))
+            {
+                return Ok(PreparedMap::Local(path));
+            }
+            if !download_allowed {
+                return Ok(PreparedMap::Pending);
+            }
+            if let Some((folder, entry)) = find_in_cache(&item) {
+                return Ok(PreparedMap::Cached {
+                    folder,
+                    entry: Box::new(entry),
+                });
+            }
+            let info = item_to_set_info(&item).ok_or("Map has no downloadable set ID")?;
             let cache = config::journey_cache_dir();
             let _ = std::fs::create_dir_all(&cache);
             prune_cache(&cache, MAX_CACHE_FOLDERS, &protected);
             let (dl, _) = download::fetch_set(&info, &cache, &d, &t, &c);
             dl.and_then(|folder| {
                 load_entry_from_folder(&folder, &item)
-                    .map(|entry| (folder, entry))
+                    .map(|entry| PreparedMap::Cached {
+                        folder,
+                        entry: Box::new(entry),
+                    })
                     .ok_or_else(|| {
                         tr!(
-                            "No playable taiko chart in downloaded set",
-                            "ダウンロードしたセットに遊べる太鼓譜面がありません",
-                            "В скачанном сете нет играбельной taiko-карты"
+                            "Downloaded set does not contain the requested chart version",
+                            "ダウンロードしたセットに指定されたバージョンの譜面がありません",
+                            "В скачанном сете нет нужной версии карты"
                         )
                         .into()
                     })
             })
-        };
+        })();
         let _ = tx.send(loaded);
     });
     MapSource::Downloading(Box::new(DownloadTask {
@@ -1268,31 +1316,28 @@ fn load_entry_from_folder(folder: &Path, item: &JourneyItem) -> Option<Entry> {
     pick_difficulty(scan_single_folder(folder), item)
 }
 
-/// The difficulty of a set that `item` is: by its hash, else by its name. None when neither
-/// matches: another difficulty of the set would be played and scored as this one.
+/// An exact file match when the server supplies a checksum or content hash. Older servers
+/// without either identify a difficulty by its name.
 pub fn pick_difficulty(entries: Vec<Entry>, item: &JourneyItem) -> Option<Entry> {
-    let by_hash = item
-        .map_hash
-        .and_then(|h| entries.iter().position(|e| e.known_hash() == Some(h)));
-    let at = by_hash.or_else(|| {
-        entries
-            .iter()
-            .position(|e| e.meta.version.eq_ignore_ascii_case(&item.version))
-    })?;
-    entries.into_iter().nth(at)
+    if item.map_hash.is_some() || expected_md5(item).is_some() {
+        return entries.into_iter().find(|e| matches_item(&e.path, item));
+    }
+    entries
+        .into_iter()
+        .find(|e| e.meta.version.eq_ignore_ascii_case(&item.version))
 }
 
 /// Result of attempting the instant same-drive rename half of saving a cached folder.
 pub enum SaveOutcome {
-    /// Moved immediately on the same drive (or already present at `dest`).
+    /// Moved immediately on the same drive.
     Moved(PathBuf),
-    /// On a different drive: needs a background copy from `cached_folder` to `dest`.
+    /// Rename failed: try a background copy from `cached_folder` to `dest`.
     NeedsCopy { dest_root: PathBuf, dest: PathBuf },
 }
 
 /// Resolves the save destination and tries an instant same-drive rename. Returns
-/// `SaveOutcome::NeedsCopy` when the destination is on another drive so the caller can offload
-/// the recursive copy to a background thread.
+/// `SaveOutcome::NeedsCopy` when rename fails so the caller can offload the recursive copy to
+/// a background thread. An existing destination is never assumed to contain the same charts.
 pub fn try_rename_cached_folder(
     cached_folder: &Path,
     is_custom: bool,
@@ -1320,7 +1365,7 @@ pub fn try_rename_cached_folder(
         .file_name()
         .ok_or_else(|| "invalid cached folder name".to_string())?;
     let dest = dest_root.join(name);
-    if dest.exists() || std::fs::rename(cached_folder, &dest).is_ok() {
+    if std::fs::rename(cached_folder, &dest).is_ok() {
         return Ok(SaveOutcome::Moved(dest));
     }
     Ok(SaveOutcome::NeedsCopy { dest_root, dest })
@@ -1516,6 +1561,55 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_difficulty_with_the_same_name_must_match_the_requested_file() {
+        let dir = std::env::temp_dir().join(format!("taiko-journey-exact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = CHART.replace("VERSION", "Oni");
+        let path = dir.join("map.osu");
+        std::fs::write(&path, format!("{current}\n// older revision\n")).unwrap();
+        let mut requested = test_item("Oni", 1);
+        requested.md5 = download::md5_hex(current.as_bytes());
+        assert!(pick_difficulty(scan_single_folder(&dir), &requested).is_none());
+        requested.md5.clear();
+        requested.map_hash = Some(crate::net::map_hash(current.as_bytes()));
+        assert!(pick_difficulty(scan_single_folder(&dir), &requested).is_none());
+        std::fs::write(&path, &current).unwrap();
+        assert_eq!(
+            pick_difficulty(scan_single_folder(&dir), &requested)
+                .unwrap()
+                .path,
+            path
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_current_library_file_is_verified_without_downloading_even_before_it_was_hashed() {
+        let dir = std::env::temp_dir().join(format!("taiko-journey-local-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = CHART.replace("VERSION", "Oni");
+        let path = dir.join("map.osu");
+        std::fs::write(&path, &current).unwrap();
+        let mut meta = crate::beatmap::read_meta_file(&path).unwrap();
+        meta.set_id = Some(1);
+        let entries = vec![Entry::new(path.clone(), meta)];
+        assert!(entries[0].known_hash().is_none());
+        let mut requested = test_item("Oni", 1);
+        requested.md5 = download::md5_hex(current.as_bytes());
+        let mut journey = Journey::new();
+        journey.enqueue_item(requested, &entries);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !journey.current().unwrap().source.is_ready() && Instant::now() < deadline {
+            journey.poll_downloads();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            matches!(&journey.current().unwrap().source, MapSource::Local(found) if *found == path)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_download_paused_for_a_play_resumes_from_the_cache_when_it_had_finished() {
         let item = test_item("Oni", 4242);
         let folder =
@@ -1552,6 +1646,29 @@ mod tests {
         assert!(save_cached_folder(&cached, false, JourneySaveTo::Osu, None).is_err());
         assert!(cached.is_dir(), "kept in the cache");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn saving_a_current_map_does_not_substitute_an_existing_library_copy() {
+        let base =
+            std::env::temp_dir().join(format!("taiko-journey-save-version-{}", std::process::id()));
+        let cached = base.join("cache/7 A - T");
+        let songs = base.join("songs");
+        let existing = songs.join("7 A - T");
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(cached.join("map.osu"), "current chart").unwrap();
+        std::fs::write(existing.join("map.osu"), "old chart").unwrap();
+        assert!(save_cached_folder(&cached, false, JourneySaveTo::Osu, Some(&songs)).is_err());
+        assert_eq!(
+            std::fs::read(cached.join("map.osu")).unwrap(),
+            b"current chart"
+        );
+        assert_eq!(
+            std::fs::read(existing.join("map.osu")).unwrap(),
+            b"old chart"
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
