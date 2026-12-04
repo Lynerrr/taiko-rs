@@ -543,6 +543,14 @@ impl Preview {
             && self.audio_rx.is_idle()
     }
 
+    fn display_rate(&self) -> f64 {
+        if self.seen_rate.0 != 0.0 {
+            self.seen_rate.0
+        } else {
+            self.requested_rate.0
+        }
+    }
+
     /// Whether frames still need to advance before a selection or rate change can start.
     #[cfg(test)]
     pub fn is_due(&self) -> bool {
@@ -699,7 +707,8 @@ impl Preview {
         let selection_changed = self.seen != self.requested;
         let selection_due =
             selection_changed && self.changed_at.is_some_and(|t| now - t >= DEBOUNCE);
-        let rate_due = !selection_changed
+        let rate_due = in_menu
+            && !selection_changed
             && self.requested.is_some()
             && rate != self.requested_rate
             && self
@@ -709,17 +718,20 @@ impl Preview {
             let previous_rate = self.requested_rate;
             self.requested = self.seen;
             self.requested_rate = rate;
-            self.curve_rx.cancel();
+            let (speed, keep_pitch) = rate;
+            let speed_changed = (speed - previous_rate.0).abs() > 1e-6;
+            if selection_due || speed_changed {
+                self.curve_rx.cancel();
+            }
             if selection_due {
                 self.game = None;
                 self.strain_map = None;
             }
 
-            let (speed, keep_pitch) = rate;
             if let Some(i) = self.seen.filter(|&i| i < library.len()) {
                 let e = &library[i];
                 if rate_due && let Some((_, map, _, _)) = self.map.as_ref().filter(|m| m.0 == i) {
-                    if let Some(strain_map) = self.strain_map.clone() {
+                    if speed_changed && let Some(strain_map) = self.strain_map.clone() {
                         let first = map.notes.first().map_or(0.0, |n| n.time);
                         self.curve_rx = Job::spawn(move || strain_curve(&strain_map, speed, first));
                     }
@@ -791,14 +803,14 @@ impl Preview {
                 if !loaded && let Some(sr) = engine.map(|a| a.rate) {
                     let (tx, rx) = mpsc::channel();
                     let clip_at = e.meta.preview_time.max(0.0);
-                    // A full track can keep playing until its replacement is ready.
-                    let playing_full = rate_due
-                        && in_menu
-                        && self.audio_active
-                        && self
-                            .audio
-                            .as_ref()
-                            .is_some_and(|s| s.path == song && s.full);
+                    // A full track can keep playing until its replacement is ready; a quick part
+                    // already playing at the target rate goes straight to decoding the full track
+                    // so it can swap in seamlessly without re-decoding another snippet.
+                    let skip_part = self.audio.as_ref().is_some_and(|s| {
+                        s.path == song
+                            && ((rate_due && in_menu && self.audio_active && s.full)
+                                || (!s.full && (s.rate, s.keep_pitch) == rate))
+                    });
                     let part_from = self
                         .resume_position(&song, engine, now, in_menu && rate_due)
                         .or((self.player || self.from_top).then_some(0.0))
@@ -826,7 +838,7 @@ impl Preview {
                             }
                             return;
                         }
-                        if !playing_full && part_from >= 0.0 {
+                        if !skip_part && part_from >= 0.0 {
                             // SNIPPET_MS of playback covers that much more map time when sped up.
                             if let Ok((part, base)) =
                                 audio::decode_part(&song, sr, Some((part_from, SNIPPET_MS * speed)))
@@ -925,6 +937,10 @@ impl Preview {
                 continue;
             };
             let (speed, keep_pitch) = self.requested_rate;
+            let is_clip = path.file_name().is_some_and(|n| {
+                n.to_string_lossy()
+                    .starts_with(crate::download::CLIP_PREFIX)
+            });
             if self.audio_rate_change
                 && self.requested == self.seen
                 && self
@@ -935,9 +951,14 @@ impl Preview {
             {
                 let frame = (at / speed / 1000.0 * f64::from(engine.rate)).round() as i64;
                 if !full && !(base..base + track.frames() as i64).contains(&frame) {
-                    continue; // The old track has moved outside this part.
+                    if is_clip {
+                        resume_at = None;
+                    } else {
+                        continue; // The old track has moved outside this part.
+                    }
+                } else {
+                    resume_at = Some(at);
                 }
-                resume_at = Some(at);
             }
             // In map ms (the track plays `speed` map ms per ms).
             let len_ms = track.frames() as f64 / engine.rate as f64 * 1000.0 * speed;
@@ -1795,10 +1816,11 @@ impl Preview {
 
         // The stats as tiles: a caption over its value. OD is known at once, the rest when the
         // map is read (they fade in with it).
-        let speed = self.requested_rate.0.max(0.01);
+        let display_rate = self.display_rate();
+        let speed = display_rate.max(0.01);
         let od = crate::beatmap::od_at_rate(
             self.mods.od_with(e.meta.od, crate::od_override::get()),
-            self.requested_rate.0,
+            display_rate,
         );
         let d = shown.details;
         let mut tiles: Vec<(&str, String, f32)> =
@@ -2527,6 +2549,7 @@ impl Preview {
         let pill_w = Canvas::text_width(9.0, "0.00") + 9.0 * 1.6 + 6.0;
         let version = wrap(9.0, iw - pill_w - 8.0, &format!("[{}]", e.meta.version), 2);
         // Stats as label + value, flowed left to right; the first group is the map's, the second its notes.
+        let display_rate = self.display_rate();
         let mut stats: [Vec<StatCell>; 4] = [
             // As it plays: EZ / HR / Precise, and the speed, which shrinks or grows the windows.
             vec![(
@@ -2535,7 +2558,7 @@ impl Preview {
                     "{:.1}",
                     crate::beatmap::od_at_rate(
                         self.mods.od_with(e.meta.od, crate::od_override::get()),
-                        self.requested_rate.0,
+                        display_rate,
                     )
                 ),
                 1.0,
@@ -2552,7 +2575,7 @@ impl Preview {
         }
         if let Some((_, _, d, _)) = loaded {
             // At the speed played (DT, HT, the rate): as fast and as long as it'll be.
-            let speed = self.requested_rate.0.max(0.01);
+            let speed = display_rate.max(0.01);
             let bpm = if (d.bpm.1 - d.bpm.0).abs() < 0.5 {
                 format!("{:.0}", d.bpm.0 * speed)
             } else {
@@ -2828,7 +2851,7 @@ impl Preview {
                     crate::od_override::get(),
                     crate::game::WindowRule::Osu,
                 );
-                draw_hit_windows(c, at, windows.at_rate(self.requested_rate.0));
+                draw_hit_windows(c, at, windows.at_rate(display_rate));
             }
             return None;
         }
@@ -2934,7 +2957,7 @@ impl Preview {
                 crate::od_override::get(),
                 crate::game::WindowRule::Osu,
             );
-            (at, windows.at_rate(self.requested_rate.0))
+            (at, windows.at_rate(display_rate))
         });
         let Some(game) = self.game.as_mut().filter(|_| loaded && playing) else {
             if let Some((at, windows)) = tip {
@@ -4761,6 +4784,7 @@ mod rate_tests {
             std::thread::sleep(Duration::from_millis(1));
             update(&mut p, Instant::now(), 1.10);
         }
+        assert!(p.is_idle());
         p.held = true;
         engine.set_paused(true);
         p.game_for(&library, 0)
@@ -4776,10 +4800,495 @@ mod rate_tests {
             std::thread::sleep(Duration::from_millis(1));
             update(&mut p, now, 1.05);
         }
+        assert!(p.is_idle());
         let game = p.game_for(&library, 0).expect("preview at the new rate");
         assert_eq!(game.rate(), 1.05);
         assert_eq!(game.time(), 5_000.0);
         assert!(engine.paused_for_tests());
+    }
+
+    fn write_music_secs(path: &Path, sample_rate: u32, secs: u32) {
+        let data_len = sample_rate * 2 * secs;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(b"\x02\0\x10\0data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.resize(wav.len() + data_len as usize, 0);
+        std::fs::write(path, wav).unwrap();
+    }
+
+    #[test]
+    fn returning_to_1x_while_playing_quick_part_decodes_full_track_and_swaps_in() {
+        let songs = harness::Songs::new("preview-return-1x-part", &[maps::basics()]);
+        let library = songs.entries();
+        let sample_rate = 8_000;
+        write_music(&library[0], sample_rate);
+        let engine = Engine::silent_for_tests(sample_rate);
+        let mut p = Preview::default();
+        let mut now = Instant::now();
+
+        // Hold the full decode so the quick snippet (!full) starts playing first.
+        let decode_turn = audio::prepare_alone().unwrap();
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.0, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.audio.as_ref().is_some_and(|s| !s.full) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.0, false),
+            );
+        }
+        assert!(p.audio.as_ref().is_some_and(|s| !s.full && s.rate == 1.0));
+        assert!(p.audio_active);
+
+        // Move to 1.15x past debounce (cancels the 1.0x full decode), then return to 1.0x.
+        now += Duration::from_millis(20);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.15, false),
+        );
+        now += RATE_DEBOUNCE;
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.15, false),
+        );
+        assert_eq!(p.requested_rate, (1.15, false));
+
+        now += Duration::from_millis(20);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.0, false),
+        );
+        now += RATE_DEBOUNCE;
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.0, false),
+        );
+        assert_eq!(p.requested_rate, (1.0, false));
+        drop(decode_turn);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.0, false),
+            );
+        }
+        assert!(p.is_idle());
+        let song = p.audio.as_ref().expect("full 1.0x song loaded");
+        assert!(song.full, "quick part upgraded to full track");
+        assert_eq!((song.rate, song.keep_pitch), (1.0, false));
+        assert!(p.audio_active);
+    }
+
+    #[test]
+    fn toggling_keep_pitch_redecodes_audio_without_recomputing_strain_curve() {
+        let songs = harness::Songs::new("preview-keep-pitch", &[maps::basics()]);
+        let library = songs.entries();
+        let sample_rate = 8_000;
+        write_music(&library[0], sample_rate);
+        let engine = Engine::silent_for_tests(sample_rate);
+        let mut p = Preview::default();
+        let mut now = Instant::now();
+
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.15, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.15, false),
+            );
+        }
+        assert!(p.is_idle());
+        let before_job = p.music_job.clone().unwrap();
+
+        now += Duration::from_millis(20);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.15, true),
+        );
+        now += RATE_DEBOUNCE;
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.15, true),
+        );
+        assert!(
+            p.curve_rx.is_idle(),
+            "toggling rate_keep_pitch must not recompute strain_curve"
+        );
+        assert!(!Arc::ptr_eq(p.music_job.as_ref().unwrap(), &before_job));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.15, true),
+            );
+        }
+        assert!(p.is_idle());
+        let song = p.audio.as_ref().unwrap();
+        assert_eq!((song.rate, song.keep_pitch), (1.15, true));
+    }
+
+    #[test]
+    fn switching_map_during_rate_debounce_loads_new_map_at_latest_rate() {
+        let songs =
+            harness::Songs::new("preview-switch-debounce", &[maps::basics(), maps::basics()]);
+        let library = songs.entries();
+        let sample_rate = 8_000;
+        write_music(&library[0], sample_rate);
+        write_music(&library[1], sample_rate);
+        let engine = Engine::silent_for_tests(sample_rate);
+        let mut p = Preview::default();
+        let mut now = Instant::now();
+
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.0, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.0, false),
+            );
+        }
+        assert!(p.is_idle());
+
+        // Start a rate change (debounce pending) and immediately switch to song 1.
+        now += Duration::from_millis(20);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.25, false),
+        );
+        now += Duration::from_millis(30);
+        p.update(
+            now,
+            &library,
+            Some(1),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.25, false),
+        );
+        now += DEBOUNCE;
+        p.update(
+            now,
+            &library,
+            Some(1),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.25, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(1),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.25, false),
+            );
+        }
+        assert!(p.is_idle());
+        assert_eq!(p.requested, Some(1));
+        assert_eq!(p.requested_rate, (1.25, false));
+        let song = p.audio.as_ref().unwrap();
+        assert_eq!(song.path, audio_path(&library[1]));
+        assert_eq!(song.rate, 1.25);
+    }
+
+    #[test]
+    fn download_clip_rate_change_restarts_from_clip_start_when_out_of_range() {
+        let songs = harness::Songs::new("preview-download-clip", &[maps::basics()]);
+        let mut library = songs.entries();
+        let clip_name = format!("{}999.wav", crate::download::CLIP_PREFIX);
+        library[0].meta.audio_file = clip_name;
+        library[0].meta.preview_time = 5_000.0;
+        let sample_rate = 8_000;
+        write_music_secs(&audio_path(&library[0]), sample_rate, 2);
+        let engine = Engine::silent_for_tests(sample_rate);
+        let mut p = Preview::default();
+        let mut now = Instant::now();
+
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.0, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.0, false),
+            );
+        }
+        assert!(p.is_idle());
+        assert!(p.audio.as_ref().is_some_and(|s| !s.full && s.rate == 1.0));
+
+        // Position outside the 2 s clip range at 1.20x: clip must not be dropped, restarts at song.start.
+        engine.stamp_for_tests(now, 15_000.0);
+        now += Duration::from_millis(20);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.20, false),
+        );
+        now += RATE_DEBOUNCE;
+        engine.stamp_for_tests(now, 15_000.0);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.20, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.20, false),
+            );
+        }
+        assert!(p.is_idle());
+        let song = p.audio.as_ref().unwrap();
+        assert_eq!(song.rate, 1.20);
+        assert!((engine.start_ms_for_tests() - 5_000.0 / 1.20).abs() < 1.0);
+    }
+
+    #[test]
+    fn leaving_menu_before_rate_debounce_defers_decode_until_return() {
+        let songs = harness::Songs::new("preview-leave-menu", &[maps::basics()]);
+        let library = songs.entries();
+        let sample_rate = 8_000;
+        write_music(&library[0], sample_rate);
+        let engine = Engine::silent_for_tests(sample_rate);
+        let mut p = Preview::default();
+        let mut now = Instant::now();
+
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.0, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.0, false),
+            );
+        }
+        assert!(p.is_idle());
+        let original_job = p.music_job.clone().unwrap();
+
+        // Change rate in menu, then enter Play (in_menu = false) before RATE_DEBOUNCE elapses.
+        now += Duration::from_millis(20);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.20, false),
+        );
+        now += RATE_DEBOUNCE + Duration::from_millis(50);
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            false,
+            false,
+            0.0,
+            (1.20, false),
+        );
+        assert!(
+            p.is_idle(),
+            "no background decode starts while outside menu"
+        );
+        assert!(Arc::ptr_eq(p.music_job.as_ref().unwrap(), &original_job));
+        assert_eq!(p.requested_rate, (1.0, false));
+
+        // Returning to menu triggers the deferred rate decode immediately.
+        p.update(
+            now,
+            &library,
+            Some(0),
+            Some(&engine),
+            true,
+            true,
+            0.0,
+            (1.20, false),
+        );
+        assert_eq!(p.requested_rate, (1.20, false));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (1.20, false),
+            );
+        }
+        assert!(p.is_idle());
+        assert_eq!(p.audio.as_ref().unwrap().rate, 1.20);
     }
 }
 
