@@ -22,6 +22,7 @@ mod classic;
 /// While scrolling, wait this long after the selection settles before loading, so scrolling
 /// stays cheap. A single change after a quiet moment loads at once.
 const DEBOUNCE: Duration = Duration::from_millis(60);
+const RATE_DEBOUNCE: Duration = Duration::from_millis(150);
 const QUIET: Duration = Duration::from_millis(300);
 /// A part of the bare details coming in (`Preview::enter`): how long it takes and how far right
 /// of its place it starts.
@@ -181,10 +182,19 @@ impl Details {
     }
 }
 
+type StrainCurve = (Vec<f64>, f64, f64);
+
+fn strain_curve(map: &rosu_pp::Beatmap, speed: f64, first: f64) -> Option<StrainCurve> {
+    std::panic::catch_unwind(|| crate::stars::strain_curve_loaded(map, speed, first))
+        .ok()
+        .flatten()
+}
+
 type LoadedMap = (
     usize,
     Result<Beatmap, String>,
-    Option<(Vec<f64>, f64, f64)>,
+    Option<Arc<rosu_pp::Beatmap>>,
+    Option<StrainCurve>,
     [f32; 2],
     Vec<taiko_logic::tja::Unsupported>,
 );
@@ -249,15 +259,18 @@ pub struct Preview {
     /// little apart left every one of them parsing and decoding beside the game).
     map_ticket: Ticket,
     bg_ticket: Ticket,
-    /// Speed (and keep-pitch) the loaded preview was prepared for.
+    seen_rate: (f64, bool),
+    rate_changed_at: Option<Instant>,
+    /// Speed and pitch of the latest load request.
     requested_rate: (f64, bool),
     /// The fullscreen preview is paused: the music holds, and the notes with it.
     pub held: bool,
-    /// After a speed change: map time to continue the music from once the new track is ready.
-    resume_at: Option<f64>,
     bg_rx: Job<(PathBuf, Option<Image>)>,
     audio_rx: Job<Decoded>,
+    audio_rate_change: bool,
     map: Option<(usize, Beatmap, Details, Graph)>,
+    strain_map: Option<Arc<rosu_pp::Beatmap>>,
+    curve_rx: Job<Option<StrainCurve>>,
     /// For a TJA course (by library index), what it uses that isn't played as OpenTaiko does
     /// (`left_out_text`): listed with its details.
     left_out: Option<(usize, String)>,
@@ -494,6 +507,8 @@ impl Preview {
         self.seen = None;
         self.requested = None;
         self.map = None;
+        self.strain_map = None;
+        self.curve_rx.cancel();
         self.left_out = None;
         self.shown_for = None;
         self.ready_for = None;
@@ -522,14 +537,17 @@ impl Preview {
     /// failed).
     #[cfg(test)]
     pub fn is_idle(&self) -> bool {
-        self.map_rx.is_idle() && self.bg_rx.is_idle() && self.audio_rx.is_idle()
+        self.map_rx.is_idle()
+            && self.curve_rx.is_idle()
+            && self.bg_rx.is_idle()
+            && self.audio_rx.is_idle()
     }
 
-    /// Whether a newer selection is waiting out its debounce: frames to come, not a thread,
-    /// will start its loads.
+    /// Whether frames still need to advance before a selection or rate change can start.
     #[cfg(test)]
     pub fn is_due(&self) -> bool {
         self.seen != self.requested
+            || (self.seen.is_some() && self.seen_rate != self.requested_rate)
     }
 
     /// Something else (gameplay, calibration) took over the audio engine.
@@ -645,22 +663,9 @@ impl Preview {
         } else {
             rate
         };
-        // A new speed changes the music and the strain curve: reload as if the selection
-        // changed, carrying on from where the music was.
-        if rate != self.requested_rate && self.requested.is_some() {
-            if self.audio_active && self.requested == selected {
-                // Where the music is now, in map time (the playing track's own speed).
-                let playing = engine
-                    .and_then(|e| e.position_ms(now))
-                    .zip(self.audio.as_ref())
-                    .map(|(p, s)| p * s.rate);
-                // Paused (the fullscreen preview held), the music has no clock: it waits where
-                // the notes stand.
-                let held = self.held_time();
-                self.resume_at = self.pending_seek.or(playing).or(held).or(self.resume_at);
-            }
-            self.requested = None;
-            self.changed_at = Some(now.checked_sub(DEBOUNCE).unwrap_or(now));
+        if rate != self.seen_rate {
+            self.seen_rate = rate;
+            self.rate_changed_at = Some(now);
         }
         // Back from a screen with its own background: the selection's again.
         if self.owned_background
@@ -678,7 +683,6 @@ impl Preview {
             // The first song shown (song select opening) comes with the screen, not on its own.
             let was = self.seen;
             self.seen = selected;
-            self.resume_at = None;
             let quiet = self.last_change.is_none_or(|t| now - t >= QUIET);
             // A song picked on its own comes in; one in a quick run of them (a key held, Random
             // spammed) swaps in at once, so nothing queues up or flickers.
@@ -692,80 +696,113 @@ impl Preview {
                 now
             });
         }
-        // Start loads once the selection has settled.
-        if self.seen != self.requested && self.changed_at.is_some_and(|t| now - t >= DEBOUNCE) {
+        let selection_changed = self.seen != self.requested;
+        let selection_due =
+            selection_changed && self.changed_at.is_some_and(|t| now - t >= DEBOUNCE);
+        let rate_due = !selection_changed
+            && self.requested.is_some()
+            && rate != self.requested_rate
+            && self
+                .rate_changed_at
+                .is_some_and(|t| now - t >= RATE_DEBOUNCE);
+        if selection_due || rate_due {
+            let previous_rate = self.requested_rate;
             self.requested = self.seen;
             self.requested_rate = rate;
-            self.game = None;
+            self.curve_rx.cancel();
+            if selection_due {
+                self.game = None;
+                self.strain_map = None;
+            }
+
             let (speed, keep_pitch) = rate;
             if let Some(i) = self.seen.filter(|&i| i < library.len()) {
                 let e = &library[i];
-                let path = e.path.clone();
-                self.map_ticket.cancel();
-                let ticket = Ticket::default();
-                self.map_ticket = ticket.clone();
-                self.map_rx = Job::spawn(move || {
-                    // Called off (the selection moved on before this thread got going): nobody
-                    // takes what it would make.
-                    let off = || {
-                        (
-                            i,
-                            Err("called off".to_string()),
-                            None,
-                            lane_reach(),
-                            Vec::new(),
-                        )
-                    };
-                    if !ticket.wanted() {
-                        return off();
+                if rate_due && let Some((_, map, _, _)) = self.map.as_ref().filter(|m| m.0 == i) {
+                    if let Some(strain_map) = self.strain_map.clone() {
+                        let first = map.notes.first().map_or(0.0, |n| n.time);
+                        self.curve_rx = Job::spawn(move || strain_curve(&strain_map, speed, first));
                     }
-                    // A TJA course with what it leaves out, from the one read of its file.
-                    let (map, left_out) = if crate::tja_maps::is_course(&path) {
-                        match crate::tja_maps::course(&path) {
-                            Ok(c) => (Ok(c.map), c.unsupported),
-                            Err(e) => (Err(e), Vec::new()),
+                } else {
+                    let path = e.path.clone();
+                    self.map_ticket.cancel();
+                    let ticket = Ticket::default();
+                    self.map_ticket = ticket.clone();
+                    self.map_rx = Job::spawn(move || {
+                        let off = || {
+                            (
+                                i,
+                                Err("called off".to_string()),
+                                None,
+                                None,
+                                lane_reach(),
+                                Vec::new(),
+                            )
+                        };
+                        if !ticket.wanted() {
+                            return off();
                         }
-                    } else {
-                        (beatmap::load(&path), Vec::new())
-                    };
-                    let first = map
-                        .as_ref()
+                        let (map, left_out) = if crate::tja_maps::is_course(&path) {
+                            match crate::tja_maps::course(&path) {
+                                Ok(c) => (Ok(c.map), c.unsupported),
+                                Err(e) => (Err(e), Vec::new()),
+                            }
+                        } else {
+                            (beatmap::load(&path), Vec::new())
+                        };
+                        if !ticket.wanted() {
+                            return off();
+                        }
+                        let first = map
+                            .as_ref()
+                            .ok()
+                            .and_then(|m| m.notes.first())
+                            .map_or(0.0, |n| n.time);
+                        let strain_map = std::panic::catch_unwind(|| {
+                            crate::stars::read(&path).and_then(|bytes| crate::stars::load(&bytes))
+                        })
                         .ok()
-                        .and_then(|m| m.notes.first())
-                        .map(|n| n.time)
-                        .unwrap_or(0.0);
-                    // The strain curve is the slow part.
-                    if !ticket.wanted() {
-                        return off();
+                        .flatten()
+                        .map(Arc::new);
+                        let curve = strain_map
+                            .as_ref()
+                            .and_then(|map| strain_curve(map, speed, first));
+                        let reach = map.as_ref().map(tko_reach).unwrap_or_else(|_| lane_reach());
+                        (i, map, strain_map, curve, reach, left_out)
+                    });
+                    if !self.own_background {
+                        self.show_background_for(e);
                     }
-                    let curve = std::panic::catch_unwind(|| {
-                        crate::stars::strain_curve(&path, speed, first)
-                    })
-                    .ok()
-                    .flatten();
-                    let reach = map.as_ref().map(tko_reach).unwrap_or_else(|_| lane_reach());
-                    (i, map, curve, reach, left_out)
-                });
-                if !self.own_background {
-                    self.show_background_for(e);
                 }
                 let song = audio_path(e);
-                let loaded = self
-                    .audio
-                    .as_ref()
-                    .is_some_and(|s| s.path == song && (s.rate, s.keep_pitch) == rate);
+                let is_clip = song.file_name().is_some_and(|n| {
+                    n.to_string_lossy()
+                        .starts_with(crate::download::CLIP_PREFIX)
+                });
+                let loaded = self.audio.as_ref().is_some_and(|s| {
+                    s.path == song
+                        && (s.rate, s.keep_pitch) == rate
+                        && (s.full || is_clip || rate == previous_rate)
+                });
+                if loaded && rate != previous_rate {
+                    self.call_off_music();
+                    self.audio_rx.cancel();
+                }
                 if !loaded && let Some(sr) = engine.map(|a| a.rate) {
                     let (tx, rx) = mpsc::channel();
-                    // Quick part first: from where the music was (speed change) or the preview point.
+                    let clip_at = e.meta.preview_time.max(0.0);
+                    // A full track can keep playing until its replacement is ready.
+                    let playing_full = rate_due
+                        && in_menu
+                        && self.audio_active
+                        && self
+                            .audio
+                            .as_ref()
+                            .is_some_and(|s| s.path == song && s.full);
                     let part_from = self
-                        .resume_at
+                        .resume_position(&song, engine, now, in_menu && rate_due)
                         .or((self.player || self.from_top).then_some(0.0))
                         .unwrap_or(e.meta.preview_time);
-                    let clip_at = e.meta.preview_time.max(0.0);
-                    let is_clip = song.file_name().is_some_and(|n| {
-                        n.to_string_lossy()
-                            .starts_with(crate::download::CLIP_PREFIX)
-                    });
                     self.call_off_music();
                     let called_off = Arc::new(AtomicBool::new(false));
                     self.music_job = Some(called_off.clone());
@@ -789,7 +826,7 @@ impl Preview {
                             }
                             return;
                         }
-                        if part_from >= 0.0 {
+                        if !playing_full && part_from >= 0.0 {
                             // SNIPPET_MS of playback covers that much more map time when sped up.
                             if let Ok((part, base)) =
                                 audio::decode_part(&song, sr, Some((part_from, SNIPPET_MS * speed)))
@@ -828,11 +865,12 @@ impl Preview {
                         let _ = tx.send((song, track));
                     });
                     self.audio_rx = Job::from_receiver(rx);
+                    self.audio_rate_change = rate_due;
                 }
             }
         }
 
-        if let Some((i, result, curve, reach, left_out)) = self.map_rx.poll()
+        if let Some((i, result, strain_map, curve, reach, left_out)) = self.map_rx.poll()
             && Some(i) == self.requested
             && let Ok(map) = result
         {
@@ -851,6 +889,7 @@ impl Preview {
                 (!map.too_wild_to_preview()).then(|| new_preview_game(&map, self.requested_rate.0));
             self.last_time = f64::NEG_INFINITY;
             self.map = Some((i, map, details, graph));
+            self.strain_map = strain_map;
             if held.is_some() {
                 self.pending_seek = held;
             }
@@ -858,13 +897,23 @@ impl Preview {
                 self.reach = (self.shown_reach(), reach, Some(Instant::now()));
             }
         }
+        if let Some(Some(curve)) = self.curve_rx.poll()
+            && let Some((_, _, _, graph)) = &mut self.map
+        {
+            graph.use_curve(curve);
+        }
         if let Some((path, img)) = self.bg_rx.poll()
             && Some(&path) == self.bg_path.as_ref()
         {
             self.has_background = img.is_some();
             self.bg_upload = Some(img);
         }
-        let decoded: Vec<Decoded> = self.audio_rx.poll_all();
+        let decoded = if self.curve_rx.is_idle() {
+            self.audio_rx.poll_all()
+        } else {
+            Vec::new()
+        };
+        let mut resume_at = None;
         for (path, result) in decoded {
             if !matches!(result, Some((_, _, false))) {
                 self.audio_rx.cancel(); // the full song (or a failure) is the last message
@@ -876,6 +925,20 @@ impl Preview {
                 continue;
             };
             let (speed, keep_pitch) = self.requested_rate;
+            if self.audio_rate_change
+                && self.requested == self.seen
+                && self
+                    .audio
+                    .as_ref()
+                    .is_some_and(|s| (s.rate, s.keep_pitch) != self.requested_rate)
+                && let Some(at) = self.resume_position(&path, Some(engine), now, in_menu)
+            {
+                let frame = (at / speed / 1000.0 * f64::from(engine.rate)).round() as i64;
+                if !full && !(base..base + track.frames() as i64).contains(&frame) {
+                    continue; // The old track has moved outside this part.
+                }
+                resume_at = Some(at);
+            }
             // In map ms (the track plays `speed` map ms per ms).
             let len_ms = track.frames() as f64 / engine.rate as f64 * 1000.0 * speed;
             let preview_time = e.meta.preview_time;
@@ -922,7 +985,11 @@ impl Preview {
         if let Some(song) = &self.audio {
             let end_ms = song.end_ms(engine.rate);
             // A seek past the quick part waits, silent, for the full song; it's not the end.
-            let ended = self.audio_rx.is_idle()
+            let replacing_rate = self.audio_rate_change
+                && self.requested == self.seen
+                && song.full
+                && (song.rate, song.keep_pitch) != self.requested_rate;
+            let ended = (replacing_rate || self.audio_rx.is_idle())
                 && played_long_enough(self.song_since, now, end_ms)
                 && engine.position_ms(now).is_some_and(|p| p > end_ms - 30.0);
             // There the next song takes over; if none does, this one goes round again.
@@ -935,35 +1002,42 @@ impl Preview {
             };
             if (!self.audio_active || ended) && !next_coming {
                 let from_top = ended && (self.player || self.from_top);
-                let at = self
-                    .resume_at
-                    .take()
-                    .map(|t| t / song.rate)
-                    .unwrap_or(if from_top { 0.0 } else { song.start });
+                let at = resume_at.map(|t| t / song.rate).unwrap_or(if from_top {
+                    0.0
+                } else {
+                    song.start
+                });
                 engine.play_part(song.track.clone(), song.base, at);
                 self.song_since = Some(now);
                 self.audio_active = true;
                 self.ended_at = None;
-                self.pending_seek = None; // the music won't reach it now
+                self.pending_seek = self.held.then_some(at * song.rate);
+                if self
+                    .game
+                    .as_ref()
+                    .is_some_and(|game| game.rate() != song.rate)
+                    && let Some((i, map, _, _)) = &self.map
+                    && Some(*i) == self.requested
+                    && library.get(*i).is_some_and(|e| audio_path(e) == song.path)
+                {
+                    let mut fresh = new_preview_game(map, song.rate);
+                    let map_time = (at - if self.held { 0.0 } else { offset }) * song.rate;
+                    fresh.skip_to(map_time - 50.0);
+                    fresh.seek(map_time, None, offset);
+                    self.last_time = fresh.time();
+                    self.game = Some(fresh);
+                    self.pending_seek = None;
+                }
                 if self.held {
-                    // Held (a speed change while paused): a new track starts playing, so it's
-                    // paused again where it starts, and the notes are put there.
                     engine.set_paused(true);
-                    self.pending_seek = Some(at * song.rate);
                 }
             }
         }
 
-        // Autoplay preview, driven by the music's clock. It waits while the music is still the
-        // previous song's or speed's (its clock would put the notes in the wrong place).
-        let wanted = self.requested.and_then(|i| library.get(i)).map(audio_path);
-        let stale = self.audio.as_ref().is_none_or(|s| {
-            (s.rate, s.keep_pitch) != self.requested_rate || Some(&s.path) != wanted.as_ref()
-        });
-        if !in_select || !self.audio_active || stale {
+        if !in_select || !self.requested.is_some_and(|i| self.ready(library, i)) {
             return;
         }
-        let speed = self.requested_rate.0;
+        let speed = self.audio.as_ref().unwrap().rate;
         if let Some(target) = self.pending_seek {
             // The engine applies seeks on its next callback; rebuild once the music is there so
             // the notes in between aren't lost.
@@ -1044,12 +1118,27 @@ impl Preview {
         ]
     }
 
-    /// Held (the fullscreen preview paused), the map time it stands at: where it was sent, where
-    /// the music is to go on from (a speed change), or where the notes are.
+    fn resume_position(
+        &self,
+        path: &Path,
+        engine: Option<&Engine>,
+        now: Instant,
+        in_menu: bool,
+    ) -> Option<f64> {
+        let song = self
+            .audio
+            .as_ref()
+            .filter(|s| in_menu && self.audio_active && s.path == path)?;
+        self.pending_seek
+            .or_else(|| self.held_time())
+            .or_else(|| engine?.position_ms(now).map(|p| p * song.rate))
+    }
+
+    /// Held (the fullscreen preview paused), the map time it stands at.
     fn held_time(&self) -> Option<f64> {
         let shown = self.game.as_ref().map(|g| g.time());
         self.held
-            .then(|| self.pending_seek.or(self.resume_at).or(shown))
+            .then(|| self.pending_seek.or(shown))
             .flatten()
             .filter(|t| t.is_finite())
     }
@@ -1293,14 +1382,14 @@ impl Preview {
         let Some(e) = library.get(i) else {
             return false;
         };
-        let map = self.map.as_ref().is_some_and(|(mi, ..)| *mi == i)
+        self.map.as_ref().is_some_and(|(mi, ..)| *mi == i)
             && self.seen == Some(i)
-            && self.game.is_some();
-        let music = self.audio_active
-            && self.audio.as_ref().is_some_and(|s| {
-                s.path == audio_path(e) && (s.rate, s.keep_pitch) == self.requested_rate
-            });
-        map && music
+            && self.audio_active
+            && self
+                .audio
+                .as_ref()
+                .zip(self.game.as_ref())
+                .is_some_and(|(song, game)| song.path == audio_path(e) && song.rate == game.rate())
     }
 
     /// The autoplay preview of library entry `i`, once it is ready.
@@ -4534,53 +4623,163 @@ mod sim_tests {
 }
 
 #[cfg(test)]
-mod held_tests {
+mod rate_tests {
     use super::*;
+    use crate::regression::{harness, maps};
+    use winit::keyboard::KeyCode;
+
+    fn write_music(entry: &Entry, sample_rate: u32) {
+        let data_len = sample_rate * 2 * 12;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(b"\x02\0\x10\0data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.resize(wav.len() + data_len as usize, 0);
+        std::fs::write(audio_path(entry), wav).unwrap();
+    }
+
+    #[test]
+    fn a_burst_of_rate_changes_keeps_the_preview_playing_until_one_final_decode() {
+        let songs = harness::Songs::new("preview-rate", &[maps::basics()]);
+        let library = songs.entries();
+        let sample_rate = 8_000;
+        let engine = Engine::silent_for_tests(sample_rate);
+        write_music(&library[0], sample_rate);
+
+        let mut state = harness::state_with(harness::config(), library);
+        let mut now = Instant::now();
+        harness::ready(&mut state, &mut now);
+        state.open_preview();
+        state.audio = Some(engine);
+        state.preview.forget();
+        assert!(harness::wait_for(&mut state, &mut now, |s| {
+            s.preview.audio.as_ref().is_some_and(|song| song.full) && s.preview.ready(&s.library, 0)
+        }));
+        let original_job = state.preview.music_job.clone().unwrap();
+        let chart_path = songs.paths[0].clone();
+        let chart = std::fs::read(&chart_path).unwrap();
+        std::fs::remove_file(&chart_path).unwrap();
+
+        for expected in [1.05, 1.10, 1.15] {
+            now += Duration::from_millis(50);
+            harness::press(&mut state, KeyCode::BracketRight, now);
+            harness::frame(&mut state, now);
+            assert!((state.cfg.rate - expected).abs() < 1e-9);
+            assert!(
+                Arc::ptr_eq(state.preview.music_job.as_ref().unwrap(), &original_job),
+                "an intermediate rate started decoding"
+            );
+            assert_eq!(
+                state.preview.game_for(&state.library, 0).unwrap().rate(),
+                1.0
+            );
+        }
+        now += Duration::from_millis(149);
+        harness::frame(&mut state, now);
+        assert!(Arc::ptr_eq(
+            state.preview.music_job.as_ref().unwrap(),
+            &original_job
+        ));
+
+        // Hold the full decode so the audible time advances while the worker is pending.
+        let decode_turn = audio::prepare_alone().unwrap();
+        now += Duration::from_millis(1);
+        state.audio.as_ref().unwrap().stamp_for_tests(now, 3_000.0);
+        harness::frame(&mut state, now);
+        let final_job = state.preview.music_job.clone().unwrap();
+        assert!(!Arc::ptr_eq(&final_job, &original_job));
+        assert_eq!(
+            state.preview.game_for(&state.library, 0).unwrap().rate(),
+            1.0
+        );
+        now += Duration::from_millis(400);
+        state.audio.as_ref().unwrap().stamp_for_tests(now, 3_400.0);
+        drop(decode_turn);
+        assert!(harness::wait_for(&mut state, &mut now, |s| {
+            s.preview.is_idle()
+                && s.preview
+                    .cached_track(&s.library[0], 1.15, s.cfg.rate_keep_pitch)
+                    .is_some()
+        }));
+        assert!(Arc::ptr_eq(
+            state.preview.music_job.as_ref().unwrap(),
+            &final_job
+        ));
+        assert_eq!(
+            state.preview.game_for(&state.library, 0).unwrap().rate(),
+            1.15
+        );
+        assert!((state.preview.map.as_ref().unwrap().3.section - 460.0).abs() < 1e-9);
+        let resume = state.audio.as_ref().unwrap().start_ms_for_tests() * 1.15;
+        assert!(resume >= 3_399.9, "the audio jumped back to {resume} ms");
+
+        std::fs::write(chart_path, chart).unwrap();
+        now += Duration::from_millis(16);
+        harness::press(&mut state, KeyCode::BracketRight, now);
+        harness::frame(&mut state, now);
+        assert_eq!(
+            state.preview.game_for(&state.library, 0).unwrap().rate(),
+            1.15
+        );
+        harness::press(&mut state, KeyCode::Enter, now);
+        assert!(harness::wait_for(&mut state, &mut now, |s| s
+            .scene
+            .is_play()));
+        assert_eq!(state.game().unwrap().rate(), 1.20);
+    }
 
     /// Discord bug: a speed change in the paused fullscreen preview threw it back to 0:00 with
     /// no notes, and the new track played on behind the pause (paused, the music has no clock
     /// to carry on from).
     #[test]
     fn a_speed_change_while_held_keeps_the_preview_where_it_stood() {
-        let songs = crate::regression::harness::Songs::new(
-            "held-speed",
-            &[crate::regression::maps::basics()],
-        );
+        let songs = harness::Songs::new("held-speed", &[maps::basics()]);
         let library = songs.entries();
-        let map = beatmap::load(&library[0].path).expect("the chart");
-        let mut game = new_preview_game(&map, 1.1);
-        game.seek(5_000.0, None, 0.0);
-        let mut p = Preview {
-            seen: Some(0),
-            requested: Some(0),
-            requested_rate: (1.1, false),
-            held: true,
-            audio_active: true,
-            game: Some(game),
-            map: Some((0, map.clone(), Details::of(&map), difficulty::analyze(&map))),
-            ..Default::default()
-        };
+        let sample_rate = 8_000;
+        write_music(&library[0], sample_rate);
+        let engine = Engine::silent_for_tests(sample_rate);
+        let mut p = Preview::default();
         let mut now = Instant::now();
-        let update = |p: &mut Preview, now: Instant| {
-            p.update(now, &library, Some(0), None, true, true, 0.0, (1.05, false));
+        let update = |p: &mut Preview, now: Instant, rate| {
+            p.update(
+                now,
+                &library,
+                Some(0),
+                Some(&engine),
+                true,
+                true,
+                0.0,
+                (rate, false),
+            );
         };
-        update(&mut p, now);
-        assert_eq!(
-            p.resume_at,
-            Some(5_000.0),
-            "the music goes on from where it waits"
-        );
-        // The map is read again at the new speed; the notes stay where they stood.
-        for _ in 0..500 {
-            if p.requested_rate == (1.05, false) && p.game.is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            now += Duration::from_millis(10);
-            update(&mut p, now);
+        update(&mut p, now, 1.10);
+        while !p.is_idle() && now.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+            update(&mut p, Instant::now(), 1.10);
         }
-        assert!(p.game.is_some(), "the map read again");
-        assert_eq!(p.held_time(), Some(5_000.0), "still where it stood");
+        p.held = true;
+        engine.set_paused(true);
+        p.game_for(&library, 0)
+            .expect("initial preview")
+            .seek(5_000.0, None, 0.0);
+        now = Instant::now();
+        update(&mut p, now, 1.05);
+        assert_eq!(p.held_time(), Some(5_000.0));
+        now += RATE_DEBOUNCE;
+        update(&mut p, now, 1.05);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.is_idle() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            update(&mut p, now, 1.05);
+        }
+        let game = p.game_for(&library, 0).expect("preview at the new rate");
+        assert_eq!(game.rate(), 1.05);
+        assert_eq!(game.time(), 5_000.0);
+        assert!(engine.paused_for_tests());
     }
 }
 

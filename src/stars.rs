@@ -25,10 +25,6 @@ pub fn star_rating_played(
     logic::star_rating_played(&read(path)?, rate, mods, scroll_speed, seed, half_rule)
 }
 
-pub fn strain_curve(path: &Path, rate: f64, first_object_ms: f64) -> Option<(Vec<f64>, f64, f64)> {
-    logic::strain_curve(&read(path)?, rate, first_object_ms)
-}
-
 #[cfg(test)]
 pub fn star_rating_for(
     path: &Path,

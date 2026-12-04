@@ -423,6 +423,8 @@ pub struct Engine {
     volume: Arc<[AtomicU32; 3]>,
     pub rate: u32,
     pub description: String,
+    #[cfg(test)]
+    test_output: bool,
 }
 
 impl Engine {
@@ -472,7 +474,56 @@ impl Engine {
             volume,
             rate: opened.rate,
             description: opened.description,
+            #[cfg(test)]
+            test_output: false,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn silent_for_tests(rate: u32) -> Self {
+        let now = Instant::now();
+        Self {
+            stream: None,
+            stream_broken: Arc::default(),
+            callback_count: Arc::default(),
+            commands: Mutex::new(mpsc::channel().0),
+            playback: Mutex::new(PlaybackState::new(now)),
+            recovery: StreamRecovery::new(),
+            buffer_frames: 0,
+            stamp: Arc::new(Mutex::new(Stamp {
+                playing: false,
+                frame: 0,
+                at: now,
+                latency: Duration::ZERO,
+                reported: Duration::ZERO,
+                settled: false,
+                epoch: 0,
+            })),
+            epoch: AtomicU64::new(0),
+            volume: Arc::default(),
+            rate,
+            description: String::new(),
+            test_output: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stamp_for_tests(&self, now: Instant, ms: f64) {
+        let mut stamp = self.stamp.lock().unwrap();
+        stamp.playing = true;
+        stamp.at = now;
+        stamp.epoch = self.epoch.load(Ordering::Relaxed);
+        stamp.frame = (ms * f64::from(self.rate) / 1000.0).round() as i64;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_ms_for_tests(&self) -> f64 {
+        self.playback.lock().unwrap().anchor_frame as f64 * 1000.0 / f64::from(self.rate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paused_for_tests(&self) -> bool {
+        self.playback.lock().unwrap().paused
     }
 
     fn send(&self, cmd: Cmd) {
@@ -493,6 +544,10 @@ impl Engine {
     /// exponential backoff, preserving the active track, position, pause state and hitsounds.
     /// Returns true if a rebuild succeeded on this call.
     pub fn poll_recovery(&mut self, now: Instant) -> bool {
+        #[cfg(test)]
+        if self.test_output {
+            return false;
+        }
         let error_flagged = self.stream.is_none() || self.stream_broken.load(Ordering::Acquire);
         let callbacks = self.callback_count.load(Ordering::Relaxed);
         if !self.recovery.should_rebuild(now, error_flagged, callbacks) {
@@ -678,7 +733,10 @@ impl Engine {
     /// Song position (ms) audible at `now`. None while nothing plays, while the stream is broken
     /// or recovering, and until the callback has applied the last Play / Seek.
     pub fn position_ms(&self, now: Instant) -> Option<f64> {
-        if self.stream.is_none() || self.stream_broken.load(Ordering::Acquire) {
+        let has_output = self.stream.is_some();
+        #[cfg(test)]
+        let has_output = has_output || self.test_output;
+        if !has_output || self.stream_broken.load(Ordering::Acquire) {
             return None;
         }
         let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());

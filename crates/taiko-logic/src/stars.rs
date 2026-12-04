@@ -232,10 +232,17 @@ fn note_bits(mods: crate::mods::Mods) -> u32 {
 /// Combined skill strain per section, the map time the first section starts at, and the
 /// section length in map time — for the song select difficulty graph.
 pub fn strain_curve(map: &[u8], rate: f64, first_object_ms: f64) -> Option<(Vec<f64>, f64, f64)> {
-    let map = load(map)?;
+    strain_curve_loaded(&load(map)?, rate, first_object_ms)
+}
+
+pub fn strain_curve_loaded(
+    map: &Beatmap,
+    rate: f64,
+    first_object_ms: f64,
+) -> Option<(Vec<f64>, f64, f64)> {
     let s = Difficulty::new()
         .clock_rate(rate)
-        .strains_for_mode::<Taiko>(&map)
+        .strains_for_mode::<Taiko>(map)
         .ok()?;
     let at = |v: &Vec<f64>, i: usize| v.get(i).copied().unwrap_or(0.0);
     let n = s.color.len().max(s.stamina.len()).max(s.rhythm.len());
