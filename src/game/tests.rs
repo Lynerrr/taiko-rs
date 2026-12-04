@@ -783,22 +783,25 @@ fn a_pop_up_fake_slider_stands_by_its_length_and_fades_in() {
     assert!(popup(&fake(300.0, 0.78), 950.0, lane, 1.0, 387.0, 1.8, 1.0).is_none());
 }
 
-fn quiet_game(osu: &str) -> Play {
-    Play::new(testing::quiet_game(osu))
-}
-
 #[test]
-fn autoplay_sounds_are_heard_with_the_music_at_the_osu_note_time() {
-    // The test maps are not shifted on load: a .osu note at 1000 is at map time 1023; with an osu! offset of 0 and a latency of 30
-    // the clock's offset is -23 - 30, and the sound goes to song position 1000 all the same.
-    let osu = "osu file format v14\n\n[General]\nMode: 1\n\n[Difficulty]\nSliderMultiplier:1.4\nOverallDifficulty:5\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1023,1,0,0:0:0:0:\n";
-    let mut g = quiet_game(osu);
+fn autoplay_sounds_are_heard_with_the_music_at_the_pcm_note_time() {
+    let osu = "osu file format v14\n\n[General]\nMode: 1\n\n[Difficulty]\nSliderMultiplier:1.4\nOverallDifficulty:5\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n";
+    let map = beatmap::from_text(osu).unwrap();
+    let mut g = Play::new(Game::new(
+        map,
+        Arc::new(Track {
+            samples: Vec::new(),
+            rate: 1.0,
+            stream: None,
+        }),
+        None,
+    ));
     g.set_latency(30.0);
     g.set_offset(crate::config::play_offset_of(0.0, 30.0));
     g.put_at(950.0);
     let got = g.plan_auto_sounds(30.0 + AUTO_SOUND_LEAD_MS);
     assert_eq!(got.len(), 1);
-    assert!((got[0].0 - 1000.0).abs() < 1e-9, "{}", got[0].0);
+    assert!((got[0].0 - 1023.0).abs() < 1e-9, "{}", got[0].0);
 }
 
 /// The playfield of `map` drawn at map time `t`, with a skin's `sliderscorepoint` (so ticks

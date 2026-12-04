@@ -206,6 +206,7 @@ pub(super) fn render_loop(
             wanted,
             cap,
             held_cap,
+            compensate_vsync,
             refresh_hz,
             screen_since,
             surface,
@@ -247,6 +248,7 @@ pub(super) fn render_loop(
                 s.wanted_present(),
                 cap,
                 held_cap,
+                s.cfg.vsync_compensation,
                 s.refresh_hz,
                 s.scene_since,
                 surface,
@@ -322,7 +324,7 @@ pub(super) fn render_loop(
         let now = acquired;
         // With vsync the notes are drawn for this frame's place on the refresh grid; the game
         // itself (and judging) runs on the real clock.
-        let pace_shift_ms = if present == PresentChoice::Fifo && pace {
+        let pace_shift_ms = if present == PresentChoice::Fifo && pace && compensate_vsync {
             let t = pacer.frame_time(acquired, refresh_hz);
             if t >= acquired {
                 (t - acquired).as_secs_f64() * 1000.0

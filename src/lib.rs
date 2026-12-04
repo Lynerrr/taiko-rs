@@ -1204,6 +1204,20 @@ impl State {
         VSYNC_FRAMES * self.refresh_ms() + self.cfg.vsync_tune_ms
     }
 
+    fn visual_offset(&self) -> f64 {
+        let player_offset = if self.calibration_run() == Some(true) {
+            0.0
+        } else {
+            self.cfg.visual_offset_ms
+        };
+        let pace = if self.cfg.vsync_compensation && self.present == PresentChoice::Fifo {
+            self.pace_shift_ms
+        } else {
+            0.0
+        };
+        player_offset + self.vsync_lead() + pace
+    }
+
     /// The screen's refresh interval (ms): as the frames came with vsync, else as the window
     /// system says.
     fn refresh_ms(&self) -> f64 {
@@ -13902,9 +13916,7 @@ impl State {
             self.window_resized_at = None;
             self.cfg.save();
         }
-        // Notes are drawn this far ahead: the player's visual offset and, with vsync, the time
-        // until the frame is on screen.
-        let visual_offset = self.cfg.visual_offset_ms + self.vsync_lead() + self.pace_shift_ms;
+        let visual_offset = self.visual_offset();
         // The interface toggle: what it hides, while it's off.
         // The parts switched off in the interface editor are never there.
         let hidden = if self.cfg.interface_hidden {
