@@ -156,7 +156,11 @@ pub fn draw_verify(
                 false,
             ),
             (
-                tr!("Save new (Enter)", "保存 (Enter)", "Сохранить (Enter)"),
+                tr!(
+                    "Save new (Enter)",
+                    "新しい値を保存 (Enter)",
+                    "Сохранить новый (Enter)"
+                ),
                 Hit::Key(KeyCode::Enter),
                 true,
             ),

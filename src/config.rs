@@ -1869,7 +1869,11 @@ impl Config {
                     cfg.offset_latency_ms = v.parse().unwrap_or(cfg.offset_latency_ms)
                 }
                 "visual_offset_ms" => {
-                    cfg.visual_offset_ms = v.parse().unwrap_or(cfg.visual_offset_ms)
+                    cfg.visual_offset_ms = v
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite())
+                        .unwrap_or(cfg.visual_offset_ms)
                 }
                 "vsync_compensation" => cfg.vsync_compensation = v != "false",
                 "vsync_tune_ms" => {
@@ -2325,7 +2329,7 @@ impl Config {
     /// lines when they save: if one changes `offset_ms`, the next start notices (`read_offset`).
     fn offset_lines(&self) -> String {
         if self.offset_pending {
-            return format!("offset_ms = {}", self.offset_ms);
+            return format!("offset_ms = {}", self.offset_ms + 0.0);
         }
         format!(
             "# what offset is set by: osu (timed against the mixer) | sound\n\
@@ -2339,7 +2343,7 @@ impl Config {
              offset_ms = {}\n\
              offset_latency_ms = {}",
             self.offset_scale.name(),
-            self.offset_osu_ms,
+            self.offset_osu_ms + 0.0,
             self.offset_ms + 0.0,
             self.offset_latency_ms
         )

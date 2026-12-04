@@ -965,6 +965,7 @@
 "offset and UR line" = "偏移与 UR 参考线"
 "offset looks good: +1.2 +-3.4 ms (UR 95, 120 hits)" = "偏移合适：+1.2 ±3.4 ms（UR 95，120 次击打）"
 "offset looks good: {error:+.1} +-{margin:.1} ms ({stats}){building}" = "偏移合适：{error:+.1} ±{margin:.1} ms（{stats}）{building}"
+"offset set to {:+.0} ms" = "偏移已设为 {:+.0} 毫秒"
 "offset {:+.0} ms (all maps)" = "偏移 {:+.0} 毫秒（所有谱面）"
 "offset {:+.0} ms for all maps (was {was:+.0})" = "所有谱面的偏移已设为 {:+.0} 毫秒（原为 {was:+.0}）"
 "offsets of {n} maps reset" = "已重置 {n} 张谱面的偏移"

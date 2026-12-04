@@ -2666,6 +2666,15 @@ impl Game {
         self.recent_errors.clear();
     }
 
+    pub fn keep_hit_errors(&mut self, previous: &mut Self) {
+        std::mem::swap(&mut self.stats.errors, &mut previous.stats.errors);
+        std::mem::swap(
+            &mut self.stats.error_offsets,
+            &mut previous.stats.error_offsets,
+        );
+        std::mem::swap(&mut self.recent_errors, &mut previous.recent_errors);
+    }
+
     /// Handles a drum key (0 = left rim, 1 = left centre, 2 = right centre, 3 = right rim).
     pub fn press(&mut self, key: usize, at: Instant, audio: Option<&dyn Audio>, offset: f64) {
         let t = self.input_time(at, offset);

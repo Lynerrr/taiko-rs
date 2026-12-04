@@ -2086,3 +2086,213 @@ fn offset_calibration_keeps_the_loop_and_applies_only_on_save() {
     assert!((state.cfg.shown_offset() + 11.0).abs() < 0.001);
     assert_eq!(state.cfg.visual_offset_ms, 1.0);
 }
+
+#[test]
+fn offset_calibration_escape_discards_verify_adjustments() {
+    let mut cfg = harness::config();
+    cfg.calibration_bpm = 120.0;
+    cfg.master_volume = 1.0;
+    cfg.fx_volume = 0.5;
+    cfg.set_osu_offset(0.0);
+    let mut state = harness::state_with(cfg, Vec::new());
+    state.play_when_scanned = false;
+    let mut now = Instant::now();
+    harness::frame(&mut state, now);
+    state.start_calibration_as(false);
+    now = Instant::now();
+    harness::frame(&mut state, now);
+    let game = state.play.as_deref().unwrap();
+    let start = now - Duration::from_secs_f64(game.raw_time().max(0.0) / 1000.0);
+    let at = |ms| start + Duration::from_millis(ms);
+    let drum = state.cfg.keys[0];
+
+    for beat in 8..28 {
+        let press_time = at(beat * 500 + 12);
+        harness::press(&mut state, drum, press_time);
+        harness::frame(&mut state, press_time + Duration::from_millis(180));
+    }
+    harness::press(&mut state, KeyCode::Enter, at(14200));
+    let verify = harness::frame(&mut state, at(16100));
+    assert!(verify.texts.iter().any(|(_, text)| text == "VERIFY OFFSET"));
+
+    harness::press(&mut state, KeyCode::ArrowRight, at(16110));
+    state.modifiers_shift = true;
+    harness::press(&mut state, KeyCode::ArrowRight, at(16120));
+    state.modifiers_shift = false;
+    harness::frame(&mut state, at(16130));
+    assert!((state.play.as_deref().unwrap().offset() - 11.0).abs() < 0.001);
+
+    harness::press(&mut state, KeyCode::Escape, at(16140));
+    assert!(state.calibration_run().is_none());
+    assert!(state.play.is_none());
+    assert_eq!(state.cfg.shown_offset(), 0.0);
+    assert_eq!(state.cfg.visual_offset_ms, 0.0);
+}
+
+#[test]
+fn offset_calibration_drum_keys_take_precedence_over_hotkeys_but_clicks_work() {
+    let mut cfg = harness::config();
+    cfg.calibration_bpm = 120.0;
+    cfg.master_volume = 1.0;
+    cfg.fx_volume = 0.5;
+    cfg.set_osu_offset(0.0);
+    cfg.keys = [
+        KeyCode::KeyM,
+        KeyCode::KeyR,
+        KeyCode::Space,
+        KeyCode::ArrowRight,
+    ];
+    let mut state = harness::state_with(cfg, Vec::new());
+    state.play_when_scanned = false;
+    let mut now = Instant::now();
+    harness::frame(&mut state, now);
+    state.start_calibration_as(false);
+    now = Instant::now();
+    harness::frame(&mut state, now);
+    let game = state.play.as_deref().unwrap();
+    let start = now - Duration::from_secs_f64(game.raw_time().max(0.0) / 1000.0);
+    let at = |ms| start + Duration::from_millis(ms);
+
+    // Physical KeyM bound as a drum key hits the drum instead of toggling hitsounds.
+    harness::frame(&mut state, at(4000));
+    harness::press(&mut state, KeyCode::KeyM, at(4012));
+    harness::frame(&mut state, at(4100));
+    assert!(!state.play.as_deref().unwrap().mute_hits());
+    assert_eq!(state.play.as_deref().unwrap().stats().errors.len(), 1);
+
+    // Clicking the Hitsounds (M) UI button still toggles hitsounds.
+    let [x, y, w, h] = state
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::Key(KeyCode::KeyM))
+        .unwrap()
+        .rect;
+    let scale = f64::from(state.window_h / render::VIRTUAL_HEIGHT);
+    state.mouse = (
+        f64::from(x + w / 2.0) * scale,
+        f64::from(y + h / 2.0) * scale,
+    );
+    state.mouse_button(true, None);
+    state.mouse_button(false, None);
+    assert!(state.play.as_deref().unwrap().mute_hits());
+
+    // Measure 20 beats using drum keys (M, R, Space, ArrowRight).
+    for beat in 10..30 {
+        let key = state.cfg.keys[(beat as usize) % 4];
+        let press_time = at(beat * 500 + 12);
+        harness::press(&mut state, key, press_time);
+        harness::frame(&mut state, press_time + Duration::from_millis(180));
+    }
+    harness::press(&mut state, KeyCode::Enter, at(15200));
+    let verify = harness::frame(&mut state, at(16100));
+    assert!(verify.texts.iter().any(|(_, text)| text == "VERIFY OFFSET"));
+    let expected_offset = state.play.as_deref().unwrap().offset();
+
+    // Physical R, Space, ArrowRight bound as drums must not trigger Retry, A/B, or Offset nudge.
+    harness::press(&mut state, KeyCode::KeyR, at(16512));
+    harness::press(&mut state, KeyCode::Space, at(17012));
+    harness::press(&mut state, KeyCode::ArrowRight, at(17512));
+    let still_verify = harness::frame(&mut state, at(17600));
+    assert!(
+        still_verify
+            .texts
+            .iter()
+            .any(|(_, text)| text == "VERIFY OFFSET")
+    );
+    assert!((state.play.as_deref().unwrap().offset() - expected_offset).abs() < 0.001);
+
+    // Clicking the Retry (R) UI button still resets to Measure.
+    let [rx, ry, rw, rh] = state
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::Key(KeyCode::KeyR))
+        .unwrap()
+        .rect;
+    state.mouse = (
+        f64::from(rx + rw / 2.0) * scale,
+        f64::from(ry + rh / 2.0) * scale,
+    );
+    state.mouse_button(true, None);
+    state.mouse_button(false, None);
+    let back_to_measure = harness::frame(&mut state, at(17700));
+    assert!(
+        back_to_measure
+            .texts
+            .iter()
+            .any(|(_, text)| text == "MEASURE OFFSET")
+    );
+}
+
+#[test]
+fn offset_calibration_renew_chart_keeps_first_note_and_verify_ur() {
+    let mut cfg = harness::config();
+    cfg.calibration_bpm = 120.0;
+    cfg.master_volume = 1.0;
+    cfg.fx_volume = 0.5;
+    cfg.set_osu_offset(0.0);
+    let mut state = harness::state_with(cfg, Vec::new());
+    state.play_when_scanned = false;
+    let mut now = Instant::now();
+    harness::frame(&mut state, now);
+    state.start_calibration_as(false);
+    now = Instant::now();
+    harness::frame(&mut state, now);
+    let game = state.play.as_deref().unwrap();
+    let start = now - Duration::from_secs_f64(game.raw_time().max(0.0) / 1000.0);
+    let at = |ms| start + Duration::from_millis(ms);
+    let drum = state.cfg.keys[0];
+
+    // Hit 12 ms early so offset_delta is negative (play_offset <= 0).
+    for beat in 8..28 {
+        let press_time = at(beat * 500 - 12);
+        harness::press(&mut state, drum, press_time);
+        harness::frame(&mut state, press_time + Duration::from_millis(180));
+    }
+    harness::press(&mut state, KeyCode::Enter, at(14200));
+
+    // Cross the phrase boundary at 16000 ms slightly after the beat: time = 16005 - (-12) = 16017.
+    let verify = harness::frame(&mut state, at(16005));
+    assert!(verify.texts.iter().any(|(_, text)| text == "VERIFY OFFSET"));
+    assert!(state.play.as_deref().unwrap().offset() < 0.0);
+
+    // Beat 32 at 16000 ms must still be playable (not skipped by renew_chart).
+    harness::press(&mut state, drum, at(16008));
+    harness::frame(&mut state, at(16200));
+    assert_eq!(
+        state.play.as_deref().unwrap().stats().errors.len(),
+        1,
+        "first note of Verify phrase is preserved when play_offset <= 0"
+    );
+
+    // Record a few more hits in Verify to establish UR and hit-error bar history.
+    for (beat, delta) in [(33, -6_i64), (34, 8), (35, -4)] {
+        let t = (beat * 500 - 12 + delta) as u64;
+        harness::press(&mut state, drum, at(t));
+        harness::frame(&mut state, at(t + 100));
+    }
+    let before_span = state.play.as_deref().unwrap().span();
+    let before_errors = state.play.as_deref().unwrap().stats().errors.clone();
+    let before_recent = state.play.as_deref().unwrap().recent_errors().len();
+    assert!(before_errors.len() >= 4);
+    assert!(before_recent >= 4);
+
+    // Advance past the 56-beat renewal threshold in Verify.
+    let renew_ms = (before_span.1 - 500.0 * 1.5) as u64;
+    harness::frame(&mut state, at(renew_ms));
+    let game = state.play.as_deref().unwrap();
+    assert!(
+        game.span().1 > before_span.1,
+        "Verify chart renewed seamlessly (before={before_span:?}, after={:?})",
+        game.span()
+    );
+    assert_eq!(
+        game.stats().errors,
+        before_errors,
+        "Verify UR error history survives renew_chart"
+    );
+    assert_eq!(
+        game.recent_errors().len(),
+        before_recent,
+        "Verify hit-error bar history survives renew_chart"
+    );
+}

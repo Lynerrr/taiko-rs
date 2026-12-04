@@ -611,6 +611,7 @@ impl Engine {
         {
             let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
             p.track = None;
+            p.looping = false;
             p.paused = false;
         }
         self.send(Cmd::Stop);
@@ -987,6 +988,7 @@ impl Mixer {
                 self.pending.clear();
                 self.fade_next = None;
                 self.fade_in = (0, 0);
+                self.looping = false;
                 self.drop_outgoing();
                 if let Some(old) = self.track.take() {
                     let _ = self.garbage.send(Garbage::Track(old));
@@ -1678,6 +1680,26 @@ mod tests {
             looping: false,
         });
         assert_eq!(mixer.mix_music_frame(1.0, &mut 0, 0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn stop_clears_looping_state() {
+        let mut mixer = mixer();
+        let track = Arc::new(Track {
+            samples: vec![0.1, 0.1, 0.2, 0.2],
+            rate: 1.0,
+            stream: None,
+        });
+        mixer.apply(Cmd::Play {
+            track,
+            start_frame: 0,
+            base: 0,
+            looping: true,
+        });
+        assert!(mixer.looping);
+        mixer.apply(Cmd::Stop);
+        assert!(!mixer.looping);
+        assert!(mixer.track.is_none());
     }
 
     /// Runs the frames of a callback the way `render` does for sounds: the song frame each voice
@@ -2638,6 +2660,7 @@ pub(crate) fn metronome_beat_frames(rate: u32, beat_ms: f64) -> usize {
 }
 
 pub(crate) fn metronome(rate: u32, beat_frames: usize) -> Track {
+    let beat_frames = beat_frames.max(1);
     let sr = rate as f32;
     let mut samples = vec![0.0; beat_frames * crate::calibrate::PHRASE_BEATS as usize * 2];
     let sample_frames = ((sr * 0.090) as usize).min(beat_frames);

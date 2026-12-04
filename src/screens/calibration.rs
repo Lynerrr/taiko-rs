@@ -83,10 +83,12 @@ impl OffsetRun {
         } else {
             ((time - close_ms) / self.beat_ms).floor()
         } as i64;
-        if !early && self.checked_beat == beat {
-            return;
+        if !early {
+            if self.checked_beat == beat {
+                return;
+            }
+            self.checked_beat = beat;
         }
-        self.checked_beat = beat;
         let (beats, hits, estimate) = self.measure.window(beat, play_offset);
         self.clean_hits = hits;
         if early || beats == calibrate::MEASURE_BEATS {
@@ -126,8 +128,16 @@ impl OffsetRun {
         }
     }
 
-    fn renew_chart(&self, game: &mut Play, now: Instant, audio: Option<&dyn Audio>, offset: f64) {
+    fn renew_chart(
+        &self,
+        game: &mut Play,
+        now: Instant,
+        audio: Option<&dyn Audio>,
+        offset: f64,
+        keep_errors: bool,
+    ) {
         let time = game.raw_time() - offset;
+        let close_ms = game.windows().miss.min(self.beat_ms / 2.0);
         let phrase = f64::from(calibrate::PHRASE_BEATS);
         let first = (time / (self.beat_ms * phrase)).floor().max(0.0) * phrase;
         let mut map = beatmap::calibration_map(self.beat_ms, 0, CHART_BEATS);
@@ -139,7 +149,10 @@ impl OffsetRun {
             Mods::parse("NF"),
         ));
         next.continue_clock(game);
-        next.skip_to(time);
+        if keep_errors {
+            next.keep_hit_errors(game);
+        }
+        next.skip_to(time - close_ms);
         next.set_mute_hits(!self.hitsounds);
         next.view.show_hp = false;
         next.update(now, audio, offset);
@@ -297,9 +310,25 @@ impl Screen for Calibration {
         let enter = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
         if let Some(run) = &mut self.offset {
             let base = state.cfg.offset_ms;
+            if !state.clicked_key
+                && let Some(drum) = state.cfg.keys.iter().position(|&drum| drum == code)
+            {
+                if !repeat {
+                    run.press(
+                        game,
+                        calibrate::centre_key(drum),
+                        at,
+                        sound(&state.audio),
+                        base + run.offsets().0,
+                    );
+                }
+                return;
+            }
             if !repeat {
                 match (&mut run.phase, code) {
-                    (Phase::Measure | Phase::Pending { .. }, KeyCode::KeyM) => {
+                    (Phase::Measure | Phase::Pending { .. }, KeyCode::KeyM)
+                        if state.cfg.volumes().1 > 0.0 =>
+                    {
                         run.hitsounds = !run.hitsounds;
                         run.reset_measure(game.input_time(at, base));
                         game.set_mute_hits(!run.hitsounds);
@@ -350,30 +379,27 @@ impl Screen for Calibration {
                         },
                         _,
                     ) if enter => {
-                        let shown = state.cfg.shown_of_play(base + *offset_delta);
+                        let shown = state.cfg.shown_of_play(base + *offset_delta).round();
                         state.cfg.set_shown_offset(shown);
-                        state.cfg.visual_offset_ms += *visual_delta;
+                        state.cfg.visual_offset_ms =
+                            (state.cfg.visual_offset_ms + *visual_delta).clamp(-1000.0, 1000.0);
                         state.cfg.save();
                         self.leave(state);
                         state.refresh_play_offset();
+                        state.toast(tr!(
+                            "offset set to {:+.0} ms",
+                            "オフセットを{:+.0} msにしました",
+                            "смещение: {:+.0} мс";
+                            [state.cfg.shown_offset() + 0.0] []
+                        ));
                         return;
                     }
                     _ => {}
                 }
             }
-            if let Some(drum) = state.cfg.keys.iter().position(|&drum| drum == code) {
-                if !repeat {
-                    run.press(
-                        game,
-                        calibrate::centre_key(drum),
-                        at,
-                        sound(&state.audio),
-                        base + run.offsets().0,
-                    );
-                }
-                return;
-            }
-        } else if let Some(drum) = state.cfg.keys.iter().position(|&drum| drum == code) {
+        } else if !state.clicked_key
+            && let Some(drum) = state.cfg.keys.iter().position(|&drum| drum == code)
+        {
             if !repeat {
                 game.press(
                     calibrate::centre_key(drum),
@@ -417,12 +443,13 @@ impl Screen for Calibration {
                     visual_delta: 0.0,
                     original: false,
                 };
-                run.renew_chart(game, frame.now, audio, base + offset_delta);
+                run.renew_chart(game, frame.now, audio, base + offset_delta, false);
             } else if game.time() >= game.span().1 - run.beat_ms * 8.0
                 && ((game.time() / run.beat_ms).fract() >= 0.5
                     || game.time() >= game.span().1 - run.beat_ms * 2.0)
             {
-                run.renew_chart(game, frame.now, audio, base + run.offsets().0);
+                let keep_errors = matches!(run.phase, Phase::Verify { .. });
+                run.renew_chart(game, frame.now, audio, base + run.offsets().0, keep_errors);
             }
             match run.phase {
                 Phase::Measure | Phase::Pending { .. } => {
