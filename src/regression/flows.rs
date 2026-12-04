@@ -1946,3 +1946,143 @@ fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
     config::set_data_folder(None);
     let _ = std::fs::remove_dir_all(data);
 }
+
+#[test]
+fn offset_calibration_keeps_the_loop_and_applies_only_on_save() {
+    let mut cfg = harness::config();
+    cfg.calibration_bpm = 120.0;
+    cfg.master_volume = 1.0;
+    cfg.fx_volume = 0.5;
+    cfg.set_osu_offset(0.0);
+    let mut state = harness::state_with(cfg, Vec::new());
+    state.play_when_scanned = false;
+    state.auto = true;
+    let mut now = Instant::now();
+    harness::frame(&mut state, now);
+    state.start_calibration_as(false);
+    now = Instant::now();
+    harness::frame(&mut state, now);
+    let game = state.play.as_deref().unwrap();
+    let start = now - Duration::from_secs_f64(game.raw_time().max(0.0) / 1000.0);
+    let track = game.track().clone();
+    let at = |ms| start + Duration::from_millis(ms);
+    let drum = state.cfg.keys[0];
+    assert!(!game.mute_hits());
+
+    harness::frame(&mut state, at(3900));
+    harness::press(&mut state, KeyCode::KeyM, at(3900));
+    assert!(state.play.as_deref().unwrap().mute_hits());
+    let [x, y, w, h] = state
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::Key(KeyCode::KeyM))
+        .unwrap()
+        .rect;
+    let scale = f64::from(state.window_h / render::VIRTUAL_HEIGHT);
+    state.touch(
+        1,
+        TouchPhase::Started,
+        f64::from(x + w / 2.0) * scale,
+        f64::from(y + h / 2.0) * scale,
+        at(3950),
+        None,
+    );
+    assert_eq!(state.touch_flash, [None; 4]);
+    assert!(!state.play.as_deref().unwrap().mute_hits());
+    state.touch_used = false;
+    harness::frame(&mut state, at(4100));
+    assert!(
+        state.play.as_deref().unwrap().stats().errors.is_empty(),
+        "autoplay cannot calibrate"
+    );
+    let measure = harness::frame(&mut state, at(4200));
+    assert!(
+        measure
+            .texts
+            .iter()
+            .any(|(_, text)| text == "MEASURE OFFSET")
+    );
+    #[cfg(target_os = "linux")]
+    super::snapshot::assert_snapshot(
+        "calibration-measure",
+        &harness::screen(&measure, super::screens::VOLATILE),
+    );
+
+    harness::press(&mut state, KeyCode::Enter, at(4200));
+    harness::frame(&mut state, at(4300));
+    assert_eq!(state.play.as_deref().unwrap().offset(), 0.0);
+
+    // Start at beat 9: the first beat already passed while testing controls.
+    for beat in 9..29 {
+        let press_time = at(beat * 500 + 12);
+        harness::press(&mut state, drum, press_time);
+        harness::frame(&mut state, press_time + Duration::from_millis(180));
+    }
+    harness::press(&mut state, KeyCode::Enter, at(14200));
+    harness::frame(&mut state, at(15900));
+    assert_eq!(
+        state.play.as_deref().unwrap().offset(),
+        0.0,
+        "wait for the phrase"
+    );
+    harness::frame(&mut state, at(16100));
+    let verify = harness::frame(&mut state, at(16101));
+    assert!(verify.texts.iter().any(|(_, text)| text == "VERIFY OFFSET"));
+    let game = state.play.as_deref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(game.track(), &track));
+    assert!((game.offset() - 12.0).abs() < 0.001);
+    assert!(
+        game.stats().errors.is_empty(),
+        "verification starts with fresh stats"
+    );
+    assert_eq!(state.cfg.shown_offset(), 0.0, "verification is temporary");
+    #[cfg(target_os = "linux")]
+    super::snapshot::assert_snapshot(
+        "calibration-verify",
+        &harness::screen(&verify, super::screens::VOLATILE),
+    );
+
+    harness::press(&mut state, KeyCode::Tab, at(16101));
+    harness::frame(&mut state, at(16110));
+    assert_eq!(state.play.as_deref().unwrap().offset(), 0.0);
+    harness::press(&mut state, KeyCode::Space, at(16110));
+    harness::press(&mut state, KeyCode::ArrowRight, at(16120));
+    state.modifiers_shift = true;
+    harness::press(&mut state, KeyCode::ArrowRight, at(16130));
+    state.modifiers_shift = false;
+    harness::frame(&mut state, at(16140));
+    let game = state.play.as_deref().unwrap();
+    assert!((game.offset() - 11.0).abs() < 0.001);
+    assert_eq!(game.view.visual_offset, state.visual_offset() + 1.0);
+    assert_eq!(state.cfg.visual_offset_ms, 0.0);
+
+    harness::press(&mut state, KeyCode::KeyR, at(16140));
+    let measure = harness::frame(&mut state, at(16200));
+    assert!(
+        measure
+            .texts
+            .iter()
+            .any(|(_, text)| text == "MEASURE OFFSET")
+    );
+    assert_eq!(state.play.as_deref().unwrap().offset(), 0.0);
+    for beat in 33..61 {
+        let press_time = at(beat * 500 + 12);
+        harness::press(&mut state, drum, press_time);
+        harness::frame(&mut state, press_time + Duration::from_millis(180));
+    }
+    let verify = harness::frame(&mut state, at(32100));
+    assert!(verify.texts.iter().any(|(_, text)| text == "VERIFY OFFSET"));
+    let game = state.play.as_deref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(game.track(), &track));
+    assert!((game.offset() - 12.0).abs() < 0.001);
+
+    harness::press(&mut state, KeyCode::ArrowRight, at(32110));
+    state.modifiers_shift = true;
+    harness::press(&mut state, KeyCode::ArrowRight, at(32120));
+    state.modifiers_shift = false;
+    harness::press(&mut state, KeyCode::Enter, at(32130));
+    assert!(state.calibration_run().is_none());
+    assert!(state.play.is_none());
+    assert!((state.cfg.shown_offset() + 11.0).abs() < 0.001);
+    assert_eq!(state.cfg.visual_offset_ms, 1.0);
+}

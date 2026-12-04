@@ -813,20 +813,15 @@ fn assert_every_screen_fits() {
         margin_ms: 2.5,
         suggested_offset: -45.0,
     };
-    s.scene = screens::calibrate_done::CalibrateDone::scene(
-        estimate,
-        Box::new(SongSelect::scene()),
-        false,
-    );
-    check(&mut s, "calibration result", &mut out);
+    let game = s.play.as_deref().unwrap();
+    check_draw("calibration verification", &mut out, |canvas| {
+        calibrate::draw_verify(canvas, game, -12.0, 2.0, false);
+    });
     s.scene = SongSelect::scene();
     s.start_calibration_as(true);
     check(&mut s, "vsync calibration", &mut out);
-    s.scene = screens::calibrate_done::CalibrateDone::scene(
-        estimate,
-        Box::new(SongSelect::scene()),
-        true,
-    );
+    s.scene =
+        screens::calibrate_done::CalibrateDone::scene(estimate, Box::new(SongSelect::scene()));
     check(&mut s, "vsync calibration result", &mut out);
     s.scene = SongSelect::scene();
 

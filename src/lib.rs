@@ -7509,8 +7509,11 @@ impl State {
         }
         if phase == TouchPhase::Started && self.touch_drums() {
             let (vx, vy) = self.mouse_at(x, y);
-            if self.hit_at(vx, vy) == Some(hit::Hit::SkipIntro) {
-                self.click(hit::Hit::SkipIntro, window);
+            if let Some(hit) = self.hit_at(vx, vy)
+                && (hit == hit::Hit::SkipIntro
+                    || (self.calibration_run() == Some(false) && matches!(hit, hit::Hit::Key(_))))
+            {
+                self.click(hit, window);
                 return;
             }
             let col = (x / self.window_w.max(1.0) as f64 * 4.0)
@@ -8154,9 +8157,8 @@ impl State {
                 .readout_rect
                 .is_some_and(|r| vx >= r[0] && vx <= r[0] + r[2] && vy >= r[1] && vy <= r[1] + r[3])
             {
-                // Clicking the resolution readout opens the preset list; single-player pauses
-                // first (a multiplayer match keeps running).
-                if (self.scene.is_play() || self.calibration_run().is_some())
+                // A solo song pauses for the preset list. Offset verification keeps its loop.
+                if (self.scene.is_play() || self.calibration_run() == Some(true))
                     && let Some(game) = self.play.as_deref_mut()
                 {
                     game.pause(sound(&self.audio));

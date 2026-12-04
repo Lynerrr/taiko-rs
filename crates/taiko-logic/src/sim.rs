@@ -2650,9 +2650,25 @@ impl Game {
         }
     }
 
+    pub fn input_time(&self, at: Instant, offset: f64) -> f64 {
+        self.speed.map(self.clock.at(at) - offset)
+    }
+
+    /// Keeps the running audio clock when replacing a calibration chart over the same loop.
+    pub fn continue_clock(&mut self, previous: &mut Self) {
+        std::mem::swap(&mut self.clock, &mut previous.clock);
+        self.raw_time = previous.raw_time;
+    }
+
+    pub fn clear_hit_errors(&mut self) {
+        self.stats.errors.clear();
+        self.stats.error_offsets.clear();
+        self.recent_errors.clear();
+    }
+
     /// Handles a drum key (0 = left rim, 1 = left centre, 2 = right centre, 3 = right rim).
     pub fn press(&mut self, key: usize, at: Instant, audio: Option<&dyn Audio>, offset: f64) {
-        let t = self.speed.map(self.clock.at(at) - offset);
+        let t = self.input_time(at, offset);
         self.offset = offset;
         self.press_time(key, t, audio);
     }

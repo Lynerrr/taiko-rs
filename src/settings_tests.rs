@@ -1085,26 +1085,7 @@ fn calibrating_from_the_guide_comes_back_to_it() {
             .screen_is::<crate::screens::calibration::Calibration>()
     );
     assert_eq!(s.guide.page, None, "not over the calibration");
-    // Its results, as they really end: out the way the player leaves them.
-    let estimate = calibrate::Estimate {
-        hits: 40,
-        error_ms: 3.0,
-        ur: 90.0,
-        margin_ms: 2.0,
-        suggested_offset: 12.0,
-    };
-    let Some(back) = s
-        .scene
-        .screen_mut::<crate::screens::calibration::Calibration>()
-        .map(|run| run.take_back())
-    else {
-        unreachable!()
-    };
-    s.scene = screens::calibrate_done::CalibrateDone::scene(estimate, back, false);
-    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    assert_eq!(s.guide.page, None, "not over its results either");
-    s.leave_calibration(true);
-    assert_eq!(s.cfg.offset_osu_ms, 12.0);
+    s.key(KeyCode::Escape, false, None, Instant::now(), None);
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert_eq!(
         s.guide.page,
@@ -1336,34 +1317,24 @@ fn vsync_calibration_is_by_sight_in_vsync_and_sets_the_fine_tune() {
 }
 
 #[test]
-fn calibrating_by_ear_shows_no_notes_and_nothing_about_the_hits() {
+fn calibrating_by_ear_shows_no_directional_feedback_and_respects_muted_fx() {
     let mut s = layout_tests::state();
+    s.play_when_scanned = false;
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    s.cfg.fx_volume = 0.0;
     s.start_calibration_as(false);
-    let (true, Some(game)) = (s.calibration_run().is_some(), s.play.as_deref_mut()) else {
-        unreachable!()
-    };
-    assert!(
-        game.mute_hits(),
-        "your own hitsounds would be something to sync to"
-    );
-    // 20 hits, all 37 ms early, well into the song.
-    game.stats_mut().errors = vec![-37.0; 20];
-    let at = game.map().notes[10].time;
-    game.put_at(at);
+    assert!(s.play.as_deref().unwrap().mute_hits());
     let mut c = Canvas {
         audit: true,
         ..Canvas::default()
     };
-    calibrate::draw_by_ear(&mut c, game);
+    s.build_frame(&mut c, Instant::now(), 853.3);
     let texts: Vec<&str> = c.texts.iter().map(|(_, t)| t.as_str()).collect();
-    assert!(!texts.is_empty());
-    for t in &texts {
+    assert!(texts.contains(&"MEASURE OFFSET"));
+    for text in texts {
         assert!(
-            !t.contains("37")
-                && !t.contains("early")
-                && !t.contains("late")
-                && !t.contains("suggest"),
-            "{t:?} tells how the hits went"
+            !text.contains("early") && !text.contains("late") && !text.contains("UR "),
+            "{text:?}"
         );
     }
 }

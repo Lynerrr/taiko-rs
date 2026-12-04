@@ -1,0 +1,10 @@
+text  343,70   MEASURE OFFSET
+text  281,160  Hit once per beat
+text  370,213  0 clean hits
+text  247,416  Hitsounds on (M)
+text  392,416  Verify (Enter)
+text  524,416  Cancel (Esc)
+text  708,468  1920x1080 (full screen)
+hit   233,410   138x20   Key(KeyM)
+hit   378,410   124x20   Key(Enter)
+hit   510,410   110x20   Key(Escape)

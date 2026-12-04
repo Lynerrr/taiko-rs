@@ -1913,7 +1913,12 @@ impl Config {
                 }
                 "rate_keep_pitch" => cfg.rate_keep_pitch = v != "false",
                 "calibration_bpm" => {
-                    cfg.calibration_bpm = v.parse::<f64>().unwrap_or(120.0).clamp(60.0, 240.0)
+                    cfg.calibration_bpm = v
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|bpm| bpm.is_finite())
+                        .unwrap_or(120.0)
+                        .clamp(60.0, 240.0)
                 }
                 "audio_buffer" => {
                     cfg.audio_buffer = v.parse::<u32>().unwrap_or(cfg.audio_buffer).clamp(32, 4096)

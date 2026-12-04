@@ -1,0 +1,12 @@
+text  349,70   VERIFY OFFSET
+text  175,100  New (B)   Offset -12.0 ms   Visual +0.0 ms   UR 0
+text  198,366  ← / → Offset by 1 ms    Shift + ← / → Visual by 1 ms
+text  215,416  A/B (Tab)
+text  313,416  Retry (R)
+text  410,416  Save new (Enter)
+text  556,416  Cancel (Esc)
+text  708,468  1920x1080 (full screen)
+hit   201,410    90x20   Key(Tab)
+hit   299,410    90x20   Key(KeyR)
+hit   396,410   138x20   Key(Enter)
+hit   542,410   110x20   Key(Escape)
