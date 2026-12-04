@@ -1,4 +1,4 @@
-//! The offset calibration's result: what was measured, the offset it suggests, and keys to
+//! The VSync calibration result: what was measured, the offset it suggests, and keys to
 //! take it (Enter), leave it (Esc), go again (R) or change the click's tempo (Left/Right).
 
 use super::screen::{Frame, Key, Screen};
@@ -9,36 +9,22 @@ pub(crate) struct CalibrateDone {
     pub(crate) estimate: calibrate::Estimate,
     /// Where calibrating was started from, and goes back to.
     pub(crate) back: Box<Scene>,
-    /// It was the vsync compensation's (by sight), not the offset's (by ear).
-    pub(crate) vsync: bool,
 }
 
 impl CalibrateDone {
     /// The result screen of a run, as a scene.
-    pub(crate) fn scene(estimate: calibrate::Estimate, back: Box<Scene>, vsync: bool) -> Scene {
-        Scene::Other(Box::new(CalibrateDone {
-            estimate,
-            back,
-            vsync,
-        }))
+    pub(crate) fn scene(estimate: calibrate::Estimate, back: Box<Scene>) -> Scene {
+        Scene::Other(Box::new(CalibrateDone { estimate, back }))
     }
 
     /// Goes back to where calibrating was started from; with `apply`, the suggestion is taken.
     pub(crate) fn leave(self, state: &mut State, apply: bool) {
         state.stop_audio();
-        let CalibrateDone {
-            estimate,
-            back,
-            vsync,
-        } = self;
-        if apply && vsync {
+        let CalibrateDone { estimate, back } = self;
+        if apply {
             state.cfg.vsync_tune_ms = estimate.suggested_offset.clamp(-200.0, 200.0);
             state.cfg.save();
             state.toast(tr!("vsync compensation fine tune set to {:+.0} ms", "垂直同期の補正の微調整を{:+.0} msにしました", "точная компенсация vsync: {:+.0} мс"; [state.cfg.vsync_tune_ms] []));
-        } else if apply {
-            state.cfg.set_shown_offset(estimate.suggested_offset);
-            state.cfg.save();
-            state.toast(tr!("offset set to {:+.0} ms", "オフセットを{:+.0} msにしました", "смещение: {:+.0} мс"; [estimate.suggested_offset] []));
         }
         state.scene = *back;
     }
@@ -48,7 +34,6 @@ impl CalibrateDone {
         CalibrateDone {
             estimate: self.estimate,
             back: std::mem::replace(&mut self.back, Box::new(SongSelect::scene())),
-            vsync: self.vsync,
         }
     }
 }
@@ -99,9 +84,8 @@ impl Screen for CalibrateDone {
             KeyCode::Escape => self.take().leave(state, false),
             KeyCode::KeyR => {
                 // Again, the same kind, going back to the same place in the end.
-                let vsync = self.vsync;
                 state.scene = *self.take().back;
-                state.start_calibration_as(vsync);
+                state.start_calibration_as(true);
             }
             KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                 let step = if code == KeyCode::ArrowRight {
@@ -121,17 +105,11 @@ impl Screen for CalibrateDone {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, _frame: &Frame) -> Option<Scene> {
-        let current = if self.vsync {
-            state.cfg.vsync_tune_ms
-        } else {
-            state.cfg.shown_offset()
-        };
-        calibrate::draw_result(
+        calibrate::draw_vsync_result(
             canvas,
             &self.estimate,
-            current,
+            state.cfg.vsync_tune_ms,
             state.cfg.calibration_bpm,
-            self.vsync,
         );
         None
     }

@@ -122,7 +122,7 @@ pub enum Item {
     Guide,
     CheckUpdates,
     UpdateChannel,
-    /// What the global offset is set by: osu!'s universal offset or the sound.
+    /// Which audio position the global offset is relative to.
     OffsetScale,
     Update,
     /// Opens what's new.
@@ -957,14 +957,14 @@ impl Item {
                 "Для всех карт. Плюс сдвигает ноты раньше, так что уменьшите, если бьёте поздно. В песне - / + (и O) задают смещение этой карты сверху. Где ноль, зависит от шкалы смещения ниже."
             ),
             Item::OffsetScale => tr!(
-                "osu!: 0 is osu!'s, so an osu! universal offset carries over as it is. By sound: 0 is hitting exactly when you hear the note (the audio latency is taken off), and the number is how far ahead of the sound you hit. Switching keeps your timing as it is.",
-                "osu!: 0はosu!と同じなので、osu!のユニバーサルオフセットをそのまま使えます。音基準: 0は音が聞こえた瞬間に叩くこと (音声の遅延は差し引き済み) で、値は音よりどれだけ早く叩くかです。切り替えてもタイミングは変わりません。",
-                "osu!: ноль как в osu!, так что универсальное смещение оттуда подходит как есть. По звуку: ноль — удар ровно в момент, когда слышите ноту (задержка звука уже учтена), а число — на сколько раньше звука вы бьёте. При переключении тайминг не меняется."
+                "osu!: follows the audio position being mixed. By sound: follows the estimated position you hear. Positive values bring notes earlier on both scales. Switching preserves your current timing.",
+                "osu!: ミキサーが処理中の音声位置が基準。音基準: 聞こえている音声の推定位置が基準。どちらもプラスでノーツが早くなります。切り替えても現在のタイミングは変わりません。",
+                "osu!: отсчёт от позиции аудио в микшере. По звуку: отсчёт от позиции, которую вы слышите с учётом задержки вывода. На обеих шкалах плюс сдвигает ноты раньше. Переключение сохраняет текущий тайминг."
             ),
             Item::Calibrate => tr!(
-                "Enter: hit along to a click track by ear, with no notes to watch; it measures and sets your offset.",
-                "Enter: ノーツなしのクリック音に耳だけで合わせて叩き、オフセットを測って設定します。",
-                "Enter: бейте под метроном на слух, нот на экране нет; игра измерит и выставит смещение."
+                "Enter: measure your offset by ear, then check and fine-tune it on the playfield.",
+                "Enter: 耳で合わせてオフセットを測定し、プレイ画面で確認して微調整します。",
+                "Enter: замерьте смещение на слух, затем проверьте и подстройте его на дорожке."
             ),
             Item::CalibrationBpm => tr!(
                 "Tempo of the calibration click track. Pick one close to the maps you play.",

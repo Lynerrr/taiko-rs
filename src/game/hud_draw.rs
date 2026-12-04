@@ -787,7 +787,7 @@ impl Play {
     }
 
     /// The hit error meter around (`cx`, `my`).
-    pub(super) fn draw_hit_error(&self, c: &mut Canvas, t: f64, cx: f32, my: f32) {
+    pub(crate) fn draw_hit_error(&self, c: &mut Canvas, t: f64, cx: f32, my: f32) {
         let scale = 150.0 / self.game.windows().miss as f32;
         let wnd = |ms: f64| ms as f32 * scale;
         c.round_rect(

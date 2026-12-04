@@ -19,11 +19,12 @@ show_playfield_size = false
 saved_presets = 1600x900, 1024x768
 # where each playfield size was last put: WxH@x/y (fractions of the screen)
 preset_spots = 1600x900@0.1000/0.2000
-# what offset is set by: osu (0 is osu!'s, the output latency counts as there) | sound
+# what offset is set by: osu (timed against the mixer) | sound
 # (0 is hitting exactly on the sound you hear, the latency is taken off)
 offset_scale = sound
+offset_version = 2
 # the global offset on the osu! scale: positive brings the notes earlier
-offset = 10
+offset = 33
 # the same for older versions of the game (positive shifts the notes later), worked out with
 # the output latency below; if it is changed there, the new value is the one used
 offset_ms = -50

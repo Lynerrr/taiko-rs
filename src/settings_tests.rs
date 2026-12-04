@@ -857,7 +857,7 @@ fn a_maps_offset_goes_by_with_its_song_and_the_global_one_doesnt() {
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     s.scene = SongSelect::scene();
     s.cfg.mods = Mods::NONE;
-    s.cfg.set_osu_offset(2.0);
+    s.cfg.set_osu_offset(25.0);
     assert_eq!(s.cfg.offset_ms, -25.0);
     let entry = s.select.selected().expect("a map");
     // The osu! way: -30 takes this map's notes 30 ms later.
@@ -1085,26 +1085,7 @@ fn calibrating_from_the_guide_comes_back_to_it() {
             .screen_is::<crate::screens::calibration::Calibration>()
     );
     assert_eq!(s.guide.page, None, "not over the calibration");
-    // Its results, as they really end: out the way the player leaves them.
-    let estimate = calibrate::Estimate {
-        hits: 40,
-        error_ms: 3.0,
-        ur: 90.0,
-        margin_ms: 2.0,
-        suggested_offset: 12.0,
-    };
-    let Some(back) = s
-        .scene
-        .screen_mut::<crate::screens::calibration::Calibration>()
-        .map(|run| run.take_back())
-    else {
-        unreachable!()
-    };
-    s.scene = screens::calibrate_done::CalibrateDone::scene(estimate, back, false);
-    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    assert_eq!(s.guide.page, None, "not over its results either");
-    s.leave_calibration(true);
-    assert_eq!(s.cfg.offset_osu_ms, 12.0);
+    s.key(KeyCode::Escape, false, None, Instant::now(), None);
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert_eq!(
         s.guide.page,
@@ -1296,55 +1277,64 @@ fn vsync_lead_goes_by_the_refresh_the_frames_came_at() {
 }
 
 #[test]
+fn disabling_vsync_compensation_excludes_the_pace_shift() {
+    let mut s = layout_tests::state();
+    s.present = PresentChoice::Fifo;
+    s.pace_shift_ms = 4.0;
+    s.cfg.visual_offset_ms = 7.0;
+    assert_eq!(s.visual_offset(), 7.0 + s.vsync_lead() + 4.0);
+    s.cfg.vsync_compensation = false;
+    assert_eq!(s.visual_offset(), 7.0);
+}
+
+#[test]
 fn vsync_calibration_is_by_sight_in_vsync_and_sets_the_fine_tune() {
     let mut s = layout_tests::state();
-    s.cfg.set_osu_offset(-35.0);
+    s.play_when_scanned = false;
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    s.cfg.set_osu_offset(-12.0);
     s.cfg.vsync_tune_ms = 3.0;
+    s.cfg.visual_offset_ms = 25.0;
+    s.present = PresentChoice::Fifo;
     s.start_calibration_as(true);
     assert!(
         s.calibration_run() == Some(true),
         "not calibrating by sight"
     );
     assert_eq!(s.wanted_present(), PresentChoice::Fifo);
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let expected_visual_offset = s.vsync_lead();
     let (true, Some(game)) = (s.calibration_run().is_some(), s.play.as_deref_mut()) else {
         unreachable!()
     };
+    assert_eq!(game.view.visual_offset, expected_visual_offset);
     // Hit 8 ms late by sight on average: the frames show 8 ms later than the fine tune assumes.
     game.stats_mut().errors = vec![8.0; 20];
     s.finish_calibration();
     s.leave_calibration(true);
     assert_eq!((s.cfg.vsync_tune_ms, s.cfg.offset_ms), (11.0, 12.0));
+    assert_eq!(s.cfg.visual_offset_ms, 25.0);
 }
 
 #[test]
-fn calibrating_by_ear_shows_no_notes_and_nothing_about_the_hits() {
+fn calibrating_by_ear_shows_no_directional_feedback_and_respects_muted_fx() {
     let mut s = layout_tests::state();
+    s.play_when_scanned = false;
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    s.cfg.fx_volume = 0.0;
     s.start_calibration_as(false);
-    let (true, Some(game)) = (s.calibration_run().is_some(), s.play.as_deref_mut()) else {
-        unreachable!()
-    };
-    assert!(
-        game.mute_hits(),
-        "your own hitsounds would be something to sync to"
-    );
-    // 20 hits, all 37 ms early, well into the song.
-    game.stats_mut().errors = vec![-37.0; 20];
-    let at = game.map().notes[10].time;
-    game.put_at(at);
+    assert!(s.play.as_deref().unwrap().mute_hits());
     let mut c = Canvas {
         audit: true,
         ..Canvas::default()
     };
-    calibrate::draw_by_ear(&mut c, game);
+    s.build_frame(&mut c, Instant::now(), 853.3);
     let texts: Vec<&str> = c.texts.iter().map(|(_, t)| t.as_str()).collect();
-    assert!(!texts.is_empty());
-    for t in &texts {
+    assert!(texts.contains(&"MEASURE OFFSET"));
+    for text in texts {
         assert!(
-            !t.contains("37")
-                && !t.contains("early")
-                && !t.contains("late")
-                && !t.contains("suggest"),
-            "{t:?} tells how the hits went"
+            !text.contains("early") && !text.contains("late") && !text.contains("UR "),
+            "{text:?}"
         );
     }
 }
@@ -3213,15 +3203,15 @@ fn a_config_from_before_plays_as_it_did_until_the_latency_is_known_then_without_
     s.apply_latency(40.0, false);
     s.refresh_play_offset();
     assert_eq!((s.cfg.offset_pending, s.play_offset), (true, -25.0 + own));
-    // Settled at 32 ms: -25 played here is -30 in osu!, and plays the same.
+    // Settled at 32 ms: -25 played here is -7 on the osu! scale, and plays the same.
     s.apply_latency(32.0, true);
     s.refresh_play_offset();
-    assert_eq!((s.cfg.offset_pending, s.cfg.offset_osu_ms), (false, -30.0));
+    assert_eq!((s.cfg.offset_pending, s.cfg.offset_osu_ms), (false, -7.0));
     assert_eq!(s.play_offset, -25.0 + own, "no jump");
     // The latency changing later keeps the osu! offset and moves the play one.
     s.apply_latency(37.0, true);
     s.refresh_play_offset();
-    assert_eq!((s.cfg.offset_osu_ms, s.play_offset), (-30.0, -30.0 + own));
+    assert_eq!((s.cfg.offset_osu_ms, s.play_offset), (-7.0, -30.0 + own));
 }
 
 #[test]
@@ -3239,7 +3229,7 @@ fn a_new_players_offset_is_osus_zero_and_plus_brings_the_notes_earlier() {
     let entry = s.select.selected().expect("a map");
     let own = s.map_offset(Some(entry));
     let before = s.play_offset;
-    assert_eq!(before, -23.0 - 20.0 + own);
+    assert_eq!(before, -20.0 + own);
     // The settings step and the in-play + both raise it, and the notes come earlier.
     s.adjust_setting(Item::Offset, 1, None);
     s.refresh_play_offset();
@@ -3268,7 +3258,7 @@ fn the_offset_scale_setting_switches_the_number_not_the_timing() {
     s.cfg.mods = Mods::NONE;
     s.cfg.rate = 1.0;
     s.apply_latency(7.0, true);
-    s.cfg.set_osu_offset(-20.0);
+    s.cfg.set_osu_offset(3.0);
     s.refresh_play_offset();
     let before = s.play_offset;
     assert_eq!(s.setting_value(Item::OffsetScale), "osu!");

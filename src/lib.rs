@@ -1204,6 +1204,20 @@ impl State {
         VSYNC_FRAMES * self.refresh_ms() + self.cfg.vsync_tune_ms
     }
 
+    fn visual_offset(&self) -> f64 {
+        let player_offset = if self.calibration_run() == Some(true) {
+            0.0
+        } else {
+            self.cfg.visual_offset_ms
+        };
+        let pace = if self.cfg.vsync_compensation && self.present == PresentChoice::Fifo {
+            self.pace_shift_ms
+        } else {
+            0.0
+        };
+        player_offset + self.vsync_lead() + pace
+    }
+
     /// The screen's refresh interval (ms): as the frames came with vsync, else as the window
     /// system says.
     fn refresh_ms(&self) -> f64 {
@@ -7495,8 +7509,11 @@ impl State {
         }
         if phase == TouchPhase::Started && self.touch_drums() {
             let (vx, vy) = self.mouse_at(x, y);
-            if self.hit_at(vx, vy) == Some(hit::Hit::SkipIntro) {
-                self.click(hit::Hit::SkipIntro, window);
+            if let Some(hit) = self.hit_at(vx, vy)
+                && (hit == hit::Hit::SkipIntro
+                    || (self.calibration_run() == Some(false) && matches!(hit, hit::Hit::Key(_))))
+            {
+                self.click(hit, window);
                 return;
             }
             let col = (x / self.window_w.max(1.0) as f64 * 4.0)
@@ -8140,9 +8157,8 @@ impl State {
                 .readout_rect
                 .is_some_and(|r| vx >= r[0] && vx <= r[0] + r[2] && vy >= r[1] && vy <= r[1] + r[3])
             {
-                // Clicking the resolution readout opens the preset list; single-player pauses
-                // first (a multiplayer match keeps running).
-                if (self.scene.is_play() || self.calibration_run().is_some())
+                // A solo song pauses for the preset list. Offset verification keeps its loop.
+                if (self.scene.is_play() || self.calibration_run() == Some(true))
                     && let Some(game) = self.play.as_deref_mut()
                 {
                     game.pause(sound(&self.audio));
@@ -13902,9 +13918,7 @@ impl State {
             self.window_resized_at = None;
             self.cfg.save();
         }
-        // Notes are drawn this far ahead: the player's visual offset and, with vsync, the time
-        // until the frame is on screen.
-        let visual_offset = self.cfg.visual_offset_ms + self.vsync_lead() + self.pace_shift_ms;
+        let visual_offset = self.visual_offset();
         // The interface toggle: what it hides, while it's off.
         // The parts switched off in the interface editor are never there.
         let hidden = if self.cfg.interface_hidden {

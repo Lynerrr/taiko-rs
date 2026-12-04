@@ -861,11 +861,18 @@ impl Screen for PlayScreen {
                                     .as_ref()
                                     .map(|a| a.latencies_ms())
                                     .unwrap_or_default();
+                                let pace = if state.cfg.vsync_compensation
+                                    && state.present == PresentChoice::Fifo
+                                {
+                                    state.pace_shift_ms
+                                } else {
+                                    0.0
+                                };
                                 Some(online::PlayTiming {
                                     os: std::env::consts::OS.into(),
                                     present: state.present.name().into(),
                                     offset_ms: state.play_offset,
-                                    visual_lead_ms: frame.visual_offset - state.pace_shift_ms,
+                                    visual_lead_ms: frame.visual_offset - pace,
                                     latency_ms,
                                     reported_latency_ms,
                                 })

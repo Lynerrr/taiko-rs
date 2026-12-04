@@ -728,14 +728,14 @@ pub struct Config {
     pub language: crate::lang::Lang,
     /// Empty selects the original pixel font; otherwise an installed family name.
     pub ui_font: String,
-    /// The global offset as osu! has it (its universal offset): positive brings the notes
+    /// The global offset on the osu! scale: positive brings the notes
     /// earlier. On `OffsetScale::Osu` this is what the player sets and `offset_ms` follows from
     /// it; on `Sound` it follows from `offset_ms`. What the player sees is `shown_offset`.
     pub offset_osu_ms: f64,
     /// Which scale the player sets the global offset on, and so which of the two stays put when
     /// the output latency changes.
     pub offset_scale: OffsetScale,
-    /// The same offset the way the clock takes it, `-offset_osu_ms - OSU_TIMING_MS - latency`:
+    /// The same offset the way the clock takes it, `-offset_osu_ms - latency`:
     /// positive when your audio reaches you late, notes are shifted later by this much. Kept up
     /// to date by `sync_offset` (`set_latency` follows the output latency). While
     /// `offset_pending` it is the player's old setting, played as it was.
@@ -1011,8 +1011,7 @@ pub struct Config {
 /// What the global offset is set by (`Config::offset_scale`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OffsetScale {
-    /// osu!'s universal offset: the same number as there, and like there the output latency
-    /// counts: when it changes, the notes move with the audio stream, not with what you hear.
+    /// Uses the mixer's position, so the output latency follows the audio stream.
     #[default]
     Osu,
     /// 0 is hitting exactly when the sound reaches you, the output latency taken off; the number
@@ -1035,17 +1034,15 @@ impl OffsetScale {
     }
 }
 
-/// The play offset (what the clock subtracts, `Config::offset_ms`) that feels like osu!'s
-/// universal offset `osu` when the clock also takes `latency` ms of output latency off. osu! adds
-/// its offset to a clock with no latency taken off and plays maps as they are, where here maps
-/// from .osu files are shifted `OSU_TIMING_MS` later and the offset is subtracted.
+const OFFSET_VERSION: u32 = 2;
+
+/// The offset subtracted from the audible clock to judge on the mixer's timeline.
 pub fn play_offset_of(osu: f64, latency: f64) -> f64 {
-    -osu - crate::beatmap::OSU_TIMING_MS - latency
+    -osu - latency
 }
 
-/// The osu! universal offset a play offset `play` feels like (`play_offset_of` the other way).
 pub fn osu_offset_of(play: f64, latency: f64) -> f64 {
-    -play - crate::beatmap::OSU_TIMING_MS - latency
+    -play - latency
 }
 
 impl Default for Config {
@@ -1840,6 +1837,7 @@ impl Config {
         // The offset is worked out after the lines: `offset` and `offset_latency_ms` can come in
         // any order, and `offset_ms` may have been changed by an older build.
         let (mut old_offset, mut new_offset) = (None, None);
+        let mut offset_version = 1;
         let mut osu_scroll_speed = false;
         let mut legacy_menu = None;
         for line in text.lines() {
@@ -1852,13 +1850,30 @@ impl Config {
             };
             let (k, v) = (k.trim(), v.trim());
             match k {
-                "offset_ms" => old_offset = v.parse::<f64>().ok().or(old_offset),
-                "offset" => new_offset = v.parse::<f64>().ok().or(new_offset),
+                "offset_ms" => {
+                    old_offset = v
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite())
+                        .or(old_offset)
+                }
+                "offset" => {
+                    new_offset = v
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite())
+                        .or(new_offset)
+                }
+                "offset_version" => offset_version = v.parse().unwrap_or(offset_version),
                 "offset_latency_ms" => {
                     cfg.offset_latency_ms = v.parse().unwrap_or(cfg.offset_latency_ms)
                 }
                 "visual_offset_ms" => {
-                    cfg.visual_offset_ms = v.parse().unwrap_or(cfg.visual_offset_ms)
+                    cfg.visual_offset_ms = v
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite())
+                        .unwrap_or(cfg.visual_offset_ms)
                 }
                 "vsync_compensation" => cfg.vsync_compensation = v != "false",
                 "vsync_tune_ms" => {
@@ -1902,7 +1917,12 @@ impl Config {
                 }
                 "rate_keep_pitch" => cfg.rate_keep_pitch = v != "false",
                 "calibration_bpm" => {
-                    cfg.calibration_bpm = v.parse::<f64>().unwrap_or(120.0).clamp(60.0, 240.0)
+                    cfg.calibration_bpm = v
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|bpm| bpm.is_finite())
+                        .unwrap_or(120.0)
+                        .clamp(60.0, 240.0)
                 }
                 "audio_buffer" => {
                     cfg.audio_buffer = v.parse::<u32>().unwrap_or(cfg.audio_buffer).clamp(32, 4096)
@@ -2146,7 +2166,7 @@ impl Config {
                 * SCROLL_STEP)
                 .clamp(0.3, 4.0);
         }
-        cfg.read_offset(old_offset, new_offset);
+        cfg.read_offset(old_offset, new_offset, offset_version);
         cfg.free_menu_keys();
         cfg
     }
@@ -2191,45 +2211,38 @@ impl Config {
         }
     }
 
-    /// Settles the offset from the config's lines: `old` is `offset_ms`, `new` is `offset`.
-    ///
-    /// - Both: this build wrote them together (`to_text`), the old one worked out with the latency
-    ///   it also wrote. If `offset_ms` is not what `offset` makes of it, an older build changed it
-    ///   since, and the player's choice is the newer one: `offset` is worked out from it again.
-    /// - Only `offset_ms`: a config from before the osu! style (or one an older build stripped of
-    ///   the new lines). It plays as it was and is converted once the latency is known
-    ///   (`set_latency`).
-    /// - Neither: a new player, at osu!'s 0.
-    ///
-    /// On `OffsetScale::Sound`, `offset_ms` is the player's setting whenever it's there.
-    fn read_offset(&mut self, old: Option<f64>, new: Option<f64>) {
+    fn read_offset(&mut self, play: Option<f64>, osu: Option<f64>, version: u32) {
         if !(self.offset_latency_ms.is_finite() && self.offset_latency_ms >= 0.0) {
             self.offset_latency_ms = 0.0;
         }
-        if self.offset_scale == OffsetScale::Sound {
-            self.offset_ms =
-                old.unwrap_or_else(|| play_offset_of(new.unwrap_or(0.0), self.offset_latency_ms));
-            self.sync_offset();
-            return;
-        }
-        match (old, new) {
-            (Some(x), Some(o)) => {
-                self.offset_osu_ms = o;
-                if (x - play_offset_of(o, self.offset_latency_ms)).abs() > 0.01 {
-                    self.offset_osu_ms = osu_offset_of(x, self.offset_latency_ms);
-                }
-                self.sync_offset();
+        let latency = self.offset_latency_ms;
+        let legacy_shift = if version < OFFSET_VERSION {
+            crate::beatmap::OSU_TIMING_MS
+        } else {
+            0.0
+        };
+        let osu = osu.map(|offset| {
+            // Older builds can edit offset_ms or rewrite both offsets while retaining offset_version.
+            if let Some(play) = play
+                && (play - (-offset - legacy_shift - latency)).abs() > 0.01
+            {
+                return osu_offset_of(play, latency);
             }
-            (Some(x), None) => {
-                self.offset_ms = x;
+            offset + legacy_shift
+        });
+        match (self.offset_scale, play, osu) {
+            (OffsetScale::Sound, play, osu) => {
+                self.offset_ms =
+                    play.unwrap_or_else(|| play_offset_of(osu.unwrap_or(0.0), latency));
+            }
+            (OffsetScale::Osu, _, Some(osu)) => self.offset_osu_ms = osu,
+            (OffsetScale::Osu, Some(play), None) => {
+                self.offset_ms = play;
                 self.offset_pending = true;
             }
-            (None, Some(o)) => {
-                self.offset_osu_ms = o;
-                self.sync_offset();
-            }
-            (None, None) => self.sync_offset(),
+            _ => {}
         }
+        self.sync_offset();
     }
 
     /// Works one offset out from the other and the latency: on the osu! scale `offset_ms` from
@@ -2316,12 +2329,13 @@ impl Config {
     /// lines when they save: if one changes `offset_ms`, the next start notices (`read_offset`).
     fn offset_lines(&self) -> String {
         if self.offset_pending {
-            return format!("offset_ms = {}", self.offset_ms);
+            return format!("offset_ms = {}", self.offset_ms + 0.0);
         }
         format!(
-            "# what offset is set by: osu (0 is osu!'s, the output latency counts as there) | sound\n\
+            "# what offset is set by: osu (timed against the mixer) | sound\n\
              # (0 is hitting exactly on the sound you hear, the latency is taken off)\n\
              offset_scale = {}\n\
+             offset_version = {OFFSET_VERSION}\n\
              # the global offset on the osu! scale: positive brings the notes earlier\n\
              offset = {}\n\
              # the same for older versions of the game (positive shifts the notes later), worked out with\n\
@@ -2329,8 +2343,8 @@ impl Config {
              offset_ms = {}\n\
              offset_latency_ms = {}",
             self.offset_scale.name(),
-            self.offset_osu_ms,
-            self.offset_ms,
+            self.offset_osu_ms + 0.0,
+            self.offset_ms + 0.0,
             self.offset_latency_ms
         )
     }
@@ -3189,7 +3203,15 @@ mod tests {
     fn only_a_first_launch_starts_at_osus_zero() {
         let new = Config::default();
         assert_eq!((new.offset_osu_ms, new.offset_pending), (0.0, false));
-        assert_eq!(new.offset_ms, -crate::beatmap::OSU_TIMING_MS);
+        assert_eq!(new.offset_ms, 0.0);
+        let blank_with_latency = Config::parse_text("offset_latency_ms = 7\n");
+        assert_eq!(
+            (
+                blank_with_latency.shown_offset(),
+                blank_with_latency.offset_ms
+            ),
+            (0.0, -7.0)
+        );
         let blank = Config::parse_text("");
         assert_eq!((blank.offset_osu_ms, blank.offset_pending), (0.0, false));
         // A config with the old line only plays as it did until the latency is known.
@@ -3201,7 +3223,7 @@ mod tests {
 
     #[test]
     fn the_two_offset_conventions_convert_both_ways() {
-        for (x, l, o) in [(-25.0, 32.0, -30.0), (0.0, 7.0, -30.0), (-50.0, 27.0, 0.0)] {
+        for (x, l, o) in [(-25.0, 32.0, -7.0), (0.0, 7.0, -7.0), (-50.0, 27.0, 23.0)] {
             assert_eq!(osu_offset_of(x, l), o);
             assert_eq!(play_offset_of(o, l), x);
         }
@@ -3211,7 +3233,7 @@ mod tests {
 
     #[test]
     fn an_old_offset_is_converted_at_the_first_settled_latency_and_plays_the_same() {
-        for (x, l, o) in [(-25.0, 32.0, -30.0), (0.0, 7.0, -30.0), (-50.0, 27.0, 0.0)] {
+        for (x, l, o) in [(-25.0, 32.0, -7.0), (0.0, 7.0, -7.0), (-50.0, 27.0, 23.0)] {
             let mut cfg = Config::parse_text(&format!("offset_ms = {x}\n"));
             // Until the latency is settled it plays as it did, and saves as it was.
             assert!(!cfg.set_latency(l, false));
@@ -3235,17 +3257,17 @@ mod tests {
     fn switching_the_offset_scale_keeps_the_timing_and_shows_it_by_the_sound() {
         let mut cfg = Config::default();
         cfg.set_latency(6.666666, true);
-        cfg.set_osu_offset(-20.0);
+        cfg.set_osu_offset(3.0);
         let play = cfg.offset_ms;
         cfg.set_offset_scale(OffsetScale::Sound);
         assert_eq!(cfg.offset_ms, play, "the timing doesn't move");
-        // -20 on osu!'s scale at 6.7 ms of latency: hitting about 10 ms ahead of the sound.
+        // +3 on the osu! scale at 6.7 ms of latency is about +10 by sound.
         assert!((cfg.shown_offset() - 9.666666).abs() < 1e-9);
         // The same direction on both: + brings the notes earlier, so the clock's offset down.
         cfg.set_shown_offset(cfg.shown_offset() + 5.0);
         assert!(cfg.offset_ms < play);
         cfg.set_offset_scale(OffsetScale::Osu);
-        assert!((cfg.shown_offset() - -15.0).abs() < 1e-9);
+        assert!((cfg.shown_offset() - 8.0).abs() < 1e-9);
     }
 
     #[test]
@@ -3293,25 +3315,61 @@ mod tests {
     }
 
     #[test]
+    fn legacy_offset_migration_keeps_play_timing_at_other_latencies() {
+        for (lines, osu, play) in [
+            ("offset = -21.25\n", 1.75, -8.5),
+            ("offset = -21.25\noffset_ms = -8.5\n", 1.75, -8.5),
+            ("offset = -21.25\noffset_ms = -10.5\n", 3.75, -10.5),
+        ] {
+            let cfg = Config::parse_text(&format!("{lines}offset_latency_ms = 6.75\n"));
+            assert_eq!((cfg.shown_offset(), cfg.offset_ms), (osu, play));
+            assert!(cfg.to_text().contains("\noffset_version = 2\n"));
+            let mut back = Config::parse_text(&cfg.to_text());
+            assert_eq!((back.shown_offset(), back.offset_ms), (osu, play));
+            back.set_latency(8.75, true);
+            assert_eq!((back.shown_offset(), back.offset_ms), (osu, play - 2.0));
+        }
+    }
+
+    #[test]
+    fn legacy_sound_preserves_its_play_offset_with_or_without_a_shadow() {
+        for extra in ["", "offset_ms = -8.5\n"] {
+            let cfg = Config::parse_text(&format!(
+                "offset_scale = sound\noffset = -21.25\noffset_latency_ms = 6.75\n{extra}"
+            ));
+            assert_eq!((cfg.shown_offset(), cfg.offset_ms), (8.5, -8.5));
+            let mut back = Config::parse_text(&cfg.to_text());
+            back.set_latency(8.75, true);
+            assert_eq!(
+                (back.shown_offset(), back.offset_ms, back.offset_osu_ms),
+                (8.5, -8.5, -0.25)
+            );
+        }
+    }
+
+    #[test]
     fn both_offset_keys_survive_a_round_trip_and_an_older_builds_edit_is_taken() {
         let mut cfg = Config::default();
         cfg.set_latency(32.0, true);
-        cfg.set_osu_offset(-30.0);
+        cfg.set_osu_offset(-7.0);
         assert_eq!(cfg.offset_ms, -25.0);
         let text = cfg.to_text();
-        assert!(text.contains("\noffset = -30\n"));
+        assert!(text.contains("\noffset = -7\n"));
         assert!(text.contains("\noffset_ms = -25\n"));
         assert!(text.contains("\noffset_latency_ms = 32\n"));
         let back = Config::parse_text(&text);
         assert_eq!(
             (back.offset_osu_ms, back.offset_ms, back.offset_pending),
-            (-30.0, -25.0, false)
+            (-7.0, -25.0, false)
         );
         assert_eq!(back.offset_latency_ms, 32.0);
         // An older build moves its offset_ms by 10 and leaves the other lines be.
         let edited = text.replace("\noffset_ms = -25\n", "\noffset_ms = -35\n");
         let back = Config::parse_text(&edited);
-        assert_eq!((back.offset_osu_ms, back.offset_ms), (-20.0, -35.0));
+        assert_eq!((back.offset_osu_ms, back.offset_ms), (3.0, -35.0));
+        let rewritten_by_legacy = edited.replace("\noffset = -7\n", "\noffset = -20\n");
+        let back = Config::parse_text(&rewritten_by_legacy);
+        assert_eq!((back.offset_osu_ms, back.offset_ms), (3.0, -35.0));
         // One that dropped the new lines altogether is converted again.
         let stripped: String = edited
             .lines()
