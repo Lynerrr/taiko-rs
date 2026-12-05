@@ -6803,11 +6803,18 @@ impl State {
         if self.replay_speed_wanted == self.replay_speed {
             return;
         }
-        let Some(sample_rate) = self.audio.as_ref().map(|a| a.rate) else {
-            return;
-        };
         let speed = self.replay_speed_wanted;
         let rate = game.rate() * speed;
+        let Some(sample_rate) = self.audio.as_ref().map(|a| a.rate) else {
+            let track = Arc::new(Track {
+                samples: Vec::new(),
+                rate,
+                stream: None,
+            });
+            game.change_speed(track, rate, None, self.play_offset);
+            self.replay_speed = speed;
+            return;
+        };
         let keep_pitch = game
             .mods()
             .speed(

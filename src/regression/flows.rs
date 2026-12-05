@@ -602,6 +602,35 @@ fn replay_live_pp_uses_the_recorded_scroll_speed() {
 }
 
 #[test]
+fn replay_speed_changes_the_silent_clock_without_an_audio_device() {
+    let (mut s, songs, mut now) = client("replay-silent-speed", vec![maps::basics()]);
+    let (file, replay) = saved_replay(&songs, scores::new_version());
+    s.watch_replay(&file);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    assert!(s.audio.is_none());
+
+    press(&mut s, KeyCode::ArrowUp, now);
+    now += FRAME;
+    frame(&mut s, now);
+    let speed = s.replay_speed_wanted;
+    assert!(speed > 1.0);
+    assert_eq!(s.replay_speed, speed);
+    let game = harness::game(&s).unwrap();
+    assert_eq!(game.track().frames(), 0);
+    assert_eq!(game.track().rate(), replay.rate * speed);
+    let before = game.time();
+    now += Duration::from_millis(100);
+    frame(&mut s, now);
+    let elapsed = harness::game(&s).unwrap().time() - before;
+    assert!((elapsed - 100.0 * replay.rate * speed).abs() < 0.001);
+
+    press(&mut s, KeyCode::ArrowDown, now);
+    frame(&mut s, now + FRAME);
+    assert_eq!(s.replay_speed, 1.0);
+    assert_eq!(harness::game(&s).unwrap().track().rate(), replay.rate);
+}
+
+#[test]
 fn replay_music_keeps_its_pitch_setting_when_watched_edited_and_sped_up() {
     let songs = Songs::new("replay-pitch", &[maps::basics()]);
     let path = songs.paths[0].with_file_name("audio.wav");
