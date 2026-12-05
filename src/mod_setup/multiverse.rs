@@ -388,24 +388,45 @@ impl Setup {
 
         // What's being typed, else what the pointed-at (or the selected) setting is.
         let line_y = py + ph - crate::mobile::pick(48.0, 68.0);
-        let (line, col) = match &self.typing {
-            Some(Typing::Colours(s)) => {
-                let n = self.row + 1;
-                let line = tr!(
-                    "Universe {n}'s own colours, don then kat: {s}_   Enter set   Esc cancel",
-                    "宇宙{n}の自分の色 (ドン、カッの順): {s}_   Enter 決定   Esc 取消",
-                    "Свои цвета вселенной {n}, дон и кат: {s}_   Enter задать   Esc отмена"; [] [n, s]);
-                (line, 0xFFD34D)
-            }
-            Some(Typing::Name(s)) => {
-                let line = tr!(
-                    "Save these universes as: {s}_   Enter save (the same name replaces it)   Esc cancel",
-                    "この宇宙たちの保存名: {s}_   Enter 保存 (同じ名前は上書き)   Esc 取消",
-                    "Сохранить вселенные как: {s}_   Enter сохранить (то же имя заменяет)   Esc отмена"; [] [s]);
-                (line, 0xFFD34D)
-            }
-            None => {
-                let about = match hovered.unwrap_or(self.col) {
+        if let Some(typing) = &self.typing {
+            let (text, hint) = match typing {
+                Typing::Colours(text) => (
+                    text,
+                    tr!(
+                        "Don and kat colours in hex   Enter set   Esc cancel",
+                        "ドンとカッの色を16進数で入力   Enter 確定   Esc キャンセル",
+                        "Цвета дона и ката в HEX   Enter задать   Esc отменить"
+                    ),
+                ),
+                Typing::Name(text) => (
+                    text,
+                    tr!(
+                        "Preset name   Enter save   Esc cancel",
+                        "プリセット名   Enter 保存   Esc キャンセル",
+                        "Имя пресета   Enter сохранить   Esc отменить"
+                    ),
+                ),
+            };
+            let colour = if self.bad { 0xFF4B4B } else { 0xFFD34D };
+            c.input(
+                crate::text_input::Field::Universe,
+                [px + 16.0, line_y, pw - 32.0, 9.0],
+                7.0,
+                text,
+                "",
+                rgba(colour, 1.0),
+                false,
+                true,
+            );
+            c.text(
+                px + 16.0,
+                line_y + Canvas::text_height(7.0) + 2.0,
+                7.0,
+                rgba(0x9a9ab0, 1.0),
+                &Canvas::fit(7.0, pw - 32.0, hint),
+            );
+        } else {
+            let about = match hovered.unwrap_or(self.col) {
                     0 => tr!(
                         "Colours: dons' and kats' (out of focus they stay alike, faintly tinted). E: your own, like #d03020 #40a0ff.",
                         "色: ドンとカッ (焦点外では同じ色にうっすら色付き)。E: 自分の色 (#d03020 #40a0ffのように)。",
@@ -421,28 +442,12 @@ impl Setup {
                     .to_string(),
                     c => format!("{}: {}", MODS[c - 3].name(), MODS[c - 3].description()),
                 };
-                (about, 0x9a9ab0)
-            }
-        };
-        let col = if self.bad { 0xFF4B4B } else { col };
-        if let Some(Typing::Name(text) | Typing::Colours(text)) = &self.typing {
-            c.input(
-                crate::text_input::Field::Universe,
-                [px + 16.0, line_y, pw - 32.0, 9.0],
-                7.0,
-                text,
-                "",
-                rgba(col, 1.0),
-                false,
-                true,
-            );
-        } else {
             c.text(
                 px + 16.0,
                 line_y,
                 7.0,
-                rgba(col, 1.0),
-                &Canvas::fit_end(7.0, pw - 32.0, &line),
+                rgba(0x9a9ab0, 1.0),
+                &Canvas::fit_end(7.0, pw - 32.0, &about),
             );
         }
 

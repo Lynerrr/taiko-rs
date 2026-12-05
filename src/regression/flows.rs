@@ -740,6 +740,20 @@ fn the_mod_header_leaves_room_for_the_score_and_shows_basic_hotkeys() {
 }
 
 #[test]
+fn multiverse_shows_which_value_the_player_is_editing() {
+    let (mut s, _songs, now) = client("multiverse-input-hint", vec![maps::basics()]);
+    s.cfg.mods = Mods::parse("MV");
+    press(&mut s, KeyCode::F1, now);
+    press(&mut s, KeyCode::KeyC, now);
+    assert_eq!(s.customization_tab(), Some(mods::Mod::Multiverse));
+    press(&mut s, KeyCode::KeyE, now);
+    assert!(shows(&frame(&mut s, now + FRAME), "Don and kat colours"));
+    press(&mut s, KeyCode::Escape, now);
+    press(&mut s, KeyCode::KeyS, now);
+    assert!(shows(&frame(&mut s, now + FRAME), "Preset name"));
+}
+
+#[test]
 fn od_override_default_button_resets_the_value() {
     let (mut s, _songs, now) = client("od-override-default-button", vec![maps::basics()]);
     s.cfg.mods = Mods::parse("OV");
