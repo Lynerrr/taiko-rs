@@ -1,6 +1,5 @@
-//! Plays the server never answered (it was being updated, or the connection dropped on the
-//! way), kept on disk and sent again later with the key they first went with. A server that
-//! lists `online::SUBMIT_KEY_FEATURE` stores a play once per key, so one it did store before
+//! Plays awaiting an answer, kept on disk and sent again later with the same key. A server
+//! listing `online::SUBMIT_KEY_FEATURE` stores a play once per key, so one it did store before
 //! the answer got lost answers the resend as it did the first send.
 
 use crate::online;
@@ -20,6 +19,9 @@ pub struct Unsent {
     /// Unix seconds it was first sent.
     pub queued: u64,
     pub play: online::ScoreSubmit,
+    /// The chart still needed to prepare the first request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_from: Option<std::ffi::OsString>,
 }
 
 impl Unsent {
@@ -76,6 +78,13 @@ impl Outbox {
         }
         self.items.push(unsent);
         self.save();
+    }
+
+    pub fn prepared(&mut self, unsent: Unsent) {
+        if let Some(queued) = self.items.iter_mut().find(|u| u.key() == unsent.key()) {
+            *queued = unsent;
+            self.save();
+        }
     }
 
     /// The server answered the play sent with `key`: it isn't kept any longer.
@@ -162,6 +171,7 @@ mod tests {
             server: "s".into(),
             player: "Me".into(),
             queued,
+            prepare_from: None,
             play: online::ScoreSubmit {
                 map: crate::net::MapInfo {
                     hash: 1,

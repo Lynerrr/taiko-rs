@@ -8,6 +8,7 @@ use crate::*;
 /// make a video of it. Also a score opened from a leaderboard or a link (`results.opened`).
 pub(crate) struct ResultsScreen {
     pub(crate) results: Box<Results>,
+    pub(crate) submit_key: Option<String>,
     /// The map played.
     pub(crate) entry: usize,
     /// The map is no longer in the library (e.g. Songs folder changed in Settings).
@@ -25,7 +26,7 @@ pub(crate) struct ResultsScreen {
 
 impl ResultsScreen {
     pub(crate) fn scene(results: Box<Results>, entry: usize, from: Option<f64>) -> Scene {
-        Self::scene_slice(results, entry, from, None)
+        Self::scene_slice(results, entry, from, None, None)
     }
 
     pub(crate) fn scene_slice(
@@ -33,9 +34,11 @@ impl ResultsScreen {
         entry: usize,
         from: Option<f64>,
         to: Option<f64>,
+        submit_key: Option<String>,
     ) -> Scene {
         Scene::Other(Box::new(ResultsScreen {
             results,
+            submit_key,
             entry,
             gone: false,
             from,
@@ -309,20 +312,48 @@ impl Screen for ResultsScreen {
 /// How long Journey's Non-stop shows a play's results before the next map.
 const NONSTOP_RESULTS: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A play sent to the online leaderboards: what the server answered, or, when it never did or
-/// said to try later (`online::try_later`), the play to send again (`score_outbox`).
 pub(crate) enum Sent {
-    Answered {
-        reply: Result<online::Reply, String>,
-        key: Option<String>,
-        /// Sent again from the outbox, not from the results just shown.
-        again: bool,
-    },
-    Unanswered {
-        error: String,
-        unsent: Box<score_outbox::Unsent>,
-        again: bool,
-    },
+    Answered(Result<online::Reply, String>),
+    Unanswered(String),
+}
+
+pub(crate) struct Submission {
+    pub(crate) key: String,
+    pub(crate) again: bool,
+    stage: SubmitStage,
+}
+
+enum SubmitStage {
+    Preparing(Receiver<score_outbox::Unsent>, String),
+    Sending(Receiver<Sent>),
+}
+
+impl Submission {
+    #[cfg(test)]
+    pub(crate) fn disconnected_retry(key: String) -> Self {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        Self {
+            key,
+            again: true,
+            stage: SubmitStage::Sending(rx),
+        }
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        outbox: &mut score_outbox::Outbox,
+    ) -> Result<Sent, mpsc::TryRecvError> {
+        match &self.stage {
+            SubmitStage::Preparing(rx, token) => {
+                let unsent = rx.try_recv()?;
+                outbox.prepared(unsent.clone());
+                self.stage = SubmitStage::Sending(send_play(unsent, token.clone()));
+                Err(mpsc::TryRecvError::Empty)
+            }
+            SubmitStage::Sending(rx) => rx.try_recv(),
+        }
+    }
 }
 
 const PLAY_MARK_WAIT: Duration = Duration::from_secs(5);
@@ -330,87 +361,61 @@ const PLAY_MARK_WAIT: Duration = Duration::from_secs(5);
 /// Sends a play to the online leaderboards on a background thread, with a key of its own so
 /// it can go again should the server not answer.
 pub(crate) fn submit_score(
-    server: String,
+    mut unsent: score_outbox::Unsent,
     token: String,
-    player: String,
-    mut play: online::ScoreSubmit,
-    path: PathBuf,
-    params: pp::Play,
     play_mark: Option<Receiver<Option<String>>>,
-) -> Receiver<Sent> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        // A short play can end before the server's answer to its start is in.
-        if let Some(answer) = play_mark {
-            play.play_mark = answer.recv_timeout(PLAY_MARK_WAIT).ok().flatten();
-        }
-        if crate::tja_maps::is_course(&path) {
-            // A TJA chart's board checks the play on its chart, sent along: no file, no stars.
-            play.tja = crate::tja_maps::board(&path);
-        } else {
-            play.stars = stars::star_rating_played(
-                &path,
-                params.rate,
-                params.mods,
-                params.scroll_speed,
-                params.seed,
-                params.half,
-            );
-            play.md5 = std::fs::read(&path)
-                .ok()
-                .map(|bytes| download::md5_hex(&bytes));
-        }
-        play.operation_key.get_or_insert_with(score_outbox::new_key);
-        let unsent = score_outbox::Unsent {
-            server,
-            player,
-            queued: score_outbox::unix_now(),
-            play,
-        };
-        let _ = tx.send(send_play(unsent, &token, false));
-    });
-    rx
-}
-
-/// Sends `unsent` again, on a background thread.
-pub(crate) fn resend_score(unsent: score_outbox::Unsent, token: String) -> Receiver<Sent> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(send_play(unsent, &token, true));
-    });
-    rx
-}
-
-fn send_play(unsent: score_outbox::Unsent, token: &str, again: bool) -> Sent {
-    let key = unsent.play.operation_key.clone();
-    let request = online::Request::SubmitScore {
-        token: token.to_string(),
-        play: Box::new(unsent.play.clone()),
+    again: bool,
+) -> Submission {
+    let key = unsent.key().to_owned();
+    let stage = if let Some(path) = unsent.prepare_from.take().map(PathBuf::from) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let play = &mut unsent.play;
+            if let Some(answer) = play_mark {
+                play.play_mark = answer.recv_timeout(PLAY_MARK_WAIT).ok().flatten();
+            }
+            if crate::tja_maps::is_course(&path) {
+                play.tja = crate::tja_maps::board(&path);
+            } else {
+                play.stars = stars::star_rating_played(
+                    &path,
+                    play.map.rate,
+                    mods::Mods::from_list(&play.map.mods),
+                    play.scroll_speed.unwrap_or(1.0),
+                    play.map.seed.unwrap_or(0),
+                    mods::HalfRule::of_pp_version(play.pp_version),
+                );
+                play.md5 = std::fs::read(&path)
+                    .ok()
+                    .map(|bytes| download::md5_hex(&bytes));
+            }
+            let _ = tx.send(unsent);
+        });
+        SubmitStage::Preparing(rx, token)
+    } else {
+        SubmitStage::Sending(send_play(unsent, token))
     };
-    match online::exchange(&unsent.server, request) {
-        // Not taken just now (the server's database was out of reach): kept like a play it
-        // never answered, so the same key goes again.
-        Ok((online::Reply::Error(error), _)) if online::try_later(&error) => Sent::Unanswered {
-            error,
-            unsent: Box::new(unsent),
-            again,
-        },
-        Ok((online::Reply::Error(e), _)) => Sent::Answered {
-            reply: Err(e),
-            key,
-            again,
-        },
-        Ok((reply, _)) => Sent::Answered {
-            reply: Ok(reply),
-            key,
-            again,
-        },
-        Err(error) => Sent::Unanswered {
-            error,
-            unsent: Box::new(unsent),
-            again,
-        },
-    }
+    Submission { key, again, stage }
+}
+
+fn send_play(unsent: score_outbox::Unsent, token: String) -> Receiver<Sent> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let request = online::Request::SubmitScore {
+            token,
+            play: Box::new(unsent.play),
+        };
+        let sent = match online::exchange(&unsent.server, request) {
+            Ok((online::Reply::Error(error), _)) if online::try_later(&error) => {
+                Sent::Unanswered(error)
+            }
+            Ok((online::Reply::Error(error), _)) => Sent::Answered(Err(error)),
+            Ok((reply, _)) => Sent::Answered(Ok(reply)),
+            Err(error) => Sent::Unanswered(error),
+        };
+        let _ = tx.send(sent);
+    });
+    rx
 }
 
 /// "Artist - Title [Version]  1.10x  +HDHR  from 1:23" for a results screen.

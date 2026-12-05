@@ -1395,7 +1395,6 @@ impl State {
             pp_backfill_started: false,
             submits: Vec::new(),
             score_outbox: score_outbox::Outbox::load(),
-            resending: Default::default(),
             resend_at: Instant::now(),
             submit_keys: false,
             tja_boards: false,

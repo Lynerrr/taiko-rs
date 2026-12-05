@@ -939,6 +939,7 @@ pub(super) struct Updating {
     pub(super) submits: Vec<online::ScoreSubmit>,
     /// `Request::Played` events recorded as `(map_hash, attempt_end)`.
     pub(super) played: Vec<(Option<u64>, Option<online::AttemptEnd>)>,
+    release_first_answer: bool,
 }
 
 /// What `score_server` does with the first play sent to it.
@@ -951,6 +952,8 @@ pub(super) enum FirstPlay {
     Refused(&'static str),
     /// Stores it and answers, like every later play.
     Kept,
+    /// Stores the first play and waits for the test to release its reply.
+    Held,
 }
 
 /// A server being updated as a play ends (`FirstPlay::Vanishes`).
@@ -1045,7 +1048,7 @@ pub(super) fn score_server(
                     }
                     Request::SubmitScore { play, .. } => {
                         let key = play.operation_key.clone();
-                        let (first, answer_pp) = {
+                        let (number, answer_pp) = {
                             let mut seen = seen.lock().unwrap();
                             // Answered with 100 pp, settled at 140 once its replay is played
                             // back (the real server does that just after answering).
@@ -1054,18 +1057,18 @@ pub(super) fn score_server(
                             seen.pps.push(play.pp);
                             seen.play_marks.push(play.play_mark.clone());
                             seen.submits.push(*play);
-                            let first = seen.sent.len() == 1;
+                            let number = seen.sent.len();
                             if let Some(k) = &key
-                                && !(first && matches!(first_play, FirstPlay::Refused(_)))
+                                && !(number == 1 && matches!(first_play, FirstPlay::Refused(_)))
                             {
                                 seen.stored.insert(k.clone());
                             }
-                            (first, seen.answer_pp.unwrap_or(100.0))
+                            (number, seen.answer_pp.unwrap_or(100.0))
                         };
                         match first_play {
                             // Stored, then gone before answering: the old copy stops and
                             // moves the game to the new one.
-                            FirstPlay::Vanishes if first => {
+                            FirstPlay::Vanishes if number == 1 => {
                                 let _ = out.shutdown(std::net::Shutdown::Both);
                                 if let Some(mut link) = first_link.lock().unwrap().take() {
                                     let _ = online::write_line(&mut link, &Down::Moving);
@@ -1073,9 +1076,18 @@ pub(super) fn score_server(
                                 }
                                 return;
                             }
-                            FirstPlay::Refused(error) if first => {
+                            FirstPlay::Refused(error) if number == 1 => {
                                 let _ = online::write_line(&mut out, &Reply::Error(error.into()));
                                 return;
+                            }
+                            FirstPlay::Held if number == 1 => {
+                                let until = Instant::now() + Duration::from_secs(10);
+                                while !seen.lock().unwrap().release_first_answer {
+                                    if Instant::now() >= until {
+                                        return;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
                             }
                             _ => {}
                         }
@@ -1182,6 +1194,12 @@ fn play_to_server(server: String, songs: &Songs) -> State {
 
 /// `play_to_server` with `mods` on.
 fn play_to_server_with(server: String, songs: &Songs, mods: crate::mods::Mods) -> State {
+    let (mut s, mut now) = score_client(server, songs, mods);
+    finish_selected(&mut s, &mut now);
+    s
+}
+
+fn score_client(server: String, songs: &Songs, mods: crate::mods::Mods) -> (State, Instant) {
     let mut cfg = harness::config();
     cfg.mods = mods;
     cfg.online_server = server;
@@ -1195,10 +1213,14 @@ fn play_to_server_with(server: String, songs: &Songs, mods: crate::mods::Mods) -
         wait_for(&mut s, &mut now, |s| s.social.connected && s.submit_keys),
         "the social link connects to a server that keeps plays once per key"
     );
-    start_selected(&mut s, &mut now);
-    let map = harness::game(&s).unwrap().map().clone();
-    play_out(&mut s, &mut now, &maps::presses(&map, Player::Perfect));
-    s
+    (s, now)
+}
+
+fn finish_selected(s: &mut State, now: &mut Instant) {
+    start_selected(s, now);
+    let map = harness::game(s).unwrap().map().clone();
+    play_out(s, now, &maps::presses(&map, Player::Perfect));
+    assert_eq!(scene_name(s), "Results");
 }
 
 /// Takes in the social link and the scores' answers until `done` (30 s at most), keeping what
@@ -1215,6 +1237,88 @@ fn note_answers(s: &mut State, toasts: &mut Vec<String>, done: &dyn Fn(&State) -
         std::thread::sleep(Duration::from_millis(5));
     }
     done(s)
+}
+
+#[test]
+fn a_finished_score_survives_quitting_before_upload_starts() {
+    let (server, seen) = score_server(FirstPlay::Kept);
+    let songs = Songs::new("score-quit-before-upload", &[maps::basics()]);
+    let file = songs.dir.join("outbox.jsonl");
+    let (mut s, mut now) = score_client(server.clone(), &songs, mods::Mods::NONE);
+    s.score_outbox = score_outbox::Outbox::at(Some(file.clone()));
+    finish_selected(&mut s, &mut now);
+    assert!(seen.lock().unwrap().sent.is_empty());
+    drop(s);
+
+    let mut outbox = score_outbox::Outbox::at(Some(file.clone()));
+    let queued = outbox.due(&server, "me");
+    assert_eq!(queued.len(), 1, "the finished play is already on disk");
+    let (mut restarted, _) = score_client(server, &songs, mods::Mods::NONE);
+    restarted.score_outbox = outbox;
+    assert!(note_answers(&mut restarted, &mut Vec::new(), &|s| {
+        !seen.lock().unwrap().sent.is_empty() && s.submits.is_empty()
+    }));
+    assert!(!file.exists(), "an answered play is removed from disk");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.sent, [Some(queued[0].key().to_owned())]);
+    assert!(seen.submits[0].stars.is_some());
+    assert!(seen.submits[0].md5.is_some());
+}
+
+#[test]
+fn a_disconnected_retry_does_not_block_sending_the_score_again() {
+    let (server, seen) = score_server(FirstPlay::Kept);
+    let songs = Songs::new("score-retry-disconnected", &[maps::basics()]);
+    let mut s = play_to_server(server.clone(), &songs);
+    let key = s.score_outbox.due(&server, "me")[0].key().to_owned();
+    s.submits.clear();
+    s.submits
+        .push(screens::results::Submission::disconnected_retry(
+            key.clone(),
+        ));
+    s.resend_at = Instant::now();
+    s.poll_online_scores();
+    assert!(s.resend_at > Instant::now(), "a new retry is scheduled");
+    assert!(note_answers(&mut s, &mut Vec::new(), &|s| {
+        !seen.lock().unwrap().sent.is_empty() && s.submits.is_empty()
+    }));
+    assert!(s.score_outbox.is_empty());
+    assert_eq!(seen.lock().unwrap().sent, [Some(key)]);
+}
+
+#[test]
+fn a_late_score_answer_leaves_the_next_plays_results_alone() {
+    let (server, seen) = score_server(FirstPlay::Held);
+    let songs = Songs::new("score-late-answer", &[maps::basics()]);
+    let (mut s, mut now) = score_client(server, &songs, mods::Mods::NONE);
+    finish_selected(&mut s, &mut now);
+    assert!(note_answers(&mut s, &mut Vec::new(), &|_| {
+        seen.lock().unwrap().sent.len() == 1
+    }));
+    press(&mut s, KeyCode::Escape, now);
+    start_selected(&mut s, &mut now);
+    play_out(&mut s, &mut now, &[]);
+    assert!(s.scene.screen_as::<ResultsScreen>().unwrap().results.failed);
+    // Tests keep no replay files: the results of a play just made have one.
+    s.scene
+        .screen_mut::<ResultsScreen>()
+        .unwrap()
+        .results
+        .replay = Some(PathBuf::from("second-play.json"));
+    seen.lock().unwrap().release_first_answer = true;
+    assert!(note_answers(&mut s, &mut Vec::new(), &|s| s
+        .submits
+        .is_empty()));
+    assert_eq!(s.me, Some((100.0, Some(7))));
+    assert!(
+        s.scene
+            .screen_as::<ResultsScreen>()
+            .unwrap()
+            .results
+            .total
+            .is_none(),
+        "the earlier play's reply belongs to its own results"
+    );
 }
 
 /// The server's database is briefly out of reach as a play ends (as during a deploy), and it

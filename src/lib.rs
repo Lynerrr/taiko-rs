@@ -574,11 +574,9 @@ struct State {
     pp_backfill: Job<Vec<(PathBuf, f64)>>,
     pp_backfill_started: bool,
     /// Plays on their way to the online leaderboards.
-    submits: Vec<Receiver<screens::results::Sent>>,
-    /// Plays the server never answered, to send again (`score_outbox`).
+    submits: Vec<screens::results::Submission>,
+    /// Plays awaiting a server answer (`score_outbox`).
     score_outbox: score_outbox::Outbox,
-    /// The keys of those on their way again.
-    resending: std::collections::HashSet<String>,
     /// When the outbox may be tried again.
     resend_at: Instant,
     /// The server lists `online::SUBMIT_KEY_FEATURE`: an unsent play can go to it again.
@@ -609,7 +607,7 @@ struct State {
     me_due: Option<Instant>,
     /// The results of a play just sent wait for its pp to settle: on which board (Relax or
     /// not), until when.
-    total_follow: Option<(bool, Instant)>,
+    total_follow: Option<(String, bool, Instant)>,
     /// The song select leaderboard shows the server's scores, not the local ones.
     board_online: bool,
     /// The right column's body in the main menu's look shows the preview (its Preview tab), not
@@ -15640,37 +15638,27 @@ impl State {
     /// and the leaderboard being fetched.
     fn poll_online_scores(&mut self) {
         let mut done = Vec::new();
-        self.submits.retain(|rx| match rx.try_recv() {
-            Ok(r) => {
-                done.push(r);
-                false
-            }
-            Err(mpsc::TryRecvError::Empty) => true,
-            Err(mpsc::TryRecvError::Disconnected) => false,
-        });
-        for sent in done {
-            let (r, again) = match sent {
-                screens::results::Sent::Answered { reply, key, again } => {
-                    if let Some(key) = key {
-                        self.resending.remove(&key);
-                        self.score_outbox.remove(&key);
-                    }
-                    (reply, again)
+        self.submits
+            .retain_mut(|submit| match submit.poll(&mut self.score_outbox) {
+                Ok(reply) => {
+                    done.push((submit.key.clone(), submit.again, reply));
+                    false
                 }
-                screens::results::Sent::Unanswered {
-                    error,
-                    unsent,
-                    again,
-                } => {
-                    self.resending.remove(unsent.key());
-                    if again {
-                        // Still kept: tried again later.
-                        continue;
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => false,
+            });
+        for (key, again, sent) in done {
+            let r = match sent {
+                screens::results::Sent::Answered(reply) => {
+                    self.score_outbox.remove(&key);
+                    reply
+                }
+                screens::results::Sent::Unanswered(error) => {
+                    if !again {
+                        self.toast(format!(
+                            "online: score not sent yet ({error}), it goes again once the server is back"
+                        ));
                     }
-                    self.score_outbox.push(*unsent);
-                    self.toast(format!(
-                        "online: score not sent yet ({error}), it goes again once the server is back"
-                    ));
                     continue;
                 }
             };
@@ -15696,21 +15684,18 @@ impl State {
                     // drop a fetch already on its way, which may hold the total before the play.
                     self.me_fetch.cancel();
                     self.me_due = Some(Instant::now() + ME_AFTER_SUBMIT);
-                    if !again
-                        && let Some(results) = self
-                            .scene
-                            .screen_mut::<ResultsScreen>()
-                            .map(|r| &mut r.results)
-                        && results.opened.is_none()
-                        && results.replay.is_some()
+                    if let Some(screen) = self.scene.screen_mut::<ResultsScreen>()
+                        && screen.submit_key.as_deref() == Some(&key)
+                        && screen.results.opened.is_none()
+                        && screen.results.replay.is_some()
                     {
-                        results.total = Some(ui::Total {
+                        screen.results.total = Some(ui::Total {
                             before,
                             after: pp,
                             rank,
                             settling: true,
                         });
-                        self.total_follow = Some((relax, Instant::now() + TOTAL_FOLLOW));
+                        self.total_follow = Some((key, relax, Instant::now() + TOTAL_FOLLOW));
                     }
                     let board = if relax { " (Relax)" } else { "" };
                     let place = map_rank
@@ -15752,7 +15737,7 @@ impl State {
         if self.score_outbox.is_empty()
             || !self.submit_keys
             || !self.social.connected
-            || !self.resending.is_empty()
+            || !self.submits.is_empty()
             || Instant::now() < self.resend_at
         {
             return;
@@ -15762,10 +15747,11 @@ impl State {
             .score_outbox
             .due(&self.cfg.online_server, &self.cfg.online_user);
         for unsent in due {
-            self.resending.insert(unsent.key().to_string());
-            self.submits.push(screens::results::resend_score(
+            self.submits.push(screens::results::submit_score(
                 unsent,
                 self.cfg.online_token.clone(),
+                None,
+                true,
             ));
         }
     }
@@ -15830,13 +15816,14 @@ impl State {
     /// play comes before its pp counts (the replay is checked after it), so until the total
     /// moves, or `TOTAL_FOLLOW` is over, it is asked for again every `TOTAL_FOLLOW_STEP`.
     fn follow_total(&mut self) {
-        let Some((relax, until)) = self.total_follow else {
+        let Some((key, relax, until)) = &self.total_follow else {
             return;
         };
-        let mine = if relax { self.me_relax } else { self.me };
+        let mine = if *relax { self.me_relax } else { self.me };
         let Some(total) = self
             .scene
             .screen_mut::<ResultsScreen>()
+            .filter(|r| r.submit_key.as_ref() == Some(key))
             .map(|r| &mut r.results)
             .filter(|r| r.opened.is_none())
             .and_then(|r| r.total.as_mut())
@@ -15849,7 +15836,7 @@ impl State {
             total.rank = rank;
         }
         let moved = total.before.is_none_or(|b| total.after - b >= 0.05);
-        if moved || Instant::now() >= until {
+        if moved || Instant::now() >= *until {
             total.settling = false;
             self.total_follow = None;
         } else {
