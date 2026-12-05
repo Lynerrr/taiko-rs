@@ -3480,7 +3480,7 @@ fn is_chart_file(path: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("osu") || e.eq_ignore_ascii_case("tko"))
 }
 
-fn put_aside(path: &Path, incoming: &Path) -> std::io::Result<()> {
+pub(crate) fn put_aside(path: &Path, reserved: impl Fn(&Path) -> bool) -> std::io::Result<()> {
     use std::io::ErrorKind::AlreadyExists;
 
     let mut source = std::fs::File::open(path)?;
@@ -3493,10 +3493,7 @@ fn put_aside(path: &Path, incoming: &Path) -> std::io::Result<()> {
             name.push(format!(".{number}"));
         }
         let backup = PathBuf::from(name);
-        if incoming
-            .join(backup.file_name().unwrap_or_default())
-            .exists()
-        {
+        if reserved(&backup) {
             continue;
         }
         match std::fs::File::create_new(&backup) {
@@ -3525,6 +3522,7 @@ fn same_contents(a: &Path, b: &Path) -> bool {
 fn merge_preserving_charts(new: &Path, folder: &Path) -> std::io::Result<()> {
     // A custom archive is authoritative even when it drops a difficulty.
     let replaces_set = new.join(crate::custom::SIDECAR).is_file();
+    let reserved = |backup: &Path| new.join(backup.file_name().unwrap_or_default()).exists();
     let mut retired = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
@@ -3535,10 +3533,10 @@ fn merge_preserving_charts(new: &Path, folder: &Path) -> std::io::Result<()> {
         let incoming = new.join(entry.file_name());
         if incoming.exists() {
             if !same_contents(&path, &incoming) {
-                put_aside(&path, new)?;
+                put_aside(&path, reserved)?;
             }
         } else if replaces_set {
-            put_aside(&path, new)?;
+            put_aside(&path, reserved)?;
             retired.push(path);
         }
     }

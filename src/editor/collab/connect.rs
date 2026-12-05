@@ -492,7 +492,21 @@ impl Connecting {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::fs::write(&*path, &buf).map_err(|e| format!("{}: {e}", a.name))?;
+                if path.try_exists().map_err(|e| format!("{}: {e}", a.name))? {
+                    let dir = self.dir.as_deref().expect("assets have a set folder");
+                    let state = self
+                        .state
+                        .as_ref()
+                        .expect("assets are listed in the session");
+                    crate::download::put_aside(path, |backup| {
+                        state
+                            .assets
+                            .iter()
+                            .any(|asset| local_path(dir, &asset.name).as_deref() == Some(backup))
+                    })
+                    .map_err(|e| format!("{}: {e}", a.name))?;
+                }
+                super::super::chart::write_atomic(path, buf)?;
                 self.got = None;
                 Ok(self.next_fetch().into_iter().collect())
             }
