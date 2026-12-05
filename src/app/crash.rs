@@ -347,7 +347,7 @@ pub(super) fn crash_context() -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn crash_box_words(otherwise: &str) -> String {
     if SEND_CRASH_REPORTS.load(Ordering::Relaxed) {
-        "The next start sends the crash report to the developers by itself, so it can be fixed (Settings > Online > Send crash reports turns that off).".into()
+        "The next start sends the crash report to the developers by itself, so it can be fixed (Settings > System > Send crash reports turns that off).".into()
     } else {
         otherwise.into()
     }

@@ -689,7 +689,7 @@ struct State {
     admin: bool,
     /// The account logged in is a loved nominator.
     nominator: bool,
-    /// The account's staff tools show (Settings > Online, Ctrl+Shift+F9). Never saved: off at
+    /// The account's staff tools show (Settings > System, Ctrl+Shift+F9). Never saved: off at
     /// every start, so they stay out of the way of an admin who is just playing.
     staff_mode: bool,
     /// Checking the address the server says it moved to (`Reply::Account::server`): the server
@@ -1106,7 +1106,7 @@ struct ShotView {
 
 impl State {
     /// The lobby wants the player: a sound, and the taskbar flashing while the game is in the
-    /// background (Settings > Online > Lobby alerts).
+    /// background (Settings > System > Lobby alerts).
     fn call_player_back(&mut self, sfx: audio::Sfx) {
         if !self.cfg.lobby_alerts {
             return;
@@ -3745,6 +3745,7 @@ impl State {
             .into(),
             Item::KrokodilKoban => String::new(),
             Item::StaffMode => on(self.staff_mode),
+            Item::Advanced(s) => on(self.settings_ui.advanced[s]),
             Item::Fullscreen => on(self.fullscreen),
             Item::WindowSize if self.fullscreen => {
                 let (w, h) = self.window_px();
@@ -3971,6 +3972,7 @@ impl State {
             Item::HitFlash => self.cfg.hit_flash = !self.cfg.hit_flash,
             Item::DiscordPresence => self.cfg.discord_presence = !self.cfg.discord_presence,
             Item::StaffMode => self.set_staff_mode(!self.staff_mode),
+            Item::Advanced(s) => self.settings_ui.advanced[s] ^= true,
             Item::CrashReports => {
                 self.cfg.send_crash_reports = !self.cfg.send_crash_reports;
                 SEND_CRASH_REPORTS.store(self.cfg.send_crash_reports, Ordering::Relaxed);

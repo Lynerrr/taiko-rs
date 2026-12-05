@@ -76,7 +76,7 @@ text  490,297  0:00 / 0:10
 text  675,297  peak 7.0 notes/s at 0:01
 text   44,298  Regression  |  mapped by tests
 text  149,311  Vsync
-text  273,311  Settings > Offset has its compensation and calibration
+text  273,311  Settings > Audio > Advanced has its compensation
 text  508,313  click / drag / wheel to scroll - play from where you stop
 text   44,318  high-od
 text  416,323  1 diff

@@ -204,6 +204,118 @@ fn the_main_menu_keeps_exit_in_a_corner_and_the_session_in_the_profile() {
     assert!(!shows(&frame(&mut s, now), "Running"), "not someone else's");
 }
 
+/// Settings in seven sections, each row under the heading it belongs to (Instant restart not
+/// under Autoplay, the effects not under Background, Discord and crash reports not under
+/// Notifications), the rarely needed rows in a section's Advanced group, closed at first and
+/// opened by its row, and every row still found by the search, a found row's group opening.
+#[test]
+fn settings_have_seven_sections_with_their_rows_under_the_right_headings() {
+    use settings::{ITEMS, Item, Listed, SECTIONS};
+    let (mut s, _songs, _now) = client("settings-sections", vec![maps::basics()]);
+    s.open_settings();
+    assert_eq!(SECTIONS.len(), 7);
+    let mut seen = std::collections::HashSet::new();
+    for (_, item) in ITEMS {
+        assert!(seen.insert(format!("{item:?}")), "{item:?} listed once");
+    }
+    let heading_of = |s: &State, item: Item| {
+        let at = ITEMS.iter().position(|(_, it)| *it == item).unwrap();
+        let mut heading = None;
+        for line in s.settings_ui.listed(settings::section_of(at)) {
+            match line {
+                Listed::Heading(h) => heading = Some(h),
+                Listed::Row(i) if i == at => return heading,
+                Listed::Row(_) => {}
+            }
+        }
+        panic!("{item:?} isn't listed")
+    };
+    assert_eq!(
+        heading_of(&s, Item::InstantRestart),
+        Some("Pause and retry")
+    );
+    for item in [
+        Item::KiaiEffects,
+        Item::HitFlyStyle,
+        Item::PreviewDrum,
+        Item::BlackLane,
+    ] {
+        assert_eq!(heading_of(&s, item), Some("Effects"), "{item:?}");
+    }
+    assert_eq!(heading_of(&s, Item::MenuGlitch), Some("Main menu"));
+    for item in [Item::DiscordPresence, Item::CrashReports] {
+        assert_eq!(heading_of(&s, item), Some("Privacy"), "{item:?}");
+    }
+    // A hidden row shown doesn't move the headings around it.
+    let headings = |s: &State| {
+        s.settings_ui
+            .listed(SECTIONS.len() - 1)
+            .into_iter()
+            .filter_map(|l| match l {
+                Listed::Heading(h) => Some(h),
+                Listed::Row(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = headings(&s);
+    s.settings_ui.krokodil = true;
+    assert_eq!(headings(&s), before);
+    assert_eq!(heading_of(&s, Item::KrokodilKoban), Some("Online"));
+    s.settings_ui.krokodil = false;
+
+    // Advanced: closed at first, its row opens it.
+    let audio = SECTIONS.iter().position(|(n, _)| *n == "AUDIO").unwrap();
+    let row = |item: Item| ITEMS.iter().position(|(_, it)| *it == item).unwrap();
+    let listed = |s: &State, item: Item| {
+        s.settings_ui
+            .listed(audio)
+            .into_iter()
+            .any(|l| matches!(l, Listed::Row(i) if i == row(item)))
+    };
+    assert!(listed(&s, Item::Advanced(audio)));
+    assert!(!listed(&s, Item::AudioBuffer), "closed at first");
+    s.settings_ui.cursor = row(Item::Advanced(audio));
+    press(&mut s, KeyCode::Enter, Instant::now());
+    assert!(listed(&s, Item::AudioBuffer), "Enter on its row opens it");
+    press(&mut s, KeyCode::ArrowDown, Instant::now());
+    assert_eq!(
+        s.settings_ui.item(),
+        Item::AudioBuffer,
+        "the arrows walk into it"
+    );
+    s.settings_ui.cursor = row(Item::Advanced(audio));
+    press(&mut s, KeyCode::Enter, Instant::now());
+    assert!(!listed(&s, Item::AudioBuffer), "and closes it");
+    assert!(
+        !s.cfg.to_text().contains("advanced"),
+        "never saved: closed on every start"
+    );
+
+    // Every row is found by its name, closed groups or not; the one found shows once the
+    // search is left, and its group stays open when the cursor moves out of it.
+    for (i, (_, item)) in ITEMS.iter().enumerate() {
+        if !s.settings_ui.shows(*item) {
+            continue;
+        }
+        s.settings_ui.advanced = Default::default();
+        s.settings_ui
+            .set_search(item.label().to_string(), &|_| String::new());
+        s.settings_ui.cursor = i;
+        s.settings_ui.clear_search();
+        assert!(s.settings_ui.lists(i), "{item:?} found and shown");
+        s.settings_ui.move_cursor(-1);
+        assert!(s.settings_ui.lists(i), "{item:?} still shown after moving");
+    }
+    for (i, (_, item)) in ITEMS.iter().enumerate() {
+        if s.settings_ui.shows(*item) {
+            let found = crate::settings_search::find(item.label(), &|_| String::new(), &|it| {
+                s.settings_ui.shows(it)
+            });
+            assert!(found.contains(&i), "{item:?} found by its name");
+        }
+    }
+}
+
 #[test]
 fn picture_copies_made_ahead_wait_while_a_map_is_played() {
     // Song select's cards make copies of every set's picture in the background, and its hasher

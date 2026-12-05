@@ -1,29 +1,34 @@
 text  110,12   SETTINGS
 text   17,17   < BACK
 text  739,17   Search settings
-text  228,70   Playfield
-text   14,77   LIBRARY
-text  236,114  Playfield area
-text  940,114  full screen
-text   14,133  GAMEPLAY
-text  238,176  Interface editor
-text  981,176  Default
-text   14,189  VIEW
-text  964,235  <
-text 1023,235  >
-text  236,238  Playfield preset
-text  875,238  custom
-text   16,245  INPUT
-text  236,300  Reset playfield area
-text  929,300  Tap to reset
-text   14,301  OFFSET
-text   14,357  AUDIO
-text  236,362  Show playfield size
-text   14,413  VIDEO
-text  236,424  Wheel resizes playfield
-text  236,436  Tap: edit where gameplay is drawn (drag, its edges). In game: drag it about
-text  236,455  too.
-text   14,469  SKIN
+text   14,77   GAMEPLAY
+text  964,77   <
+text 1023,77   >
+text  236,80   Skin
+text  854,80   built-in
+text   14,133  AUDIO
+text  964,139  <
+text 1023,139  >
+text  236,142  Skin parts
+text  741,142  notes from the skin
+text   16,189  INPUT
+text  236,204  Skins folder
+text  940,204  Tap to open
+text   14,245  VIDEO
+text  236,266  Beatmap skins
+text   14,301  VIEW
+text  228,318  Colours
+text   14,357  LIBRARY
+text  964,359  <
+text 1023,359  >
+text  236,362  Note colours
+text  865,362  classic
+text   14,413  SYSTEM
+text  964,421  <
+text 1023,421  >
+text  236,424  Don colour
+text  831,424  #eb452c
+text  236,436  Enter opens the list. osu! skins from osu!'s or taiko.rs's Skins folder.
 hit     0,0      96x46   Key(Escape)
 hit   727,0     340x46   SettingsSearch
 hit     0,58    212x50   SettingsSection(0)
@@ -33,12 +38,17 @@ hit     0,226   212x50   SettingsSection(3)
 hit     0,282   212x50   SettingsSection(4)
 hit     0,338   212x50   SettingsSection(5)
 hit     0,394   212x50   SettingsSection(6)
-hit     0,450   212x30   SettingsSection(7)
-hit   222,92    845x56   SettingRow(31)
-hit   222,154   845x56   SettingRow(32)
-hit   222,216   845x56   SettingRow(33)
-hit   947,222    50x44   SettingStep(33, -1)
-hit  1003,222    50x44   SettingStep(33, 1)
-hit   222,278   845x56   SettingRow(34)
-hit   222,340   845x56   SettingRow(35)
-hit   222,402   845x20   SettingRow(36)
+hit   222,58    845x56   SettingRow(92)
+hit   947,64     50x44   SettingStep(92, -1)
+hit  1003,64     50x44   SettingStep(92, 1)
+hit   222,120   845x56   SettingRow(93)
+hit   947,126    50x44   SettingStep(93, -1)
+hit  1003,126    50x44   SettingStep(93, 1)
+hit   222,182   845x56   SettingRow(94)
+hit   222,244   845x56   SettingRow(95)
+hit   222,340   845x56   SettingRow(96)
+hit   947,346    50x44   SettingStep(96, -1)
+hit  1003,346    50x44   SettingStep(96, 1)
+hit   222,402   845x20   SettingRow(97)
+hit   947,408    50x44   SettingStep(97, -1)
+hit  1003,408    50x44   SettingStep(97, 1)

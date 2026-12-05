@@ -1,31 +1,29 @@
 text  110,12   SETTINGS
 text   17,17   < BACK
 text  739,17   Search settings
-text   14,77   LIBRARY
+text   14,77   GAMEPLAY
 text  964,77   <
 text 1023,77   >
 text  236,80   Language
 text  865,80   English
-text   14,133  GAMEPLAY
+text   14,133  AUDIO
 text  964,139  <
 text 1023,139  >
 text  238,142  Interface font
 text  854,142  built-in
-text   14,189  VIEW
-text  236,204  Startup splash
-text   16,245  INPUT
-text  236,266  Epilepsy warning
-text   14,301  OFFSET
-text  964,325  <
-text 1023,325  >
-text  238,328  Idle screen
-text  782,328  After 2 minutes
-text   14,357  AUDIO
-text  236,390  Legacy menu
-text   14,413  VIDEO
+text   16,189  INPUT
+text  228,194  Startup
+text  236,238  Startup splash
+text   14,245  VIDEO
+text  236,300  Epilepsy warning
+text   14,301  VIEW
+text   14,357  LIBRARY
+text  236,362  First steps guide
+text  929,362  Tap to start
+text   14,413  SYSTEM
+text  228,414  Online
 text  236,436  The language of menus, settings and messages. Song titles stay as their maps
 text  236,455  have them.
-text   14,469  SKIN
 hit     0,0      96x46   Key(Escape)
 hit   727,0     340x46   SettingsSearch
 hit     0,58    212x50   SettingsSection(0)
@@ -35,16 +33,12 @@ hit     0,226   212x50   SettingsSection(3)
 hit     0,282   212x50   SettingsSection(4)
 hit     0,338   212x50   SettingsSection(5)
 hit     0,394   212x50   SettingsSection(6)
-hit     0,450   212x30   SettingsSection(7)
-hit   222,58    845x56   SettingRow(140)
-hit   947,64     50x44   SettingStep(140, -1)
-hit  1003,64     50x44   SettingStep(140, 1)
-hit   222,120   845x56   SettingRow(141)
-hit   947,126    50x44   SettingStep(141, -1)
-hit  1003,126    50x44   SettingStep(141, 1)
-hit   222,182   845x56   SettingRow(142)
-hit   222,244   845x56   SettingRow(143)
-hit   222,306   845x56   SettingRow(144)
-hit   947,312    50x44   SettingStep(144, -1)
-hit  1003,312    50x44   SettingStep(144, 1)
-hit   222,368   845x54   SettingRow(145)
+hit   222,58    845x56   SettingRow(135)
+hit   947,64     50x44   SettingStep(135, -1)
+hit  1003,64     50x44   SettingStep(135, 1)
+hit   222,120   845x56   SettingRow(136)
+hit   947,126    50x44   SettingStep(136, -1)
+hit  1003,126    50x44   SettingStep(136, 1)
+hit   222,216   845x56   SettingRow(137)
+hit   222,278   845x56   SettingRow(138)
+hit   222,340   845x56   SettingRow(139)

@@ -221,9 +221,9 @@ fn page(i: usize, cfg: &Config) -> Page {
                 (
                     "C".into(),
                     tr!(
-                        "calibrate now (later: Settings > Offset)",
-                        "今すぐ調整 (あとで 設定 > オフセット)",
-                        "калибровать сейчас (потом: настройки > Смещение)"
+                        "calibrate now (later: Settings > Audio)",
+                        "今すぐ調整 (あとで 設定 > オーディオ)",
+                        "калибровать сейчас (потом: настройки > Звук)"
                     ),
                 ),
                 (
@@ -261,17 +261,17 @@ fn page(i: usize, cfg: &Config) -> Page {
                 (
                     cap(tr!("Suggestion", "提案", "Подсказка")),
                     tr!(
-                        "Settings > Offset can suggest an offset during a song",
-                        "設定 > オフセット で曲中に提案を表示できます",
-                        "настройки > Смещение: подскажет оффсет прямо в песне"
+                        "Settings > Audio can suggest an offset during a song",
+                        "設定 > オーディオ で曲中に提案を表示できます",
+                        "настройки > Звук: подскажет оффсет прямо в песне"
                     ),
                 ),
                 (
                     cap(tr!("Reset", "リセット", "Сброс")),
                     tr!(
-                        "Settings > Offset clears every map's own offset",
-                        "設定 > オフセット で譜面ごとのオフセットを消せます",
-                        "настройки > Смещение: убрать оффсеты всех карт"
+                        "Settings > Audio clears every map's own offset",
+                        "設定 > オーディオ で譜面ごとのオフセットを消せます",
+                        "настройки > Звук: убрать оффсеты всех карт"
                     ),
                 ),
             ],
@@ -322,9 +322,9 @@ fn page(i: usize, cfg: &Config) -> Page {
                 (
                     cap(tr!("Vsync", "垂直同期", "Vsync")),
                     tr!(
-                        "Settings > Offset has its compensation and calibration",
-                        "補正と調整は 設定 > オフセット に",
-                        "компенсация и её калибровка: настройки > Смещение"
+                        "Settings > Audio > Advanced has its compensation",
+                        "補正は 設定 > オーディオ > 詳細設定 に",
+                        "компенсация: настройки > Звук > Дополнительно"
                     ),
                 ),
                 (
@@ -1041,9 +1041,9 @@ fn draw_touch(c: &mut Canvas, i: usize, cfg: &Config) {
                     "Если ноты кажутся ранними или поздними, откалибруй: потапай в ритм."
                 ),
                 tr!(
-                    "You can do it later in Settings > Offset.",
-                    "あとで 設定 > オフセット からもできます。",
-                    "Потом это есть в Настройки > Смещение."
+                    "You can do it later in Settings > Audio.",
+                    "あとで 設定 > オーディオ からもできます。",
+                    "Потом это есть в Настройки > Звук."
                 ),
             ],
         ),

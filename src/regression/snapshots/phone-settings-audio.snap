@@ -1,27 +1,31 @@
 text  110,12   SETTINGS
 text   17,17   < BACK
 text  739,17   Search settings
-text   14,77   LIBRARY
+text   14,77   GAMEPLAY
 text  236,80   Master volume
 text 1032,80   0%
-text   14,133  GAMEPLAY
+text   14,133  AUDIO
 text  236,142  Music volume
 text 1022,142  70%
-text   14,189  VIEW
+text   16,189  INPUT
 text  236,204  Hitsound volume
 text 1013,204  100%
-text   16,245  INPUT
+text   14,245  VIDEO
 text  236,266  Volume in the background
 text 1022,266  35%
-text   14,301  OFFSET
-text  964,325  <
-text 1023,325  >
-text  236,328  Audio buffer
-text  741,328  256 frames (5.3 ms)
-text   14,357  AUDIO
-text   14,413  VIDEO
+text   14,301  VIEW
+text  228,318  Offset
+text   14,357  LIBRARY
+text  964,359  <
+text 1023,359  >
+text  236,362  Global offset
+text  885,362  +0 ms
+text   14,413  SYSTEM
+text  964,421  <
+text 1023,421  >
+text  236,424  Visual offset
+text  885,424  +0 ms
 text  236,436  Scales music and hitsounds. Anywhere: hold Alt and scroll the mouse wheel.
-text   14,469  SKIN
 hit     0,0      96x46   Key(Escape)
 hit   727,0     340x46   SettingsSearch
 hit     0,58    212x50   SettingsSection(0)
@@ -31,15 +35,17 @@ hit     0,226   212x50   SettingsSection(3)
 hit     0,282   212x50   SettingsSection(4)
 hit     0,338   212x50   SettingsSection(5)
 hit     0,394   212x50   SettingsSection(6)
-hit     0,450   212x30   SettingsSection(7)
-hit   222,58    845x56   SettingRow(100)
-hit   715,58    296x56   SettingLevel(100)
-hit   222,120   845x56   SettingRow(101)
-hit   715,120   296x56   SettingLevel(101)
-hit   222,182   845x56   SettingRow(102)
-hit   715,182   296x56   SettingLevel(102)
-hit   222,244   845x56   SettingRow(103)
-hit   715,244   296x56   SettingLevel(103)
-hit   222,306   845x56   SettingRow(104)
-hit   947,312    50x44   SettingStep(104, -1)
-hit  1003,312    50x44   SettingStep(104, 1)
+hit   222,58    845x56   SettingRow(16)
+hit   715,58    296x56   SettingLevel(16)
+hit   222,120   845x56   SettingRow(17)
+hit   715,120   296x56   SettingLevel(17)
+hit   222,182   845x56   SettingRow(18)
+hit   715,182   296x56   SettingLevel(18)
+hit   222,244   845x56   SettingRow(19)
+hit   715,244   296x56   SettingLevel(19)
+hit   222,340   845x56   SettingRow(20)
+hit   947,346    50x44   SettingStep(20, -1)
+hit  1003,346    50x44   SettingStep(20, 1)
+hit   222,402   845x20   SettingRow(21)
+hit   947,408    50x44   SettingStep(21, -1)
+hit  1003,408    50x44   SettingStep(21, 1)

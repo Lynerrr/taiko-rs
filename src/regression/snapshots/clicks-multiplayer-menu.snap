@@ -1,6 +1,6 @@
 screen multiplayer: MpMenu, 11 areas
 Tab(0) @217,31 -> Select +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +"3.08" +29 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
-Tab(1) @295,31 -> Settings +"<  none found, Enter to pick  >" +"AUDIO" +"Card colour fade" +"Clear lamps" +"GAMEPLAY" +"INPUT" +33 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
+Tab(1) @295,31 -> Settings +"1.00 s" +"1.00x" +"<  1.00x  >" +"AUDIO" +"GAMEPLAY" +"Hide GREAT splash" +25 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
 Tab(2) @396,31 -> MpMenu
 Tab(3) @498,31 -> Download +"Has leaderboard" +"Relevance" +"SORT" +"STATUS" +"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" +"hide installed" +6 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
 MpRow(0) @427,99 -> MpMenu
