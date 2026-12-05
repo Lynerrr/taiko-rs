@@ -1694,11 +1694,7 @@ pub fn draw(
                 inner,
                 iw,
                 input_y,
-                if s.admin {
-                    "message everyone, or an admin /command"
-                } else {
-                    "message everyone online, Enter to send"
-                },
+                "message everyone online, Enter to send",
                 a,
             );
             footer(c, "Enter send  wheel or PgUp/PgDn scroll  /np share a map");

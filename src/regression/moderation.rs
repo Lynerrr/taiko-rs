@@ -111,6 +111,10 @@ fn admin_game_on(server: &AdminServer, tab: Tab, library: Vec<Entry>) -> (State,
         wait_for(&mut s, &mut now, |s| s.admin == admin && s.social.connected),
         "the game logs in"
     );
+    if admin {
+        staff_mode_key(&mut s, now);
+        assert!(s.staff_mode, "an admin turns their tools on");
+    }
     s.open_social();
     s.social.set_tab(tab);
     frame(&mut s, now);
@@ -214,6 +218,15 @@ fn point(s: &mut State, (x, y): (f32, f32)) {
 fn click(s: &mut State) {
     s.mouse_button(true, None);
     s.mouse_button(false, None);
+}
+
+/// Ctrl+Shift+F9: staff mode on or off.
+fn staff_mode_key(s: &mut State, now: Instant) {
+    s.modifiers_ctrl = true;
+    s.modifiers_shift = true;
+    press(s, KeyCode::F9, now);
+    s.modifiers_ctrl = false;
+    s.modifiers_shift = false;
 }
 
 fn ctrl(s: &mut State, code: KeyCode, now: Instant) {
@@ -601,6 +614,155 @@ fn loving_a_map_from_the_song_menu_asks_first() {
         other => panic!("the server heard {other:?}"),
     }
 }
+/// An admin's tools are out only in staff mode, off at every start: no ADMIN tab, no delete
+/// buttons on chat lines, no Love or EPIC in the song menu, and admin commands only in the ADMIN
+/// tab's own box. Ctrl+Shift+F9 or Settings > Online turns it on, a thin line along the top
+/// showing it is. A player sees nothing of it: no setting, and Ctrl+Shift+F9 is F9.
+#[test]
+fn staff_tools_show_only_in_staff_mode() {
+    let songs = Songs::new("moderation-staff-mode", &[maps::basics()]);
+    let server = admin_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server.address.clone();
+    cfg.online_user = "mod".into();
+    cfg.online_token = "t".into();
+    cfg.terms_version = crate::terms::VERSION;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    assert!(wait_for(&mut s, &mut now, |s| s.admin && s.social.connected));
+    let i = s.select.selected().expect("a map is selected");
+    s.library[i].meta.set_id = Some(42);
+    s.social.global = vec![online::ChatLine {
+        from: "ann".into(),
+        to: String::new(),
+        text: "a line".into(),
+        at: 100,
+        medal: None,
+    }];
+    let menu_offers = |s: &mut State| {
+        s.select.menu = Some(ui::SongMenu {
+            cursor: None,
+            previous: None,
+            row: s.select.cursor(),
+            header: false,
+            skin: false,
+            x: 100.0,
+            y: 100.0,
+        });
+        let staff = s.select.menu_items(&s.library).iter().any(|it| {
+            matches!(
+                it.action,
+                ui::MenuAction::Love(..) | ui::MenuAction::Epic(..)
+            )
+        });
+        s.select.menu = None;
+        staff
+    };
+    let chat_deletes = |s: &mut State, now: Instant| {
+        s.open_social();
+        s.social.set_tab(Tab::Chat);
+        let c = frame(s, now);
+        let line = c
+            .texts
+            .iter()
+            .find(|(_, t)| t.contains("a line"))
+            .map(|(g, _)| (c.shapes[g.start].center[0], c.shapes[g.start].center[1]))
+            .expect("the chat shows the line");
+        point(s, line);
+        frame(s, now);
+        let deletes = s
+            .hits
+            .iter()
+            .any(|h| matches!(h.hit, Hit::SocialDeleteChat { .. }));
+        s.social.close();
+        s.mouse = (-1000.0, -1000.0);
+        deletes
+    };
+    let tools_out = |s: &mut State, now: Instant| {
+        let shown = (
+            s.social.tabs().contains(&Tab::Admin),
+            menu_offers(s),
+            chat_deletes(s, now),
+        );
+        assert!(
+            shown == (true, true, true) || shown == (false, false, false),
+            "all or none of the tools: {shown:?}"
+        );
+        shown.0
+    };
+
+    assert!(!s.staff_mode, "off at the start");
+    assert!(!tools_out(&mut s, now));
+    assert!(!shows(&frame(&mut s, now), "STAFF"));
+    // An admin command outside the ADMIN tab isn't run (nor sent as chat).
+    s.open_social();
+    s.social.set_tab(Tab::Chat);
+    s.social.cursor = 0;
+    type_text(&mut s, "/purge bob", now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(s.confirm.is_none(), "nothing asked: the command didn't run");
+    let hint = s.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(hint.contains("ADMIN tab"), "{hint}");
+    s.social.input.clear();
+    s.social.close();
+
+    staff_mode_key(&mut s, now);
+    assert!(s.staff_mode);
+    assert!(tools_out(&mut s, now));
+    assert!(shows(&frame(&mut s, now), "STAFF"), "a line shows it's on");
+    // Still not from the global chat's box, only the ADMIN tab's.
+    s.open_social();
+    s.social.set_tab(Tab::Chat);
+    s.social.cursor = 0;
+    type_text(&mut s, "/purge bob", now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(s.confirm.is_none());
+    s.social.input.clear();
+    s.social.set_tab(Tab::Admin);
+    run_command(&mut s, "/purge bob", now);
+    assert!(
+        s.confirm.is_some(),
+        "the ADMIN tab's box runs it (asking first)"
+    );
+    s.confirm = None;
+    s.social.close();
+
+    staff_mode_key(&mut s, now);
+    assert!(!s.staff_mode);
+    assert!(!tools_out(&mut s, now));
+
+    // Settings > Online has the switch.
+    s.open_settings();
+    assert!(s.settings_ui.shows(settings::Item::StaffMode));
+    s.adjust_setting(settings::Item::StaffMode, 1, None);
+    assert!(s.staff_mode);
+    assert!(
+        !s.cfg.to_text().contains("staff"),
+        "never saved, so the next start is off"
+    );
+
+    // Signed out: off, and the switch goes.
+    s.sign_out("test");
+    assert!(!s.staff_mode && !s.select.admin && !s.social.admin);
+}
+
+#[test]
+fn a_player_sees_nothing_of_staff_mode() {
+    let server = scripted_server(false);
+    let (mut s, now) = admin_game(&server, Tab::Friends);
+    s.social.close();
+    staff_mode_key(&mut s, now);
+    assert!(!s.staff_mode);
+    assert!(s.social.open, "Ctrl+Shift+F9 is F9 for a player");
+    s.social.close();
+    assert!(!shows(&frame(&mut s, now), "STAFF"));
+    s.open_settings();
+    assert!(!s.settings_ui.shows(settings::Item::StaffMode));
+    s.adjust_setting(settings::Item::StaffMode, 1, None);
+    assert!(!s.staff_mode, "nothing to turn on");
+}
+
 /// The next line the game sends to the global chat, drawing frames meanwhile.
 fn next_chat(server: &AdminServer, s: &mut State, now: &mut Instant) -> Option<String> {
     let until = std::time::Instant::now() + Duration::from_secs(5);

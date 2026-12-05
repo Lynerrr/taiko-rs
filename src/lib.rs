@@ -687,6 +687,11 @@ struct State {
     card_pictures: card_pictures::CardPictures,
     /// The account logged in is an admin (the server says so; it checks every admin action).
     admin: bool,
+    /// The account logged in is a loved nominator.
+    nominator: bool,
+    /// The account's staff tools show (Settings > Online, Ctrl+Shift+F9). Never saved: off at
+    /// every start, so they stay out of the way of an admin who is just playing.
+    staff_mode: bool,
     /// Checking the address the server says it moved to (`Reply::Account::server`): the server
     /// that said so and that address, once the address has answered for the same account.
     server_move: Job<Option<(String, String)>>,
@@ -2551,6 +2556,7 @@ impl State {
         self.settings_ui.editing = None;
         self.settings_ui.clear_search();
         self.settings_ui.krokodil = self.is_krokodil();
+        self.settings_ui.staff = self.has_staff_tools();
     }
 
     /// Puts a drum on `code`; false if that key is taken. In Settings and the guide alike.
@@ -3106,6 +3112,51 @@ impl State {
                 .map(|t| (t, 0.0));
         }
         self.main_menu = Some(m);
+    }
+
+    /// The account may use staff tools at all: Staff mode is offered to it.
+    fn has_staff_tools(&self) -> bool {
+        self.admin || self.nominator
+    }
+
+    /// An admin's tools are out: the account is an admin and staff mode is on.
+    fn staff_admin(&self) -> bool {
+        self.admin && self.staff_mode
+    }
+
+    /// Shows or hides the staff tools after the account or staff mode changed.
+    fn apply_staff_mode(&mut self) {
+        self.select.admin = self.staff_admin();
+        self.select.nominator = self.nominator && self.staff_mode;
+        self.social.admin = self.staff_admin();
+        self.settings_ui.staff = self.has_staff_tools();
+    }
+
+    fn set_staff_mode(&mut self, on: bool) {
+        self.staff_mode = on && self.has_staff_tools();
+        self.apply_staff_mode();
+    }
+
+    /// A thin line along the top while staff mode is on, so it's never left on unnoticed.
+    fn draw_staff_mode(&self, c: &mut Canvas) {
+        if !self.staff_mode {
+            return;
+        }
+        let colour = 0xFFD34D;
+        c.rect(0.0, 0.0, c.width, 1.0, rgba(colour, 0.7));
+        let label = tr!("STAFF", "STAFF", "STAFF");
+        let size = 5.0;
+        let w = Canvas::text_width(size, label) + 8.0;
+        let x = c.width / 2.0 - w / 2.0;
+        c.round_rect(
+            [x, -3.0],
+            [w, size + 6.0],
+            2.0,
+            rgba(0x15151d, 0.85),
+            rgba(colour, 0.7),
+            1.0,
+        );
+        c.text(x + 4.0, 1.0, size, rgba(colour, 0.9), label);
     }
 
     /// Logged in as krokodil_koban (their settings row shows).
@@ -3695,6 +3746,7 @@ impl State {
             )
             .into(),
             Item::KrokodilKoban => String::new(),
+            Item::StaffMode => on(self.staff_mode),
             Item::Fullscreen => on(self.fullscreen),
             Item::WindowSize if self.fullscreen => {
                 let (w, h) = self.window_px();
@@ -3920,6 +3972,7 @@ impl State {
             Item::InstantRestart => self.cfg.instant_restart = !self.cfg.instant_restart,
             Item::HitFlash => self.cfg.hit_flash = !self.cfg.hit_flash,
             Item::DiscordPresence => self.cfg.discord_presence = !self.cfg.discord_presence,
+            Item::StaffMode => self.set_staff_mode(!self.staff_mode),
             Item::CrashReports => {
                 self.cfg.send_crash_reports = !self.cfg.send_crash_reports;
                 SEND_CRASH_REPORTS.store(self.cfg.send_crash_reports, Ordering::Relaxed);
@@ -9348,9 +9401,10 @@ impl State {
     fn sign_out(&mut self, why: &str) {
         self.terms_kept = None;
         self.social = social::Social::default();
-        self.select.nominator = false;
+        self.nominator = false;
         self.admin = false;
-        self.select.admin = false;
+        self.staff_mode = false;
+        self.apply_staff_mode();
         self.mapping_sessions = false;
         self.mapping_join = None;
         self.left_mapping = None;
@@ -9840,9 +9894,13 @@ impl State {
                             terms: terms_kept,
                             server,
                         }) => {
-                            self.select.nominator = nominator;
+                            self.nominator = nominator;
                             self.admin = admin;
-                            self.select.admin = admin;
+                            // `apply_staff_mode`, with the account menu borrowed.
+                            self.select.admin = admin && self.staff_mode;
+                            self.select.nominator = nominator && self.staff_mode;
+                            self.social.admin = self.select.admin;
+                            self.settings_ui.staff = admin || nominator;
                             self.epic_asked = false;
                             self.mapping_sessions = taiko_proto::mapping::supported(&features);
                             self.journey_supported =
@@ -12052,30 +12110,21 @@ impl State {
             KeyCode::KeyW if self.modifiers_ctrl => self.social_action(social::Action::Watch),
             KeyCode::KeyP if self.modifiers_ctrl => self.social_action(social::Action::Profile),
             KeyCode::KeyJ if self.modifiers_ctrl => self.social_action(social::Action::Join),
-            KeyCode::KeyK if self.modifiers_ctrl && self.admin => {
+            KeyCode::KeyK if self.modifiers_ctrl && self.staff_admin() => {
                 self.social_action(social::Action::Kick)
             }
-            KeyCode::KeyM if self.modifiers_ctrl && self.admin => {
+            KeyCode::KeyM if self.modifiers_ctrl && self.staff_admin() => {
                 self.social_action(social::Action::Mute)
             }
-            KeyCode::KeyL if self.modifiers_ctrl && self.admin => {
+            KeyCode::KeyL if self.modifiers_ctrl && self.staff_admin() => {
                 self.social_action(social::Action::Lookup)
-            }
-            // An admin's /command, from any chat box (or the admin tab's).
-            KeyCode::Enter | KeyCode::NumpadEnter
-                if self.admin
-                    && admin::is_command(&self.social.input)
-                    && matches!(
-                        row,
-                        Row::AdminInput | Row::Friend(_) | Row::Lobby | Row::Global
-                    ) =>
-            {
-                let text = std::mem::take(&mut self.social.input);
-                self.admin_command(text.trim());
             }
             KeyCode::Enter | KeyCode::NumpadEnter if row == Row::AdminInput => {
                 let text = self.social.input.trim().to_string();
-                if text.starts_with('/') {
+                if admin::is_command(&text) {
+                    self.social.input.clear();
+                    self.admin_command(&text);
+                } else if text.starts_with('/') {
                     self.admin_command(&text);
                 } else if !text.is_empty() {
                     self.toast("admin commands start with / (/help lists them)".into());
@@ -12106,11 +12155,12 @@ impl State {
                     row == Row::Global || (talking && matches!(row, Row::Friend(_) | Row::Lobby));
                 // A mistyped command stays in the box instead of going out as a message.
                 if sends && let Some(word) = admin::command_word(&text) {
-                    let hint = if self.admin {
+                    // Admin commands go in the admin tab's own box only.
+                    let hint = if self.admin && admin::is_command(&text) {
                         tr!(
-                            "no such command: {word} (/help lists them)",
-                            "そのコマンドはありません: {word} (/help で一覧)",
-                            "нет такой команды: {word} (список: /help)";
+                            "{word} works in the ADMIN tab (staff mode: Ctrl+Shift+F9)",
+                            "{word} はADMINタブで使えます (スタッフモード: Ctrl+Shift+F9)",
+                            "{word} работает во вкладке ADMIN (режим модерации: Ctrl+Shift+F9)";
                             [] [word]
                         )
                     } else {
@@ -12320,7 +12370,7 @@ impl State {
                 }
             }
             // Admins watch any solo play from the players tab too.
-            (Row::Player(k), Action::Watch) if self.admin => {
+            (Row::Player(k), Action::Watch) if self.staff_admin() => {
                 if let Some(p) = self.social.players.as_ref().and_then(|v| v.get(k)).cloned() {
                     self.watch(p.name);
                 }
@@ -12755,12 +12805,12 @@ impl State {
                 self.social.sent_activity = Some(a);
             }
         }
-        self.social.admin = self.admin;
-        if !self.admin && self.social.tab == social::Tab::Admin {
+        self.social.admin = self.staff_admin();
+        if !self.social.admin && self.social.tab == social::Tab::Admin {
             self.social.set_tab(social::Tab::Friends);
         }
         // The admin tab keeps its overview fresh while it's open.
-        if self.admin
+        if self.social.admin
             && self.social.open
             && self.social.tab == social::Tab::Admin
             && self.social.connected
@@ -15048,6 +15098,7 @@ impl State {
             }
         }
         self.draw_update(canvas);
+        self.draw_staff_mode(canvas);
         self.draw_left_session(canvas);
         // Over everything so far (the top bar's buttons too); a dialog or a drop goes on top.
         // The idle screen's rays hear what the menu or player plays.

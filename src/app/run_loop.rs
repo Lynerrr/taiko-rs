@@ -1282,6 +1282,8 @@ impl State {
             pictures: pictures::Pictures::default(),
             card_pictures: crate::card_pictures::CardPictures::default(),
             admin: false,
+            nominator: false,
+            staff_mode: false,
             crash,
             crash_sent,
             cfg,

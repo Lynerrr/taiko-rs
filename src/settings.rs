@@ -129,6 +129,8 @@ pub enum Item {
     Changelog,
     /// Only for krokodil_koban: closes taiko.rs and starts osu!stable.
     KrokodilKoban,
+    /// An admin's or loved nominator's tools, shown only while it's on; off at every start.
+    StaffMode,
     HitFlash,
     HitFlyStyle,
     Fullscreen,
@@ -147,7 +149,7 @@ pub enum Item {
     AccentHue,
 }
 
-pub const ITEMS: [(&str, Item); 152] = [
+pub const ITEMS: [(&str, Item); 153] = [
     ("LIBRARY", Item::SongsFolder),
     ("LIBRARY", Item::JourneySaveTo),
     ("LIBRARY", Item::JourneySaveOnLike),
@@ -284,6 +286,7 @@ pub const ITEMS: [(&str, Item); 152] = [
     ("ONLINE", Item::NotifyRequests),
     ("ONLINE", Item::NotifyOnline),
     ("ONLINE", Item::NotifyPlaying),
+    ("ONLINE", Item::StaffMode),
     ("ONLINE", Item::DiscordPresence),
     ("ONLINE", Item::CrashReports),
     ("ONLINE", Item::KrokodilKoban),
@@ -767,6 +770,7 @@ impl Item {
                 "krokodil_kobanモード",
                 "Режим krokodil_koban"
             ),
+            Item::StaffMode => tr!("Staff mode", "スタッフモード", "Режим модерации"),
             Item::CheckUpdates => tr!("Check at startup", "起動時に確認", "Проверять при запуске"),
             Item::Fullscreen => tr!("Fullscreen", "フルスクリーン", "Полный экран"),
             Item::WindowSize => tr!("Window size", "ウィンドウのサイズ", "Размер окна"),
@@ -894,6 +898,7 @@ impl Item {
             | Item::CheckUpdates
             | Item::Fullscreen
             | Item::DiscordPresence
+            | Item::StaffMode
             | Item::CrashReports => Kind::Toggle,
             Item::Key(_) | Item::PresetKey(_) | Item::InterfaceKey | Item::Hotkey(_) => Kind::Key,
             Item::PlayfieldArea
@@ -1363,6 +1368,11 @@ impl Item {
             ),
             // No explanation: krokodil_koban knows.
             Item::KrokodilKoban => "",
+            Item::StaffMode => tr!(
+                "Shows your staff tools: the ADMIN tab and its commands, deleting chat lines, Love and EPIC in the song menu. Off at every start; Ctrl+Shift+F9 switches it anywhere.",
+                "スタッフ用の機能を表示: ADMINタブとそのコマンド、チャットの削除、曲メニューのLoveとEPIC。起動時は毎回オフ。Ctrl+Shift+F9でどこでも切り替え。",
+                "Показывает инструменты модерации: вкладку ADMIN и её команды, удаление сообщений, Love и EPIC в меню песни. При запуске всегда выключен; Ctrl+Shift+F9 переключает где угодно."
+            ),
             Item::AutoplayStyle => tr!(
                 "Which hand autoplay hits each note with: kddk full / semi alternate, single tap, roll, or ddkk.",
                 "オートプレイが各ノーツをどちらの手で叩くか: kddkのフル/セミ交互、片手、ロール、ddkk。",
@@ -1479,6 +1489,8 @@ pub struct SettingsUi {
     pub binding: Option<Item>,
     /// Logged in as krokodil_koban: their own setting shows.
     pub krokodil: bool,
+    /// The account has staff tools (an admin or a loved nominator): Staff mode shows.
+    pub staff: bool,
     /// Open resolution dropdown.
     pub dropdown: Option<Dropdown>,
     /// Open list of a setting's choices.
@@ -2385,6 +2397,7 @@ impl SettingsUi {
             Item::Letterbox | Item::LetterboxSize | Item::LetterboxX | Item::LetterboxY
         );
         (item != Item::KrokodilKoban || self.krokodil)
+            && (item != Item::StaffMode || self.staff)
             && !(letterbox && cfg!(target_os = "android"))
     }
 
