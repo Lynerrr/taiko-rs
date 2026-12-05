@@ -54,8 +54,6 @@ pub(crate) fn browse_text() -> String {
     tr!("Browse...", "参照...", "Обзор...").into()
 }
 
-/// The library entry for a lobby map: same artist/title/difficulty, then the exact file hash.
-/// Only those few candidates are hashed, so this stays cheap with a huge library.
 /// A path for a settings row: its last two folders.
 pub(crate) fn short_path(dir: &std::path::Path) -> String {
     let parts: Vec<_> = dir.components().collect();

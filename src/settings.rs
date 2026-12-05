@@ -106,7 +106,6 @@ pub enum Item {
     Splash,
     /// The flashing-lights warning at startup (`Config::epilepsy_warning`).
     EpilepsyWarning,
-    /// The old layout: tabs on top and no main menu (`Config::main_menu` off).
     LegacyMenu,
     /// The song's notes behind the main menu.
     MenuNotes,

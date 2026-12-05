@@ -1,5 +1,4 @@
-//! Admins' chat commands ("/ban troll", "/mute troll 30m"): typed in any chat box of the F9
-//! panel or in its ADMIN tab, sent as `Up::Admin` (the server checks every one).
+//! Parses slash commands for the friends panel. The server checks permissions for admin requests.
 
 use crate::online::AdminOp;
 
@@ -14,7 +13,6 @@ pub enum Command {
     Help,
 }
 
-/// The commands, for /help.
 pub const HELP: &str = "/ban /unban /kick /mute name 30m|2h|1d /unmute /rename old new /nominator name on|off /rmpfp /purge /lookup /watch /announce text /delplay id /delboard [map hash] /pp id value|reset /roomkick room name /closeroom room /overview";
 
 /// Every command `parse` knows.

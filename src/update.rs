@@ -1,6 +1,5 @@
-//! Self-update from the rolling GitHub release that CI publishes on every push: "latest" from the
-//! main branch, "dev" (test builds) from the `dev` branch. A build updates from the channel it was
-//! built for; switching channels installs the other channel's build.
+//! Self-update from the rolling GitHub releases: `latest` from `worktree-taiko-client` and
+//! `dev-build` from `dev`. Switching channels installs the other channel's build.
 //!
 //! A build knows the commit it was built from (`GITHUB_SHA`, set by GitHub Actions) and the
 //! release says which commit it was built from, so different = newer. Local builds have no

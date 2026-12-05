@@ -1,6 +1,5 @@
-//! The main menu: a lane like the one in a song. The sections ride it as notes, the kat keys
-//! bring one to the hit circle and a don key hits it. It's a layer over song select, so the
-//! music and the background just carry on.
+//! The main menu shares song select's music and background so the camera can move between them
+//! without restarting the preview.
 
 use crate::game::{DON, KAT};
 use crate::hit::{Canvas, Hit};
@@ -744,8 +743,6 @@ impl Menu {
         (1.0 - (self.clock - self.beat_at) / BEAT_MS).clamp(0.0, 1.0) * self.kiai
     }
 
-    /// A frame of the kiai: eases in and out of it, and on each beat in it the drum plays itself
-    /// (rim, face, other rim, face) and the circle throws sparks.
     fn feel_kiai(&mut self, on: bool, beat: Option<(f64, f64)>, dt_ms: f32) {
         approach(
             &mut self.kiai,
@@ -1071,8 +1068,6 @@ impl Menu {
         }
         for (i, item) in ITEMS.iter().enumerate() {
             let x = left + (i as f32 + 0.5) * slot;
-            // In a kiai they hop on the beat, every other one higher.
-            // On every beat they bounce, every other one higher; in a kiai, higher still.
             let high = i as i64 % 2 == self.beat_no.rem_euclid(2);
             // Outside a kiai they float: a slow wave with the music (one rise and fall every two
             // beats, each note a little behind the one before), or with the clock when none

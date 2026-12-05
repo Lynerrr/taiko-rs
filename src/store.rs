@@ -4,10 +4,6 @@
 //! config.txt; `config.txt` itself stays a text file (players edit it by hand) and so do the
 //! replays (the database keeps their file names).
 //!
-//! This is the only module that writes SQL. Each kind of data is read whole and written either
-//! a row at a time (a new score, a play) or whole (the rest, as their files were), so the code
-//! around it keeps its in-memory sets and maps as before.
-//!
 //! The schema's versions are the `store/N.sql` files, applied in order and counted in SQLite's
 //! `user_version`. A database from a newer build (a higher version than this build knows) is
 //! not touched: `open` refuses it.

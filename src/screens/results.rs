@@ -418,7 +418,6 @@ fn send_play(unsent: score_outbox::Unsent, token: String) -> Receiver<Sent> {
     rx
 }
 
-/// "Artist - Title [Version]  1.10x  +HDHR  from 1:23" for a results screen.
 pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64>) -> String {
     let part = match (from, to) {
         (Some(f), Some(t)) => format!("  {} - {}", fmt_time(f), fmt_time(t)),
@@ -435,9 +434,6 @@ pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64
     format!("{} - {} [{}]{part}{tja}", m.artist, m.title, m.version)
 }
 
-/// A results screen's background work (`ui::Detail`): the pp breakdown of `play` on the map at
-/// `path`; with a replay file, the whole play's stats from it; with an online score id, its
-/// replay fetched from `server` first (and saved, see `scores::save_online`).
 /// Whether plays on library map `e` give pp (only ranked, approved and loved ones do, as on
 /// osu!): the online server's verdict (`pp_verdict`), else from the mirrors' status, else
 /// osu!.db's; None when it isn't known.
