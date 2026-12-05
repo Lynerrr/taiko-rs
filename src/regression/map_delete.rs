@@ -252,6 +252,7 @@ fn the_song_menu_offers_deleting_a_difficulty_and_its_set() {
     select(&mut s, now, &path);
     let open = |s: &mut State| {
         s.select.menu = Some(ui::SongMenu {
+            cursor: None,
             row: s.select.cursor(),
             header: false,
             skin: false,

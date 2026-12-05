@@ -181,6 +181,7 @@ fn a_website_set_is_downloaded_into_the_custom_folder_and_updated_whole() {
     let previous = s.menu_previous(row);
     assert_eq!(previous, Some(1));
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         row,
         header: false,
         skin: false,

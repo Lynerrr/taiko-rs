@@ -4746,6 +4746,8 @@ pub struct SongMenu {
     /// A custom set in taiko.rs's own folder with an older version kept: the website's version
     /// number of that one (0: not known).
     pub previous: Option<u32>,
+    /// The item (in `Select::menu_items`) the arrow keys are on; none until one is pressed.
+    pub cursor: Option<usize>,
     pub x: f32,
     pub y: f32,
 }
@@ -5063,7 +5065,7 @@ impl Select {
             let (rx, rw, rh) = (x + 4.0, bw - 8.0, row - 2.0);
             let text_y = ry + (rh - size) / 2.0;
             if first.scope.is_none() {
-                if c.hovered(rx, ry, rw, rh) {
+                if c.hovered(rx, ry, rw, rh) || m.cursor == Some(r.start) {
                     c.round_rect(
                         [rx, ry],
                         [rw, rh],
@@ -5101,7 +5103,7 @@ impl Select {
                 let it = &items[k];
                 let Some(scope) = it.scope else { continue };
                 let (cx, cy, ch) = (chip_x(scope), ry + 1.0, rh - 2.0);
-                let hover = c.hovered(cx, cy, chip_w, ch);
+                let hover = c.hovered(cx, cy, chip_w, ch) || m.cursor == Some(k);
                 // Lit in the colour its status shows in, not the accent: that can be red.
                 let lit = match it.action {
                     MenuAction::Epic(..) => 0x9b7bff,

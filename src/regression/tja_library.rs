@@ -1275,6 +1275,7 @@ fn a_folder_of_many_tja_files_is_a_song_per_file() {
     // A course can't be deleted alone (its chart file holds every course): the menu offers the
     // song only.
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         row: s.select.cursor(),
         header: false,
         skin: false,

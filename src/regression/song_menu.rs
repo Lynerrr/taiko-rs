@@ -21,6 +21,7 @@ fn client(tag: &str) -> (State, Songs, usize) {
 
 fn open(s: &mut State, header: bool) {
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         previous: None,
         row: s.select.cursor(),
         header,
@@ -150,6 +151,88 @@ fn a_songs_own_row_offers_only_what_is_done_to_its_whole_set() {
     let (c, text) = drawn(&s, "song-menu-song");
     each_item_once(&s, &c);
     assert_snapshot("song-menu-song", &text);
+}
+
+/// The menu has every key while it's open: the arrows walk its items and Enter does the one
+/// they're on; Enter before an arrow, Esc or any other key only closes it, and nothing reaches the
+/// list under it (Enter there would start the map, a letter would search).
+#[test]
+fn the_song_menu_keeps_every_key_and_walks_its_items_with_the_arrows() {
+    let (mut s, _songs, i) = client("song-menu-keys");
+    let mut now = Instant::now();
+    let row = s.select.cursor();
+    let mut key = |s: &mut State, code: KeyCode| {
+        now += Duration::from_millis(16);
+        press(s, code, now);
+        frame(s, now);
+    };
+    let untouched = |s: &State| {
+        assert_eq!(scene_name(s), "Select", "the map didn't start");
+        assert_eq!(s.select.cursor(), row, "the list didn't move");
+        assert_eq!(s.select.selected(), Some(i));
+        assert!(s.select.filter.is_empty(), "nothing was searched");
+    };
+
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Escape,
+        KeyCode::KeyX,
+        KeyCode::ArrowLeft,
+    ] {
+        open(&mut s, false);
+        key(&mut s, code);
+        assert!(s.select.menu.is_none(), "{code:?} closes the menu");
+        untouched(&s);
+    }
+
+    open(&mut s, false);
+    key(&mut s, KeyCode::ShiftLeft);
+    assert!(s.select.menu.is_some(), "a modifier alone keeps it open");
+    let count = s.select.menu_items(&s.library).len();
+    let cursor = |s: &State| s.select.menu.as_ref().and_then(|m| m.cursor);
+    key(&mut s, KeyCode::ArrowDown);
+    assert_eq!(cursor(&s), Some(0));
+    key(&mut s, KeyCode::ArrowDown);
+    assert_eq!(cursor(&s), Some(1));
+    key(&mut s, KeyCode::ArrowUp);
+    key(&mut s, KeyCode::ArrowUp);
+    assert_eq!(
+        cursor(&s),
+        Some(count - 1),
+        "up from the first goes round to the last"
+    );
+    key(&mut s, KeyCode::ArrowDown);
+    assert_eq!(cursor(&s), Some(0));
+    untouched(&s);
+
+    let (c, _) = drawn(&s, "song-menu-keys");
+    let first = c
+        .hits
+        .iter()
+        .find(|h| h.hit == crate::hit::Hit::SongMenu(0))
+        .expect("the first item takes clicks")
+        .rect;
+    assert!(
+        c.shapes.iter().any(|sh| {
+            (sh.center[0] - (first[0] + first[2] / 2.0)).abs() < 0.5
+                && (sh.center[1] - (first[1] + first[3] / 2.0)).abs() < 0.5
+                && (sh.half[0] * 2.0 - first[2]).abs() < 0.5
+        }),
+        "the item the arrows are on is lit"
+    );
+
+    let items = s.select.menu_items(&s.library);
+    assert_eq!(items[0].action, ui::MenuAction::Like);
+    key(&mut s, KeyCode::Enter);
+    assert!(
+        s.select.menu.is_none(),
+        "Enter does the item and closes the menu"
+    );
+    assert!(
+        s.select.is_liked(&s.library[i]),
+        "Enter on Like likes the map"
+    );
+    untouched(&s);
 }
 
 #[test]

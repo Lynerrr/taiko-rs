@@ -22,6 +22,44 @@ fn source_digit(code: KeyCode) -> Option<usize> {
     .position(|&k| k == code)
 }
 
+impl State {
+    /// The song menu has every key while it's open: the arrows walk its items and Enter does the
+    /// one they're on; any other key only closes it, so nothing reaches the list under it (Enter
+    /// there would start the map).
+    fn song_menu_key(&mut self, code: KeyCode, window: Option<&Window>) {
+        if matches!(
+            code,
+            KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        ) {
+            return;
+        }
+        let count = self.select.menu_items(&self.library).len();
+        let Some(menu) = self.select.menu.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::ArrowDown if count > 0 => {
+                menu.cursor = Some(menu.cursor.map_or(0, |k| (k + 1) % count));
+            }
+            KeyCode::ArrowUp if count > 0 => {
+                menu.cursor = Some(menu.cursor.map_or(count - 1, |k| (k + count - 1) % count));
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => match menu.cursor.filter(|&k| k < count) {
+                Some(k) => self.click(hit::Hit::SongMenu(k), window),
+                None => self.select.menu = None,
+            },
+            _ => self.select.menu = None,
+        }
+    }
+}
+
 impl SongSelect {
     pub(crate) fn scene() -> Scene {
         Scene::Other(Box::new(SongSelect))
@@ -65,8 +103,8 @@ impl Screen for SongSelect {
             }
             return;
         }
-        // Any key closes the row menu; Esc does nothing else.
-        if state.select.menu.take().is_some() && code == KeyCode::Escape {
+        if state.select.menu.is_some() {
+            state.song_menu_key(code, window);
             return;
         }
         if state.select.lens_ui.is_some() {

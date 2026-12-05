@@ -563,6 +563,7 @@ fn loving_a_map_from_the_song_menu_asks_first() {
     let title = s.library[i].shown_label();
     let love = |s: &mut State, one: bool| {
         s.select.menu = Some(ui::SongMenu {
+            cursor: None,
             previous: None,
             row: s.select.cursor(),
             header: false,

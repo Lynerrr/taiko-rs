@@ -8093,6 +8093,7 @@ impl State {
                 let skin = self.menu_has_skin(row);
                 let previous = self.menu_previous(row);
                 self.select.menu = Some(ui::SongMenu {
+                    cursor: None,
                     previous,
                     row,
                     header: false,
@@ -8105,6 +8106,7 @@ impl State {
                 let skin = self.menu_has_skin(row);
                 let previous = self.menu_previous(row);
                 self.select.menu = Some(ui::SongMenu {
+                    cursor: None,
                     previous,
                     row,
                     header: true,
