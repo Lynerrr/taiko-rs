@@ -923,6 +923,51 @@ fn settings_localizes_its_keyboard_and_value_editing_hints() {
 }
 
 #[test]
+fn a_minimum_size_scroll_thumb_stays_inside_the_changelog_track() {
+    let (mut s, _songs, now) = client("changelog-scrollbar", vec![maps::basics()]);
+    s.changelog = Some(changelog::View::loaded(
+        (0..1_000)
+            .map(|i| changelog::Change {
+                title: format!("change #{i}"),
+                date: "2000-01-01".into(),
+                points: Vec::new(),
+            })
+            .collect(),
+    ));
+    let scrollbar = |c: &Canvas| {
+        let [track, thumb] = &c.shapes[c.shapes.len() - 2..] else {
+            unreachable!();
+        };
+        assert_eq!(thumb.center[0], track.center[0]);
+        assert_eq!(thumb.half[0], track.half[0]);
+        (
+            track.center[1],
+            track.half[1],
+            thumb.center[1],
+            thumb.half[1],
+        )
+    };
+    let draw = |s: &State| {
+        let mut c = Canvas {
+            audit: true,
+            ..Default::default()
+        };
+        c.clear(WIDTH);
+        s.changelog.as_ref().unwrap().draw(&mut c);
+        c
+    };
+    let (track_y, track_half, top_y, thumb_half) = scrollbar(&draw(&s));
+    assert_eq!(thumb_half, 6.0);
+    assert_eq!(top_y - thumb_half, track_y - track_half);
+
+    press(&mut s, KeyCode::End, now);
+    let last = draw(&s);
+    let (_, _, bottom_y, thumb_half) = scrollbar(&last);
+    assert_eq!(bottom_y + thumb_half, track_y + track_half);
+    assert!(shows(&last, "change #999"));
+}
+
+#[test]
 fn settings_open_change_and_close_with_the_keyboard() {
     let (mut s, _songs, mut now) = client("settings", vec![maps::basics()]);
     let mut log = String::new();

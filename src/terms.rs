@@ -186,27 +186,13 @@ impl View {
                 Kind::Gap => 0.0,
             };
         }
-        if body.len() > fits {
-            let (bar_h, all) = (fits as f32 * line_h, body.len() as f32);
-            let x = px + pw - 10.0;
-            c.round_rect(
-                [x, top],
-                [3.0, bar_h],
-                1.5,
-                rgba(0x2a2a38, 1.0),
-                rgba(0, 0.0),
-                0.0,
-            );
-            let len = (fits as f32 / all * bar_h).max(12.0);
-            c.round_rect(
-                [x, top + scroll as f32 / all * bar_h],
-                [3.0, len],
-                1.5,
-                rgba(accent(), 0.9),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
+        crate::style::scrollbar(
+            c,
+            [px + pw - 10.0, top, 3.0, fits as f32 * line_h],
+            fits,
+            body.len(),
+            scroll,
+        );
     }
 }
 

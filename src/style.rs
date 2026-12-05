@@ -85,6 +85,38 @@ pub fn rule(c: &mut Canvas, x: f32, y: f32, w: f32) {
     c.rect(x, y, w, tone::LINE, rgba(tone::EDGE, 1.0));
 }
 
+pub fn scrollbar(
+    c: &mut Canvas,
+    [x, y, w, h]: [f32; 4],
+    visible: usize,
+    total: usize,
+    offset: usize,
+) {
+    let max_scroll = total.saturating_sub(visible);
+    if max_scroll == 0 || h <= 0.0 {
+        return;
+    }
+    let thumb = (h * visible as f32 / total as f32).max(12.0).min(h);
+    let y_thumb = y + (h - thumb) * (offset.min(max_scroll) as f32 / max_scroll as f32);
+    let radius = w / 2.0;
+    c.round_rect(
+        [x, y],
+        [w, h],
+        radius,
+        rgba(0x2a2a38, 1.0),
+        rgba(0, 0.0),
+        0.0,
+    );
+    c.round_rect(
+        [x, y_thumb],
+        [w, thumb],
+        radius,
+        rgba(render::accent(), 0.9),
+        rgba(0, 0.0),
+        0.0,
+    );
+}
+
 /// Song select's ground over the whole screen (in the screen's units), `alpha` of the way on:
 /// the cold tint, and the vignette darker towards the screen's edges.
 pub fn ground(c: &mut Canvas, alpha: f32) {
