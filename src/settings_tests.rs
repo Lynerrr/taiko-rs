@@ -2243,7 +2243,7 @@ fn one_click_on_a_main_menu_note_opens_it() {
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     s.scene = SongSelect::scene();
     s.main_menu = Some(menu::Menu::new());
-    s.click(crate::hit::Hit::MenuItem(6), None);
+    s.click(crate::hit::Hit::MenuItem(5), None);
     let m = s.main_menu.as_ref().unwrap();
     assert_eq!(m.current(), menu::Item::Settings);
     assert!(m.is_leaving(), "no second click at the circle needed");
@@ -2755,7 +2755,8 @@ fn a_screen_opened_from_the_main_menu_fades_in() {
     assert_eq!(frame_off(&mut s), None);
     // Exit only asks, over the menu: nothing fades.
     s.close_settings();
-    s.menu_open(menu::Item::Exit);
+    s.click(crate::hit::Hit::MenuExit, None);
+    assert!(s.quit_asked);
     assert_eq!(s.screen_fade, None);
 }
 
@@ -2768,10 +2769,10 @@ fn pointing_at_a_main_menu_note_selects_it() {
     s.main_menu = Some(menu::Menu::new());
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert!(s.on_menu());
-    // Along the panel's middle, the first spot on Medals.
+    // Along the panel's middle, the first spot on Download.
     let medals = menu::ITEMS
         .iter()
-        .position(|&i| i == menu::Item::Medals)
+        .position(|&i| i == menu::Item::Download)
         .unwrap();
     let y = 240.0 - 30.0;
     let x = (0..853)
@@ -2779,7 +2780,10 @@ fn pointing_at_a_main_menu_note_selects_it() {
         .find(|&x| s.hit_at(x, y) == Some(crate::hit::Hit::MenuItem(medals)))
         .expect("a note there");
     point(&mut s, x + 20.0, y);
-    assert_eq!(s.main_menu.as_ref().unwrap().current(), menu::Item::Medals);
+    assert_eq!(
+        s.main_menu.as_ref().unwrap().current(),
+        menu::Item::Download
+    );
     // The keys move on from it, and a pointer left where it is doesn't take it back.
     s.menu_step(1);
     let (mx, my) = s.mouse;

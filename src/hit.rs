@@ -47,6 +47,8 @@ pub enum Hit {
     /// The main menu's buttons to our Discord server and to supporting the game.
     DiscordServer,
     Support,
+    /// The main menu's corner button that asks to quit, as Esc there does.
+    MenuExit,
     /// A music button of the main menu or the player, and the player's timeline.
     Music(crate::player::Control),
     MusicBar,

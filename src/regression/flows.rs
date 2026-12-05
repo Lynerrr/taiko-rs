@@ -146,6 +146,64 @@ fn a_replay_or_autoplay_never_says_space_skips_its_intro() {
     assert!(!shows(&c, PROMPT), "autoplay doesn't offer it");
 }
 
+/// The main menu's lane has only where to go: Exit is a small button in the corner (asking, as
+/// Esc does), Medals are in the profile, and so is how long the game has been running, on the
+/// player's own profile only.
+#[test]
+fn the_main_menu_keeps_exit_in_a_corner_and_the_session_in_the_profile() {
+    let (mut s, _songs, mut now) = client("main-menu-corner", vec![maps::basics()]);
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    now += FRAME;
+    let c = frame(&mut s, now);
+    for gone in ["MEDALS", "EXIT", "Running", "In songs"] {
+        assert!(!shows(&c, gone), "{gone} isn't on the main menu");
+    }
+    let exit = s
+        .hits
+        .iter()
+        .find(|h| h.hit == crate::hit::Hit::MenuExit)
+        .expect("an exit button")
+        .rect;
+    assert!(
+        exit[0] + exit[2] > c.width - 40.0 && exit[1] + exit[3] > 440.0,
+        "in the bottom right corner: {exit:?}"
+    );
+    assert!(exit[2] <= 50.0 && exit[3] <= 40.0, "small: {exit:?}");
+    s.click(crate::hit::Hit::MenuExit, None);
+    assert!(s.quit_asked, "the button asks first");
+    s.quit_asked = false;
+    press(&mut s, KeyCode::Escape, now);
+    assert!(s.quit_asked, "so does Esc");
+    s.quit_asked = false;
+
+    let profile = |name: &str| profile::View {
+        name: name.into(),
+        state: profile::State::Loaded(Box::new(online::Profile {
+            name: name.into(),
+            ..Default::default()
+        })),
+        relax: false,
+    };
+    s.mp_menu.account = Some("tester".into());
+    s.profile = Some(profile("tester"));
+    now += FRAME;
+    let c = frame(&mut s, now);
+    assert!(
+        shows(&c, "Running") && shows(&c, "In songs"),
+        "their own profile"
+    );
+    assert!(
+        s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::Key(KeyCode::KeyM)),
+        "with its Medals"
+    );
+    s.profile = Some(profile("someone"));
+    now += FRAME;
+    assert!(!shows(&frame(&mut s, now), "Running"), "not someone else's");
+}
+
 #[test]
 fn picture_copies_made_ahead_wait_while_a_map_is_played() {
     // Song select's cards make copies of every set's picture in the background, and its hasher

@@ -71,7 +71,9 @@ impl View {
         }
     }
 
-    pub fn draw(&self, c: &mut Canvas) {
+    /// `session`: how long the game has been running and how much of it was in songs (seconds),
+    /// on the player's own profile.
+    pub fn draw(&self, c: &mut Canvas, session: Option<(f64, f64)>) {
         let w = c.width;
         c.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.72));
         let phone = crate::mobile::active();
@@ -115,6 +117,21 @@ impl View {
             Hit::Key(KeyCode::KeyB),
             false,
         );
+        if let Some((running, playing)) = session {
+            let (running, playing) = (time_text(running), time_text(playing));
+            let text = tr!(
+                "Running {running}   In songs {playing}",
+                "起動 {running}   プレイ {playing}",
+                "Запущено {running}   В песнях {playing}"; [] [running, playing]);
+            let room = pw - bw * 2.0 - browser_w - 48.0;
+            c.text(
+                px + 16.0,
+                by + (bh - size) / 2.0,
+                size,
+                rgba(0x9a9ab0, 1.0),
+                &Canvas::fit(size, room, &text),
+            );
+        }
         if matches!(self.state, State::Loaded(_)) {
             c.button(
                 px + pw - bw * 2.0 - 18.0,
@@ -283,6 +300,16 @@ impl View {
     }
 }
 
+/// `secs` as a session's length: "45s", "12m", "1h 02m".
+fn time_text(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    match (s / 3600, s / 60 % 60) {
+        (0, 0) => format!("{s}s"),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h {m:02}m"),
+    }
+}
+
 /// Plays as two-line rows: the map, then accuracy, combo, mods and rate; pp on the right.
 fn score_rows(c: &mut Canvas, rows: &[OnlineScore], x: f32, top: f32, w: f32, bottom: f32) {
     let row = crate::mobile::pick(26.0, 46.0);
@@ -345,5 +372,16 @@ fn score_rows(c: &mut Canvas, rows: &[OnlineScore], x: f32, top: f32, w: f32, bo
             rgba(0x9a9ab0, 1.0),
             &Canvas::fit(6.0, room, &line),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn times_read_at_a_glance() {
+        assert_eq!(super::time_text(45.9), "45s");
+        assert_eq!(super::time_text(12.0 * 60.0), "12m");
+        assert_eq!(super::time_text(3720.0), "1h 02m");
+        assert_eq!(super::time_text(-1.0), "0s");
     }
 }

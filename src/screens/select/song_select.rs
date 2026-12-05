@@ -445,13 +445,6 @@ fn draw_menu(state: &mut State, canvas: &mut Canvas, frame: &Frame, layer: Layer
             song: song.as_deref(),
             maps: state.library.len(),
             paused,
-            session: (
-                frame
-                    .now
-                    .saturating_duration_since(state.started)
-                    .as_secs_f64(),
-                state.session_play_ms / 1000.0,
-            ),
             glitch: state.cfg.menu_glitch,
             shifting: !matches!(layer, Layer::Whole),
             away: match layer {

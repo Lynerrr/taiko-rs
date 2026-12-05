@@ -322,7 +322,18 @@ impl State {
             }
             Layer::Profile => {
                 if let Some(p) = &self.profile {
-                    p.draw(canvas);
+                    let own = self
+                        .mp_menu
+                        .account
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(&p.name));
+                    let session = own.then(|| {
+                        (
+                            now.saturating_duration_since(self.started).as_secs_f64(),
+                            self.session_play_ms / 1000.0,
+                        )
+                    });
+                    p.draw(canvas, session);
                 }
             }
             Layer::Medals => {
