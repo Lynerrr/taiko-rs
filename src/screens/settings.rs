@@ -84,8 +84,8 @@ pub(crate) fn size_char(code: KeyCode) -> Option<char> {
 /// A typed setting value as a number: units after it ("ms", "%", "x") are fine, a comma works
 /// as the decimal point, and "off" / "unlimited" are 0.
 pub(crate) fn parse_number(text: &str) -> Option<f64> {
-    let t = text.trim().to_ascii_lowercase();
-    if ["off", "unlimited", "none"].contains(&t.as_str()) {
+    let t = text.trim().to_lowercase();
+    if ["off", "unlimited", "none", "выкл", "нет", "オフ"].contains(&t.as_str()) {
         return Some(0.0);
     }
     let num: String = t

@@ -167,9 +167,9 @@ pub fn select(family: &str) -> bool {
             })
         };
         let ok = family.is_empty() || font.is_some();
-        let cap = font
-            .as_ref()
-            .map_or(PX, |f| f.metrics('H', PX).height.max(1) as f32);
+        let cap = font.as_ref().map_or(PX, |font| {
+            cap_height(font.has_glyph('H').then(|| font.metrics('H', PX).height))
+        });
         *cache = Cache {
             requested: family.into(),
             font,
@@ -179,6 +179,12 @@ pub fn select(family: &str) -> bool {
         };
         ok
     })
+}
+
+fn cap_height(cap_glyph_height: Option<usize>) -> f32 {
+    cap_glyph_height
+        .filter(|&height| height > 0)
+        .map_or(PX * 0.7, |height| height as f32)
 }
 
 /// Keep the atlas bounded without permanently losing glyphs after browsing many map titles.
@@ -273,6 +279,13 @@ pub fn uploads(since: u64) -> Vec<Rc<Glyph>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_cap_glyph_uses_a_normal_font_scale() {
+        assert!((PX * 0.6..=PX).contains(&cap_height(None)));
+        assert_eq!(cap_height(Some(0)), cap_height(None));
+        assert_eq!(cap_height(Some(23)), 23.0);
+    }
 
     #[test]
     fn a_full_atlas_restarts_between_frames_with_new_upload_revisions() {

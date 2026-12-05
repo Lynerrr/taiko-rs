@@ -198,7 +198,10 @@ fn found(text: &str, word: &str) -> Option<u32> {
 /// How far down the list a setting goes for `word`; None if it doesn't have it.
 fn rank(entry: &Entry, key: &str, word: &str) -> Option<u32> {
     found(&entry.label, word)
-        .or_else(|| (!key.is_empty() && key.split('+').any(|part| part == word)).then_some(2))
+        .or_else(|| {
+            (!key.is_empty() && (key == word || key.split('+').any(|part| part == word)))
+                .then_some(2)
+        })
         .or_else(|| found(&entry.words, word).map(|tier| 3 + tier.min(1)))
         .or_else(|| found(&entry.section, word).map(|_| 5))
         .or_else(|| found(&entry.help, word).map(|_| 6))
@@ -273,6 +276,25 @@ mod tests {
         )
         .first()
         .map(|&i| ITEMS[i].1)
+    }
+
+    #[test]
+    fn settings_search_finds_a_complete_key_chord() {
+        let matches = find(
+            "ctrl+q",
+            &|item| {
+                if item == Item::Hotkey(0) {
+                    "Ctrl+Q".into()
+                } else {
+                    String::new()
+                }
+            },
+            &|_| true,
+        );
+        assert_eq!(
+            matches.iter().map(|&i| ITEMS[i].1).collect::<Vec<_>>(),
+            [Item::Hotkey(0)]
+        );
     }
 
     #[test]

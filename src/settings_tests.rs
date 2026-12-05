@@ -1106,6 +1106,13 @@ fn typed_numbers_take_units_and_commas() {
 }
 
 #[test]
+fn localized_off_words_are_accepted_in_numeric_settings() {
+    for off in ["off", " ВЫКЛ ", "нет", "オフ"] {
+        assert_eq!(parse_number(off), Some(0.0), "{off}");
+    }
+}
+
+#[test]
 fn typed_values_are_clamped_and_bad_ones_refused() {
     let mut s = layout_tests::state();
     s.apply_typed(Item::ScrollSpeed, "9").unwrap();

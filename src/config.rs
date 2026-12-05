@@ -1830,6 +1830,18 @@ impl Config {
 
     /// The settings in the config file's `text`.
     pub(crate) fn parse_text(text: &str) -> Config {
+        let finite32 = |text: &str, fallback| {
+            text.parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .unwrap_or(fallback)
+        };
+        let finite64 = |text: &str, fallback| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .unwrap_or(fallback)
+        };
         let mut cfg = Config {
             existed: true,
             ..Config::default()
@@ -1865,9 +1877,7 @@ impl Config {
                         .or(new_offset)
                 }
                 "offset_version" => offset_version = v.parse().unwrap_or(offset_version),
-                "offset_latency_ms" => {
-                    cfg.offset_latency_ms = v.parse().unwrap_or(cfg.offset_latency_ms)
-                }
+                "offset_latency_ms" => cfg.offset_latency_ms = finite64(v, cfg.offset_latency_ms),
                 "visual_offset_ms" => {
                     cfg.visual_offset_ms = v
                         .parse::<f64>()
@@ -1877,30 +1887,16 @@ impl Config {
                 }
                 "vsync_compensation" => cfg.vsync_compensation = v != "false",
                 "vsync_tune_ms" => {
-                    cfg.vsync_tune_ms = v
-                        .parse::<f64>()
-                        .unwrap_or(cfg.vsync_tune_ms)
-                        .clamp(-200.0, 200.0)
+                    cfg.vsync_tune_ms = finite64(v, cfg.vsync_tune_ms).clamp(-200.0, 200.0)
                 }
-                "scroll_speed" => {
-                    cfg.scroll_speed = v.parse::<f64>().unwrap_or(cfg.scroll_speed).clamp(0.3, 4.0)
-                }
+                "scroll_speed" => cfg.scroll_speed = finite64(v, cfg.scroll_speed).clamp(0.3, 4.0),
                 "scroll_speed_osu" => osu_scroll_speed = v == "true",
-                "master_volume" => {
-                    cfg.master_volume = v.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0)
-                }
+                "master_volume" => cfg.master_volume = finite32(v, 1.0).clamp(0.0, 1.0),
                 "unfocused_volume" => {
-                    cfg.unfocused_volume = v
-                        .parse::<f32>()
-                        .unwrap_or(cfg.unfocused_volume)
-                        .clamp(0.0, 1.0)
+                    cfg.unfocused_volume = finite32(v, cfg.unfocused_volume).clamp(0.0, 1.0)
                 }
-                "music_volume" => {
-                    cfg.music_volume = v.parse::<f32>().unwrap_or(cfg.music_volume).clamp(0.0, 1.0)
-                }
-                "fx_volume" => {
-                    cfg.fx_volume = v.parse::<f32>().unwrap_or(cfg.fx_volume).clamp(0.0, 1.0)
-                }
+                "music_volume" => cfg.music_volume = finite32(v, cfg.music_volume).clamp(0.0, 1.0),
+                "fx_volume" => cfg.fx_volume = finite32(v, cfg.fx_volume).clamp(0.0, 1.0),
                 "present_mode" => cfg.present = PresentChoice::parse(v).unwrap_or(cfg.present),
                 "offset_scale" => cfg.offset_scale = OffsetScale::parse(v).unwrap_or_default(),
                 "menu_vsync" => cfg.menu_vsync = v != "false",
@@ -1908,13 +1904,8 @@ impl Config {
                 "graphics_api" => cfg.graphics_api = v.trim().to_ascii_lowercase(),
                 "fps_cap" => cfg.fps_cap = v.parse().unwrap_or(cfg.fps_cap),
                 "playfield_area" => cfg.playfield_area = Area::parse(v).unwrap_or(Area::FULL),
-                "bg_dim" => cfg.bg_dim = v.parse::<f32>().unwrap_or(0.8).clamp(0.0, 1.0),
-                "rate" => {
-                    cfg.rate = v
-                        .parse::<f64>()
-                        .unwrap_or(1.0)
-                        .clamp(RATE_RANGE.0, RATE_RANGE.1)
-                }
+                "bg_dim" => cfg.bg_dim = finite32(v, 0.8).clamp(0.0, 1.0),
+                "rate" => cfg.rate = finite64(v, 1.0).clamp(RATE_RANGE.0, RATE_RANGE.1),
                 "rate_keep_pitch" => cfg.rate_keep_pitch = v != "false",
                 "calibration_bpm" => {
                     cfg.calibration_bpm = v
@@ -1934,8 +1925,8 @@ impl Config {
                 "letterbox_size" => {
                     cfg.letterbox_size = crate::layout::parse_size(v).unwrap_or(cfg.letterbox_size)
                 }
-                "letterbox_x" => cfg.letterbox_pos.0 = v.parse().unwrap_or(0.0),
-                "letterbox_y" => cfg.letterbox_pos.1 = v.parse().unwrap_or(0.0),
+                "letterbox_x" => cfg.letterbox_pos.0 = finite32(v, 0.0),
+                "letterbox_y" => cfg.letterbox_pos.1 = finite32(v, 0.0),
                 "data_folder" => cfg.data_folder = (!v.is_empty()).then(|| PathBuf::from(v)),
                 "animations" => cfg.animations = v != "false",
                 "splash" => cfg.splash = v != "false",
@@ -1943,9 +1934,7 @@ impl Config {
                 "main_menu" => cfg.main_menu = v != "false",
                 "legacy_menu" => legacy_menu = Some(v == "true"),
                 "menu_notes" => cfg.menu_notes = v != "false",
-                "menu_notes_dim" => {
-                    cfg.menu_notes_dim = v.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0)
-                }
+                "menu_notes_dim" => cfg.menu_notes_dim = finite32(v, 0.0).clamp(0.0, 1.0),
                 "guide_seen" => cfg.guide_seen = v == "true",
                 "check_updates" => cfg.check_updates = v != "false",
                 "sort" => cfg.sort = v.to_string(),
@@ -2011,9 +2000,7 @@ impl Config {
                 "notify_mentions" => cfg.notify_mentions = v != "false",
                 "notify_requests" => cfg.notify_requests = v != "false",
                 "discord_app_id" => cfg.discord_app_id = v.to_string(),
-                "resume_delay_ms" => {
-                    cfg.resume_delay_ms = v.parse::<f64>().unwrap_or(1000.0).clamp(0.0, 3000.0)
-                }
+                "resume_delay_ms" => cfg.resume_delay_ms = finite64(v, 1000.0).clamp(0.0, 3000.0),
                 "show_offset_hint" => cfg.show_offset_hint = v == "true",
                 "show_map_info" => cfg.show_map_info = v != "false",
                 "mp_scoreboard" => cfg.mp_scoreboard = v != "false",
@@ -2996,6 +2983,30 @@ pub(crate) fn fresh_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_floats_fall_back_when_the_file_contains_nonfinite_values() {
+        let cfg = Config::parse_text(
+            "send_crash_reports = false\ndiscord_presence = false\nscroll_speed_osu = true\n\
+             scroll_speed = NaN\nmaster_volume = NaN\nmusic_volume = inf\nfx_volume = -inf\n\
+             unfocused_volume = NaN\nbg_dim = NaN\nmenu_notes_dim = NaN\nrate = NaN\n\
+             letterbox_x = -inf\nletterbox_y = NaN\noffset_latency_ms = inf\n\
+             vsync_tune_ms = NaN\nresume_delay_ms = NaN\nsong_list_share = NaN\nsong_preview_size = NaN\n",
+        );
+        let defaults = Config::default();
+        assert_eq!(cfg.scroll_speed, defaults.scroll_speed);
+        assert_eq!(cfg.volumes(), defaults.volumes());
+        assert_eq!(cfg.unfocused_volume, defaults.unfocused_volume);
+        assert_eq!(cfg.bg_dim, defaults.bg_dim);
+        assert_eq!(cfg.menu_notes_dim, defaults.menu_notes_dim);
+        assert_eq!(cfg.rate, defaults.rate);
+        assert_eq!(cfg.letterbox_pos, defaults.letterbox_pos);
+        assert_eq!(cfg.offset_latency_ms, defaults.offset_latency_ms);
+        assert_eq!(cfg.vsync_tune_ms, defaults.vsync_tune_ms);
+        assert_eq!(cfg.resume_delay_ms, defaults.resume_delay_ms);
+        assert_eq!(cfg.song_list_share, defaults.song_list_share);
+        assert_eq!(cfg.song_preview_size, defaults.song_preview_size);
+    }
 
     #[test]
     fn old_map_offsets_are_turned_round_once_and_kept() {

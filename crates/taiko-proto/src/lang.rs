@@ -66,10 +66,16 @@ thread_local! {
 /// Runs `f` with the text it asks for in `lang`, on this thread only, whatever the interface is
 /// showing meanwhile.
 pub fn with<T>(lang: Lang, f: impl Fn() -> T) -> T {
-    BORROWED.with(|b| b.set(Some(lang)));
-    let out = f();
-    BORROWED.with(|b| b.set(None));
-    out
+    struct Restore(Option<Lang>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BORROWED.with(|language| language.set(self.0));
+        }
+    }
+
+    let _restore = Restore(BORROWED.with(|language| language.replace(Some(lang))));
+    f()
 }
 
 pub fn current() -> Lang {
@@ -482,6 +488,24 @@ pub fn odd_reply() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nested_translation_restores_the_outer_language() {
+        set(Lang::En);
+        with(Lang::Ja, || {
+            with(Lang::Ru, || assert_eq!(current(), Lang::Ru));
+            assert_eq!(current(), Lang::Ja);
+        });
+        assert_eq!(current(), Lang::En);
+    }
+
+    #[test]
+    fn a_panicking_translation_restores_the_previous_language() {
+        set(Lang::En);
+        let result = std::panic::catch_unwind(|| with(Lang::Ru, || panic!("test panic")));
+        assert!(result.is_err());
+        assert_eq!(current(), Lang::En);
+    }
 
     #[test]
     fn picks_the_current_language() {
