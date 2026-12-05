@@ -80,7 +80,7 @@ impl Stream {
             out[i * 2] = f32::from_bits(self.ring[slot * 2].load(Ordering::Relaxed));
             out[i * 2 + 1] = f32::from_bits(self.ring[slot * 2 + 1].load(Ordering::Relaxed));
         }
-        self.head.store(at + n as i64, Ordering::Relaxed);
+        self.head.store(at + n as i64, Ordering::Release);
         n
     }
 
@@ -445,6 +445,10 @@ impl Pipeline {
     }
 }
 
+fn fill_frames(ahead: i64, unread: i64) -> usize {
+    (ahead.min(RING as i64) - unread).clamp(0, BLOCK as i64) as usize
+}
+
 /// Keeps the ring filled ahead of the music, until the song's let go of.
 fn run(stream: Weak<Stream>, mut pipeline: Pipeline, sample_rate: u32) {
     let ahead = (AHEAD_SECS * sample_rate as f64) as i64;
@@ -458,7 +462,7 @@ fn run(stream: Weak<Stream>, mut pipeline: Pipeline, sample_rate: u32) {
             eprintln!("stream: the music has run dry {stalls} times");
             (told, last_told) = (stalls, Instant::now());
         }
-        let head = s.head.load(Ordering::Relaxed);
+        let head = s.head.load(Ordering::Acquire);
         // Past the song's end there's nothing to make: the callback plays silence there until
         // the music is sent back into the song (the song select preview goes round again). Asked
         // to start out there, the file can't seek to it.
@@ -481,12 +485,13 @@ fn run(stream: Weak<Stream>, mut pipeline: Pipeline, sample_rate: u32) {
             continue;
         }
         s.from.store(head, Ordering::Release);
-        if pipeline.finished || to - head >= ahead {
+        let frames = fill_frames(ahead, to - head);
+        if pipeline.finished || frames == 0 {
             drop(s);
             std::thread::sleep(Duration::from_millis(4));
             continue;
         }
-        match pipeline.produce(BLOCK, &mut block) {
+        match pipeline.produce(frames, &mut block) {
             Ok(()) => {
                 s.write(&block);
                 if pipeline.finished {
@@ -583,6 +588,25 @@ pub fn open(
 mod tests {
     use super::*;
     use crate::audio::{change_rate, decode_source};
+
+    #[test]
+    fn high_sample_rates_do_not_overwrite_unread_frames() {
+        let stream = Stream::new((RING * 2) as i64);
+        stream.write(&[0.25, -0.25]);
+        stream.write(&vec![0.5; (RING - 2) * 2]);
+        assert_eq!(
+            fill_frames((AHEAD_SECS * 192_000.0) as i64, (RING - 1) as i64),
+            1
+        );
+        let ahead = (AHEAD_SECS * 192_000.0) as i64;
+        let frames = fill_frames(ahead, (RING - 1) as i64);
+        stream.write(&vec![0.75; frames * 2]);
+        assert_eq!(fill_frames(ahead, RING as i64), 0);
+        let mut first = [0.0; 2];
+        assert_eq!(stream.read(0, &mut first), 1);
+        assert_eq!(first, [0.25, -0.25]);
+        assert_eq!(fill_frames(ahead, RING as i64 - 1), 1);
+    }
 
     /// A WAV of `secs` seconds at `rate`: a tone with clicks on it, not the same twice.
     fn wav(secs: f64, rate: u32) -> Arc<[u8]> {
