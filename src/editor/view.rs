@@ -1445,7 +1445,12 @@ impl View {
         }
         self.stale = None;
         self.stale_remote = false;
-        match beatmap::from_text(&self.ed.chart.to_text()) {
+        match self
+            .ed
+            .chart
+            .to_text()
+            .and_then(|text| beatmap::from_text(&text))
+        {
             Ok(map) => {
                 let track = self.track.clone().unwrap_or_else(|| {
                     Arc::new(Track {
@@ -3358,8 +3363,11 @@ impl View {
         self.commit_typing();
         let was = self.ed.path.clone();
         // In a mapping session: the credits, and the session's other difficulties too.
-        let others = match &self.collab {
-            Some(s) => s.save_with_credits(&mut self.ed)?,
+        let others = match &mut self.collab {
+            Some(s) => {
+                s.sync.collect(&mut self.ed);
+                s.save_with_credits(&mut self.ed)?
+            }
             None => 0,
         };
         let kept = self.ed.save()?;
@@ -6439,7 +6447,7 @@ mod tests {
             v.ed.path_of(g).unwrap().points,
             crate::editor::motion::PATHS[2].1.to_vec()
         );
-        let text = v.ed.chart.to_text();
+        let text = v.ed.chart.to_text().unwrap();
         let gm = crate::beatmap::from_text(&text).unwrap().gimmick.unwrap();
         assert_eq!(gm.fakes.len(), 1);
         assert!(gm.groups[0].path.is_some());
@@ -6711,7 +6719,7 @@ mod tests {
         let mut v = clips_view();
         v.set_time(5000.0);
         put_fx(&mut v, 7);
-        let text = v.ed.chart.to_text();
+        let text = v.ed.chart.to_text().unwrap();
         assert!(text.contains(&format!("TkoVersion: {}", crate::tko::TKO_VERSION)));
         let back = crate::tko::format::read(&text).unwrap().gimmick;
         assert_eq!(back.clips, v.ed.clips());
@@ -8034,7 +8042,7 @@ mod tests {
         press(&mut v, Btn::N(NAct::Seed(-1)));
         assert_eq!(v.ed.gimmick().unwrap().graph.seed, 1);
         put(&mut v, Kind::Random, 20.0, 20.0);
-        let text = v.ed.chart.to_text();
+        let text = v.ed.chart.to_text().unwrap();
         let back = crate::editor::chart::Chart::parse_tko(&text).unwrap();
         assert_eq!(back.gimmick.unwrap().graph, v.ed.gimmick().unwrap().graph);
         let _ = std::fs::remove_file(&v.ed.path);
@@ -8728,7 +8736,7 @@ mod tests {
         assert!(matches!(v.typing, Some((Field::Meta(Key::Tags), _))));
         assert_eq!(v.ed.setting(Key::BasedOn), "Someone Else");
         assert_eq!(
-            crate::custom::edit_of(&v.ed.chart.to_text()),
+            crate::custom::edit_of(&v.ed.chart.to_text().unwrap()),
             (Some(123), Some("Someone Else".to_string()))
         );
     }
@@ -8869,7 +8877,7 @@ mod tests {
             v.ed.set_background_from(&outside.join("a,b.png")).unwrap(),
             "a_b.png"
         );
-        let text = v.ed.chart.to_text();
+        let text = v.ed.chart.to_text().unwrap();
         assert_eq!(
             crate::beatmap::read_meta_from(text.as_bytes())
                 .unwrap()

@@ -596,7 +596,11 @@ mod tests {
         assert_eq!(c.object(id).unwrap().time, 1000.0);
         assert!(!h.can_undo(), "the whole drag was one step");
         // Back where it started, the object writes its own original line again.
-        assert!(c.to_text().contains("256,192,1000,1,0,0:0:0:0:\r\n"));
+        assert!(
+            c.to_text()
+                .unwrap()
+                .contains("256,192,1000,1,0,0:0:0:0:\r\n")
+        );
     }
 
     #[test]
@@ -633,7 +637,7 @@ mod tests {
         assert_eq!((c.objects.len(), c.timing.len()), (5, 3));
         h.undo(&mut c);
         assert_eq!((c.objects.len(), c.timing.len()), (5, 2));
-        assert_eq!(c.to_text(), MAP, "back to the original text");
+        assert_eq!(c.to_text().unwrap(), MAP, "back to the original text");
     }
 
     #[test]

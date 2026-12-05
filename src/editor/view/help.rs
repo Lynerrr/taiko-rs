@@ -136,7 +136,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "Saving",
-        text: "Ctrl+S saves and keeps a .bak of the original the first time. Esc leaves; with unsaved changes you are asked first. Press ? at any time for every shortcut.",
+        text: "Ctrl+S saves and keeps a .bak (original for .osu, previous version for .tko). Esc leaves; with unsaved changes you are asked first. Press ? at any time for every shortcut.",
         at: At::Modes,
         mode: Mode::Compose,
     },

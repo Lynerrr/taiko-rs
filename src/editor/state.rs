@@ -117,13 +117,6 @@ fn folder_name_for(from: &Path, dir: &Path) -> Result<String, String> {
     ))
 }
 
-/// `path` with `.bak` added, where a save keeps the file's first version.
-fn backup_of(path: &Path) -> PathBuf {
-    let mut bak = path.as_os_str().to_owned();
-    bak.push(".bak");
-    PathBuf::from(bak)
-}
-
 impl Editor {
     pub fn new(chart: Chart, path: PathBuf) -> Editor {
         let named = named_by(&chart);
@@ -218,8 +211,11 @@ impl Editor {
         }
         std::fs::rename(&self.path, &target)
             .map_err(|e| format!("can't rename the file to {file}: {e}"))?;
-        // The first version kept beside it goes along.
-        let (bak, new_bak) = (backup_of(&self.path), backup_of(&target));
+        // Keep the backup beside the renamed chart.
+        let (bak, new_bak) = (
+            super::chart::backup_of(&self.path),
+            super::chart::backup_of(&target),
+        );
         if bak.exists() && !new_bak.exists() {
             let _ = std::fs::rename(&bak, &new_bak);
         }
@@ -1147,11 +1143,11 @@ mod tests {
         }
         // And the game agrees: it reads the saved chart back with the same end.
         let id = e.place_roll(5000.0, 6000.0).unwrap();
-        let map = crate::beatmap::parse_raw(&e.chart.to_text());
+        let map = crate::beatmap::parse_raw(&e.chart.to_text().unwrap());
         let roll = map.notes.iter().find(|n| n.time == 5000.0).unwrap();
         assert_eq!(roll.end_time, 6000.0);
         assert!(e.set_end(id, 6400.0, false));
-        let map = crate::beatmap::parse_raw(&e.chart.to_text());
+        let map = crate::beatmap::parse_raw(&e.chart.to_text().unwrap());
         assert_eq!(
             map.notes
                 .iter()
@@ -1306,7 +1302,12 @@ mod tests {
             e.delete_timing(e.chart.timing[0].id).is_err(),
             "the only red line stays"
         );
-        assert!(e.chart.to_text().contains("5000,-50,4,1,0,100,0,1"));
+        assert!(
+            e.chart
+                .to_text()
+                .unwrap()
+                .contains("5000,-50,4,1,0,100,0,1")
+        );
     }
 
     #[test]

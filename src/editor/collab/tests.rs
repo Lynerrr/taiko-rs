@@ -181,7 +181,7 @@ type Canon = (String, Vec<(u64, String)>, Vec<(u64, String)>);
 
 fn canon(c: &Chart) -> Canon {
     (
-        c.to_text(),
+        c.to_text().unwrap(),
         c.timing.iter().map(|p| (p.id, p.to_line(""))).collect(),
         c.objects.iter().map(|o| (o.id, o.to_line(""))).collect(),
     )
@@ -844,11 +844,15 @@ fn tko_effects_and_fake_notes_reach_everyone_in_a_session() {
     settle(&mut server, &mut [&mut host, &mut mapper]);
     assert_eq!((host.sync.pending(), mapper.sync.pending()), (0, 0));
 
-    let text = host.ed.chart.to_text();
-    assert_eq!(text, mapper.ed.chart.to_text(), "the same .tko everywhere");
+    let text = host.ed.chart.to_text().unwrap();
+    assert_eq!(
+        text,
+        mapper.ed.chart.to_text().unwrap(),
+        "the same .tko everywhere"
+    );
     let replayed = server.replayed();
     assert_eq!(
-        replayed[0].to_text(),
+        replayed[0].to_text().unwrap(),
         text,
         "and as the server's log makes it"
     );
@@ -905,7 +909,10 @@ fn making_a_tko_in_a_session_makes_it_one_for_everyone() {
     };
     assert!(mapper.ed.key(Subject::Field(FieldProp::Zoom), zoom, false));
     settle(&mut server, &mut [&mut host, &mut mapper]);
-    assert_eq!(host.ed.chart.to_text(), mapper.ed.chart.to_text());
+    assert_eq!(
+        host.ed.chart.to_text().unwrap(),
+        mapper.ed.chart.to_text().unwrap()
+    );
     let g = host.ed.gimmick().unwrap();
     assert_eq!(g.field_track(FieldProp::Zoom).unwrap().keys, vec![zoom]);
 }
@@ -957,8 +964,14 @@ fn keys_two_players_add_to_one_effect_at_once_are_both_kept_and_undo_takes_back_
             vec![key(1000.0, 1.2), key(3000.0, 0.8)]
         );
     }
-    assert_eq!(host.ed.chart.to_text(), mapper.ed.chart.to_text());
-    assert_eq!(server.replayed()[0].to_text(), host.ed.chart.to_text());
+    assert_eq!(
+        host.ed.chart.to_text().unwrap(),
+        mapper.ed.chart.to_text().unwrap()
+    );
+    assert_eq!(
+        server.replayed()[0].to_text().unwrap(),
+        host.ed.chart.to_text().unwrap()
+    );
 }
 
 #[test]

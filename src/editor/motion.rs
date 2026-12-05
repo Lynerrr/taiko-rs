@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(e.group_of_selection(), Some(own));
         assert_eq!(e.group_size(own), 1);
         // Saved and read back, it keeps its group; the game gives it that one.
-        let back = Chart::parse_tko(&e.chart.to_text()).unwrap();
+        let back = Chart::parse_tko(&e.chart.to_text().unwrap()).unwrap();
         let groups: Vec<Option<u16>> = back
             .objects
             .iter()
