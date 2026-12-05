@@ -148,8 +148,6 @@ notify_messages = true
 notify_mentions = true
 notify_requests = true
 # multiplayer
-mp_port = 7777
-mp_address =
 # online server (accounts, lobbies) and the account logged in there
 online_server = tls://130.78.31.127:17801
 online_user =

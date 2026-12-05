@@ -157,8 +157,6 @@ notify_mentions = false
 notify_requests = false
 # multiplayer
 mp_name = tester
-mp_port = 7788
-mp_address = 10.0.0.2:7777
 # online server (accounts, lobbies) and the account logged in there
 online_server = example.org:7800
 online_user = someone

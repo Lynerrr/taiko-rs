@@ -823,8 +823,6 @@ pub struct Config {
     pub mod_presets: Vec<crate::mods::Preset>,
     /// Multiplayer: display name, port to host on, last address joined.
     pub mp_name: String,
-    pub mp_port: u16,
-    pub mp_address: String,
     /// The online server (accounts, lobbies), and the saved login there.
     pub online_server: String,
     pub online_user: String,
@@ -1117,8 +1115,6 @@ impl Default for Config {
                 .ok()
                 .filter(|u| !u.is_empty())
                 .unwrap_or_else(|| "player".into()),
-            mp_port: 7777,
-            mp_address: String::new(),
             online_server: crate::online::DEFAULT_SERVER.to_string(),
             online_user: String::new(),
             online_token: String::new(),
@@ -2007,8 +2003,6 @@ impl Config {
                 // Mods taken out of the game don't come back from an old config.
                 "mods" => cfg.mods = Mods::parse(v).playable(),
                 "mp_name" if !v.is_empty() => cfg.mp_name = v.to_string(),
-                "mp_port" => cfg.mp_port = v.parse().unwrap_or(cfg.mp_port),
-                "mp_address" => cfg.mp_address = v.to_string(),
                 "online_server" if !v.is_empty() => {
                     cfg.online_server = crate::online::moved_off_the_forwarder(v)
                 }
@@ -2575,10 +2569,7 @@ impl Config {
             "# pop-ups: a friend starts a map / comes online / messages you, a global chat line mentions you, friend requests\nnotify_playing = {}\nnotify_online = {}\nnotify_messages = {}\nnotify_mentions = {}\nnotify_requests = {}\n",
             self.notify_playing, self.notify_online, self.notify_messages, self.notify_mentions, self.notify_requests
         ));
-        out.push_str(&format!(
-            "# multiplayer\nmp_name = {}\nmp_port = {}\nmp_address = {}\n",
-            self.mp_name, self.mp_port, self.mp_address
-        ));
+        out.push_str(&format!("# multiplayer\nmp_name = {}\n", self.mp_name));
         out.push_str(&format!(
             "# online server (accounts, lobbies) and the account logged in there\nonline_server = {}\nonline_user = {}\n",
             self.online_server, self.online_user
@@ -2983,6 +2974,18 @@ pub(crate) fn fresh_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obsolete_lan_settings_are_ignored_and_left_out_of_new_saves() {
+        let cfg = Config::parse_text(
+            "send_crash_reports = false\ndiscord_presence = false\nmp_port = 7788\nmp_address = 127.0.0.1:7788\nmp_name = Player\n",
+        );
+        assert_eq!(cfg.mp_name, "Player");
+        let saved = cfg.to_text();
+        assert!(!saved.contains("mp_port ="));
+        assert!(!saved.contains("mp_address ="));
+        assert_eq!(Config::parse_text(&saved).mp_name, "Player");
+    }
 
     #[test]
     fn config_floats_fall_back_when_the_file_contains_nonfinite_values() {
