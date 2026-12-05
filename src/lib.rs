@@ -12230,6 +12230,11 @@ impl State {
                     self.open_profile(p.name.clone());
                 }
             }
+            (Row::AdminPlayer(k), Action::Profile) => {
+                if let Some(p) = self.social.overview.as_ref().and_then(|o| o.players.get(k)) {
+                    self.open_profile(p.name.clone());
+                }
+            }
             // Elsewhere: our own.
             (_, Action::Profile) => match self.mp_menu.account.clone() {
                 Some(me) => self.open_profile(me),
@@ -12258,7 +12263,6 @@ impl State {
                 let muted = p.muted_until.is_some_and(|t| t > discord::unix_now());
                 match action {
                     Action::Watch => self.watch(p.name),
-                    Action::Profile => self.open_profile(p.name),
                     Action::Kick => self.admin_op(online::AdminOp::Kick { name: p.name }),
                     Action::Mute => self.admin_op(online::AdminOp::Mute {
                         name: p.name,
@@ -16659,17 +16663,35 @@ impl State {
                 }
             }
             Hit::SocialBack => self.social.close_conversation(),
-            Hit::SocialDeleteChat(i) => {
-                if let Some(l) = self.social.global.get(i).cloned() {
+            Hit::SocialDeleteChat { at, from } => {
+                let line = self
+                    .social
+                    .global
+                    .iter()
+                    .find(|l| l.at == at && social::name_id(&l.from) == from)
+                    .cloned();
+                if let Some(l) = line {
                     self.admin_op(online::AdminOp::DeleteGlobal {
                         from: l.from,
                         at: l.at,
                     });
                 }
             }
-            Hit::SocialAction(i, action) => {
-                self.social.cursor = i;
-                self.social_action(action);
+            Hit::SocialAction(target, action) => {
+                match self.social.find(target, self.mp.is_some()) {
+                    Some(i) => {
+                        self.social.cursor = i;
+                        self.social_action(action);
+                    }
+                    None => self.toast(
+                        tr!(
+                            "they're not on the list any more",
+                            "もうリストにいません",
+                            "этого больше нет в списке"
+                        )
+                        .into(),
+                    ),
+                }
             }
             Hit::SocialNote(i) => {
                 if i < self.social.notes.len() {
