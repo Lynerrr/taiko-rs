@@ -15,7 +15,6 @@ struct OffsetRun {
     measure: calibrate::Measurement,
     first_beat: i64,
     checked_beat: i64,
-    clean_hits: usize,
     needs_more: bool,
     phase: Phase,
 }
@@ -36,26 +35,31 @@ enum Phase {
 }
 
 impl OffsetRun {
-    fn new(beat_ms: f64, hitsounds: bool) -> Self {
+    fn new(beat_ms: f64) -> Self {
         Self {
             beat_ms,
-            hitsounds,
+            hitsounds: false,
             measure: calibrate::Measurement::default(),
             first_beat: i64::from(calibrate::COUNT_IN_BEATS),
             checked_beat: i64::MIN,
-            clean_hits: 0,
             needs_more: false,
             phase: Phase::Measure,
         }
     }
 
-    fn reset_measure(&mut self, time: f64) {
+    fn reset_measure(&mut self, game: &Game, time: f64) {
         self.measure = calibrate::Measurement::default();
         self.first_beat = self
             .first_beat
             .max((time / self.beat_ms).floor() as i64 + 1);
+        for (note, state) in game.map().notes.iter().zip(game.state()) {
+            let beat = (note.time / self.beat_ms).round() as i64;
+            if beat >= self.first_beat && state.judged().is_none() {
+                self.first_beat = beat;
+                break;
+            }
+        }
         self.checked_beat = i64::MIN;
-        self.clean_hits = 0;
         self.needs_more = false;
         self.phase = Phase::Measure;
     }
@@ -89,8 +93,7 @@ impl OffsetRun {
             }
             self.checked_beat = beat;
         }
-        let (beats, hits, estimate) = self.measure.window(beat, play_offset);
-        self.clean_hits = hits;
+        let (beats, _, estimate) = self.measure.window(beat, play_offset);
         if early || beats == calibrate::MEASURE_BEATS {
             if let Some(estimate) = estimate {
                 let phrase_ms = self.beat_ms * f64::from(calibrate::PHRASE_BEATS);
@@ -134,10 +137,23 @@ impl OffsetRun {
         now: Instant,
         audio: Option<&dyn Audio>,
         offset: f64,
-        keep_errors: bool,
+        verify_start_visual_offset: Option<f64>,
     ) {
         let time = game.raw_time() - offset;
         let close_ms = game.windows().miss.min(self.beat_ms / 2.0);
+        let skip_before = if let Some(visual_offset) = verify_start_visual_offset {
+            time + visual_offset.max(0.0) + self.beat_ms
+        } else {
+            let last_judged = game
+                .map()
+                .notes
+                .iter()
+                .zip(game.state())
+                .rfind(|(_, state)| state.judged().is_some())
+                .map_or(f64::NEG_INFINITY, |(note, _)| note.time);
+            // Skip past the last judgement even when it lies exactly on the old cutoff.
+            (time - close_ms).max(last_judged + self.beat_ms / 2.0)
+        };
         let phrase = f64::from(calibrate::PHRASE_BEATS);
         let first = (time / (self.beat_ms * phrase)).floor().max(0.0) * phrase;
         let mut map = beatmap::calibration_map(self.beat_ms, 0, CHART_BEATS);
@@ -149,10 +165,10 @@ impl OffsetRun {
             Mods::parse("NF"),
         ));
         next.continue_clock(game);
-        if keep_errors {
+        if verify_start_visual_offset.is_none() && matches!(self.phase, Phase::Verify { .. }) {
             next.keep_hit_errors(game);
         }
-        next.skip_to(time - close_ms);
+        next.skip_to(skip_before);
         next.set_mute_hits(!self.hitsounds);
         next.view.show_hp = false;
         next.update(now, audio, offset);
@@ -190,7 +206,6 @@ impl State {
         let rate = self.audio.as_ref().map_or(48000, |audio| audio.rate);
         let beat_frames = audio::metronome_beat_frames(rate, 60000.0 / self.cfg.calibration_bpm);
         let beat_ms = beat_frames as f64 * 1000.0 / f64::from(rate);
-        let hitsounds = !vsync && self.cfg.volumes().1 > 0.0;
         let beats = if vsync {
             calibrate::total_beats(beat_ms)
         } else {
@@ -206,12 +221,12 @@ impl State {
         if let Some(audio) = &self.audio {
             audio.play_loop(track, game.raw_time());
         }
-        game.set_mute_hits(!hitsounds);
+        game.set_mute_hits(true);
         game.view.show_hp = false;
         self.play = Some(Box::new(game));
         self.scene = Scene::Other(Box::new(Calibration {
             back: Box::new(back),
-            offset: (!vsync).then(|| OffsetRun::new(beat_ms, hitsounds)),
+            offset: (!vsync).then(|| OffsetRun::new(beat_ms)),
         }));
         self.refresh_play_offset();
     }
@@ -330,7 +345,7 @@ impl Screen for Calibration {
                         if state.cfg.volumes().1 > 0.0 =>
                     {
                         run.hitsounds = !run.hitsounds;
-                        run.reset_measure(game.input_time(at, base));
+                        run.reset_measure(game, game.input_time(at, base));
                         game.set_mute_hits(!run.hitsounds);
                         game.clear_hit_errors();
                         return;
@@ -340,7 +355,7 @@ impl Screen for Calibration {
                         return;
                     }
                     (Phase::Pending { .. } | Phase::Verify { .. }, KeyCode::KeyR) => {
-                        run.reset_measure(game.input_time(at, base));
+                        run.reset_measure(game, game.input_time(at, base));
                         game.clear_hit_errors();
                         return;
                     }
@@ -443,23 +458,22 @@ impl Screen for Calibration {
                     visual_delta: 0.0,
                     original: false,
                 };
-                run.renew_chart(game, frame.now, audio, base + offset_delta, false);
+                run.renew_chart(game, frame.now, audio, base + offset_delta, Some(visual));
             } else if game.time() >= game.span().1 - run.beat_ms * 8.0
                 && ((game.time() / run.beat_ms).fract() >= 0.5
                     || game.time() >= game.span().1 - run.beat_ms * 2.0)
             {
-                let keep_errors = matches!(run.phase, Phase::Verify { .. });
-                run.renew_chart(game, frame.now, audio, base + run.offsets().0, keep_errors);
+                run.renew_chart(game, frame.now, audio, base + run.offsets().0, None);
             }
             match run.phase {
                 Phase::Measure | Phase::Pending { .. } => {
                     calibrate::draw_measure(
                         canvas,
-                        game.time()
-                            >= f64::from(calibrate::COUNT_IN_BEATS) * run.beat_ms
-                                - run.beat_ms / 2.0,
+                        game.time() >= (run.first_beat as f64 - 0.5) * run.beat_ms,
                         run.hitsounds && state.cfg.volumes().1 > 0.0,
-                        run.clean_hits,
+                        run.measure.warmup_remaining(),
+                        run.measure
+                            .clean_hits((game.time() / run.beat_ms).round() as i64),
                         run.needs_more,
                         matches!(run.phase, Phase::Pending { .. }),
                     );

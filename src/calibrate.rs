@@ -26,6 +26,7 @@ pub fn draw_measure(
     c: &mut Canvas,
     hitting: bool,
     hitsounds: bool,
+    warmup_remaining: usize,
     hits: usize,
     needs_more: bool,
     pending: bool,
@@ -58,11 +59,20 @@ pub fn draw_measure(
     };
     line(c, 160.0, 20.0, rgba(0xffffff, 1.0), instruction);
     if hitting && !pending {
-        let count = tr!(
-            "{hits} clean hits", "有効打 {hits} 回", "Учтено ударов: {hits}"; [] [hits]
-        );
+        let count = if warmup_remaining > 0 {
+            tr!(
+                "Warm-up: {warmup_remaining} hits left",
+                "ウォームアップ：残り {warmup_remaining} 打",
+                "Разминка (осталось ударов: {warmup_remaining})";
+                [] [warmup_remaining]
+            )
+        } else {
+            tr!(
+                "Clean hits: {hits}", "有効打 {hits} 回", "Учтено ударов: {hits}"; [] [hits]
+            )
+        };
         line(c, 213.0, 11.0, rgba(accent(), 1.0), &count);
-        if needs_more {
+        if needs_more && warmup_remaining == 0 {
             line(
                 c,
                 240.0,
