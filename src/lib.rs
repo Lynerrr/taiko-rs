@@ -6539,7 +6539,10 @@ impl State {
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                 self.adjust_setting(item, 1, window)
             }
-            KeyCode::Tab if self.behind_settings().is_some_and(|prev| prev.is_select()) => {
+            KeyCode::Tab
+                if !self.cfg.drum_menus
+                    && self.behind_settings().is_some_and(|prev| prev.is_select()) =>
+            {
                 self.open_multiplayer();
             }
             KeyCode::Escape | KeyCode::Tab | KeyCode::F1 => self.close_settings(),
@@ -13820,7 +13823,7 @@ impl State {
             self.key_inner(code, repeat, text, at, window);
             return;
         }
-        if !pressed.modified() && self.select_zone_key(code, window) {
+        if self.select_zone_key(pressed, repeat, window) {
             return;
         }
         if let Some(mapped) = self.drum_menu_key(code) {
@@ -13893,6 +13896,7 @@ impl State {
             && !self.on_menu()
             && self.mod_select.is_none()
             && self.select.picker.is_none()
+            && self.select.lens_ui.is_none()
             && self.customization_tab().is_none()
             && !self.social.open
             && self.profile.is_none()
@@ -13921,16 +13925,25 @@ impl State {
 
     /// Song select's rows of buttons with `Config::drum_menus`: Tab moves between them and the
     /// list. True if `code` was theirs.
-    fn select_zone_key(&mut self, code: KeyCode, window: Option<&Window>) -> bool {
+    fn select_zone_key(
+        &mut self,
+        chord: keys::Chord,
+        repeat: bool,
+        window: Option<&Window>,
+    ) -> bool {
         if !self.cfg.drum_menus || !self.select_open() || self.picking_lobby_map {
             return false;
         }
-        if code == KeyCode::Tab {
-            self.select.searching = false;
-            self.select_zone = self
-                .select_zone
-                .tabbed(&self.select_rows, self.modifiers_shift);
+        let code = chord.key;
+        if code == KeyCode::Tab && !(chord.ctrl || chord.alt || chord.super_key) {
+            if !repeat {
+                self.select.searching = false;
+                self.select_zone = self.select_zone.tabbed(&self.select_rows, chord.shift);
+            }
             return true;
+        }
+        if chord.modified() {
+            return false;
         }
         if self.select.searching {
             if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {

@@ -1041,6 +1041,38 @@ fn song_select_searches_sorts_and_moves_through_the_list() {
 }
 
 #[test]
+fn tabs_stay_with_the_active_screen_when_drum_navigation_is_on() {
+    let (mut s, _songs, mut now) = client("drum-nav-tab-owner", vec![maps::basics()]);
+    press(&mut s, KeyCode::Tab, now);
+    assert_eq!(scene_name(&s), "Settings");
+
+    let mut cfg = harness::config();
+    cfg.drum_menus = true;
+    let songs = Songs::new("drum-tab-select", &[maps::basics()]);
+    let mut s = state_with(cfg, songs.entries());
+    ready(&mut s, &mut now);
+    assert!(s.select_rows.get(false, 0).is_some());
+    assert_eq!(s.select_zone, drum_nav::Zone::List);
+    press(&mut s, KeyCode::Tab, now);
+    let row = s.select_zone;
+    assert!(matches!(row, drum_nav::Zone::Row { .. }));
+    assert_eq!(scene_name(&s), "Select");
+    s.modifiers_shift = true;
+    press(&mut s, KeyCode::Tab, now);
+    s.modifiers_shift = false;
+    assert_eq!(s.select_zone, drum_nav::Zone::List);
+    assert_eq!(scene_name(&s), "Select");
+
+    s.modifiers_ctrl = true;
+    press(&mut s, KeyCode::KeyO, now);
+    s.modifiers_ctrl = false;
+    assert_eq!(scene_name(&s), "Settings");
+    press(&mut s, KeyCode::Tab, now);
+    assert_eq!(scene_name(&s), "Select");
+    assert_eq!(s.select_zone, drum_nav::Zone::List);
+}
+
+#[test]
 fn the_top_tabs_lead_to_every_part_of_the_game() {
     let (mut s, _songs, mut now) = client("tabs", vec![maps::basics()]);
     let mut log = String::new();
