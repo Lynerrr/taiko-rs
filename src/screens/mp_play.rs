@@ -9,11 +9,25 @@ use crate::*;
 pub(crate) struct MpPlay {
     /// Esc was pressed once at this time: a second one soon after forfeits.
     quit_armed: Option<Instant>,
+    /// The library entry played in this match (picked freestyle difficulty or host map).
+    pub(crate) entry: usize,
+    /// The map left the library while playing (e.g. library refreshed).
+    pub(crate) gone: bool,
+    /// Map time the match started from (None: from the beginning).
+    from: Option<f64>,
+    /// Defense co-op match (never ranked or saved).
+    defense: bool,
 }
 
 impl MpPlay {
-    pub(crate) fn scene() -> Scene {
-        Scene::Other(Box::new(MpPlay { quit_armed: None }))
+    pub(crate) fn scene(entry: usize, gone: bool, from: Option<f64>, defense: bool) -> Scene {
+        Scene::Other(Box::new(MpPlay {
+            quit_armed: None,
+            entry,
+            gone,
+            from,
+            defense,
+        }))
     }
 }
 
@@ -46,6 +60,10 @@ impl Screen for MpPlay {
 
     fn in_match(&self) -> bool {
         true
+    }
+
+    fn map_entry(&self) -> Option<usize> {
+        (!self.gone).then_some(self.entry)
     }
 
     fn holds_game(&self) -> bool {
@@ -181,6 +199,7 @@ impl Screen for MpPlay {
                                 )));
                         }
                         state.stop_audio();
+                        state.clear_pending_play();
                         state.scene = MpResults::scene();
                     } else {
                         *quit_armed = Some(Instant::now());
@@ -246,6 +265,8 @@ impl Screen for MpPlay {
                 multiplayer::draw_scoreboard(c, s, &live);
             });
         }
+        let mut finished = false;
+        let (unranked, failed) = (game.mods().unranked(), game.failed());
         if let Some(s) = &mut state.mp {
             if s.last_live.elapsed() >= Duration::from_millis(100) {
                 s.last_live = now;
@@ -261,16 +282,33 @@ impl Screen for MpPlay {
             }
             if done {
                 // Failing (SD / PF) ends the match for you like forfeiting does.
-                let failed = game.failed_early();
+                let failed_early = game.failed_early();
                 s.client
                     .send(net::ClientMsg::Finished(multiplayer::final_from(
                         game.stats(),
-                        failed,
+                        failed_early,
                     )));
-                if failed && let Some(a) = &state.audio {
+                if failed_early && let Some(a) = &state.audio {
                     a.stop();
                 }
+                finished = true;
                 next = Some(MpResults::scene());
+            }
+        }
+        if finished {
+            let eligible = !self.gone
+                && self.entry < state.library.len()
+                && self.from.is_none()
+                && !self.defense
+                && !state.auto
+                && !unranked;
+            if eligible {
+                super::play::record_clear_lamp(state, self.entry);
+            }
+            if eligible && !failed {
+                super::play::settle_passed_play(state, self.entry, visual_offset, false, true);
+            } else {
+                state.clear_pending_play();
             }
         }
 

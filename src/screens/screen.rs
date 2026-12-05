@@ -700,7 +700,7 @@ mod tests {
         let mut room = layout_tests::session(false);
         room.map_entry = Some(0);
         s.mp = Some(room);
-        s.scene = screens::mp_play::MpPlay::scene();
+        s.scene = screens::mp_play::MpPlay::scene(0, false, None, false);
         let folder = s.library[0].path.parent().map(std::path::Path::to_path_buf);
         assert!(folder.is_some());
         assert_eq!(s.picture_dir(), folder);

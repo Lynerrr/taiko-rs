@@ -96,6 +96,7 @@ impl State {
         }
         if let Some(mp) = &self.mp {
             let lobby = mp.map_entry.is_some_and(|i| maps.contains(&i))
+                || mp.difficulty.is_some_and(|i| maps.contains(&i))
                 || mp
                     .map
                     .as_ref()
