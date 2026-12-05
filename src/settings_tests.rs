@@ -544,6 +544,7 @@ fn beatmap_skins_stay_off_after_a_restart() {
 fn the_screen_glitches_between_menus_only_and_only_with_the_setting_on() {
     let mut s = layout_tests::state();
     s.cfg.animations = true;
+    s.cfg.menu_glitch = true;
     s.play_when_scanned = false;
     let at = Instant::now();
     let glitch = |s: &mut State, ms: u64| {
@@ -573,11 +574,11 @@ fn the_screen_glitches_between_menus_only_and_only_with_the_setting_on() {
 }
 
 #[test]
-fn the_menu_glitch_setting_stays_off_after_a_restart() {
+fn the_menu_glitch_setting_is_kept_after_a_restart() {
     let mut cfg = config::Config::default();
-    assert!(cfg.menu_glitch);
-    // A config from before the setting has it on too.
-    assert!(config::Config::parse_text("animations = true\n").menu_glitch);
+    assert!(!cfg.menu_glitch, "off on fresh settings");
+    cfg.menu_glitch = true;
+    assert!(config::Config::parse_text(&cfg.to_text()).menu_glitch);
     cfg.menu_glitch = false;
     assert!(!config::Config::parse_text(&cfg.to_text()).menu_glitch);
 }

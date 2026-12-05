@@ -1134,7 +1134,7 @@ impl Default for Config {
             epilepsy_warning: true,
             main_menu: true,
             legacy_menu: false,
-            menu_notes: true,
+            menu_notes: false,
             menu_notes_dim: 0.0,
             guide_seen: false,
             check_updates: true,
@@ -1149,7 +1149,7 @@ impl Default for Config {
             download_hide_installed: false,
             kiai_effects: true,
             preview_drum: true,
-            menu_glitch: true,
+            menu_glitch: false,
             autoplay: crate::autoplay::Settings::default(),
             hide_great: true,
             fail_restart: false,
@@ -2974,6 +2974,18 @@ pub(crate) fn fresh_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_menu_defaults_to_calm_effects_and_respects_saved_preferences() {
+        let flags = "send_crash_reports = false\ndiscord_presence = false\n";
+        let defaults = Config::parse_text(flags);
+        assert!(!defaults.menu_notes);
+        assert!(!defaults.menu_glitch);
+        let enabled =
+            Config::parse_text(&format!("{flags}menu_notes = true\nmenu_glitch = true\n"));
+        assert!(enabled.menu_notes);
+        assert!(enabled.menu_glitch);
+    }
 
     #[test]
     fn obsolete_lan_settings_are_ignored_and_left_out_of_new_saves() {

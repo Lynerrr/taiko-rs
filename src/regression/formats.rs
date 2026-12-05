@@ -510,7 +510,7 @@ splash = false
 epilepsy_warning = false
 main_menu = false
 legacy_menu = true
-menu_notes = false
+menu_notes = true
 menu_notes_dim = 0.40
 guide_seen = true
 check_updates = false
@@ -541,7 +541,7 @@ autoplay_left_handed = true
 skin = Rafis
 skin_part = notes = <built-in>
 map_skins = false
-menu_glitch = false
+menu_glitch = true
 accent = #123456
 discord_presence = false
 discord_app_id = 1234567890
