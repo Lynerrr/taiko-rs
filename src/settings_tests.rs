@@ -958,38 +958,41 @@ fn the_guide_counts_as_seen_once_closed_and_old_configs_havent_seen_it() {
         "a config without the line: not seen"
     );
     let mut s = layout_tests::state();
-    s.guide.read[guide::OFFSET_PAGE] = true;
-    s.guide.page = Some(2);
+    s.guide.page = Some(guide::OFFSET_PAGE);
+    s.tick_guide();
     s.guide_action(guide::Action::Next);
     assert!(!s.cfg.guide_seen, "still reading");
     s.guide_action(guide::Action::Close);
     assert!(s.cfg.guide_seen);
 }
 
-/// As if the page has been up for `ms`.
-fn guide_up_for(s: &mut State, ms: u64) {
-    s.guide.shown = s
-        .guide
-        .page
-        .map(|p| (p, Instant::now() - Duration::from_millis(ms)));
-    s.tick_guide();
-}
-
+/// A first start's guide is short: the drum, the offset and finding a song, and nothing holds a
+/// new player on a page. Skipping from the first page still shows the offset's once.
 #[test]
-fn a_new_player_cant_leave_the_guide_without_reading_it() {
+fn a_new_players_guide_is_short_and_never_holds_them() {
     let key = |s: &mut State, code| s.key_inner(code, false, None, Instant::now(), None);
+    let mut s = layout_tests::state();
+    assert!(!s.cfg.guide_seen);
+    s.guide.page = Some(0);
+    s.tick_guide();
+    let mut seen = vec![0];
+    while let Some(page) = s.guide.page {
+        key(&mut s, KeyCode::Enter);
+        s.tick_guide();
+        match s.guide.page {
+            Some(next) => {
+                assert_ne!(next, page, "Enter moves on at once");
+                seen.push(next);
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen, guide::ONBOARDING, "the short guide's pages");
+    assert!(s.cfg.guide_seen);
+
     let mut s = layout_tests::state();
     s.guide.page = Some(0);
     s.tick_guide();
-    for code in [KeyCode::Escape, KeyCode::Enter] {
-        key(&mut s, code);
-        assert_eq!(s.guide.page, Some(0), "{code:?} waits");
-    }
-    s.guide_action(guide::Action::Page(3));
-    assert_eq!(s.guide.page, Some(0), "so do the dots");
-    assert!(!s.cfg.guide_seen);
-
-    guide_up_for(&mut s, 5000);
     key(&mut s, KeyCode::Escape);
     assert_eq!(
         s.guide.page,
@@ -998,32 +1001,24 @@ fn a_new_player_cant_leave_the_guide_without_reading_it() {
     );
     s.tick_guide();
     key(&mut s, KeyCode::Escape);
-    assert_eq!(s.guide.page, Some(guide::OFFSET_PAGE), "and it waits too");
-    key(&mut s, KeyCode::ArrowLeft);
-    assert_eq!(s.guide.page, Some(0), "going back is free");
-    key(&mut s, KeyCode::Enter);
-    assert_eq!(
-        s.guide.page,
-        Some(guide::OFFSET_PAGE),
-        "a page already read doesn't wait again"
-    );
-
-    guide_up_for(&mut s, 5000);
-    key(&mut s, KeyCode::Escape);
-    assert_eq!(s.guide.page, None);
+    assert_eq!(s.guide.page, None, "and then it goes, at once");
     assert!(s.cfg.guide_seen);
+
+    // The dots are the short guide's.
+    let mut s = layout_tests::state();
+    s.guide.page = Some(0);
+    s.guide_action(guide::Action::Page(2));
+    assert_eq!(s.guide.page, Some(guide::ONBOARDING[2]));
 }
 
 #[test]
-fn the_guide_can_calibrate_straight_away_and_doesnt_wait_when_seen_before() {
+fn the_guide_can_calibrate_straight_away_and_comes_back_to_the_next_page() {
     let mut s = layout_tests::state();
     s.guide.page = Some(guide::OFFSET_PAGE);
     s.tick_guide();
     s.guide_action(guide::Action::Calibrate);
-    assert_eq!(
-        s.guide.page, None,
-        "the hold is on leaving, not on calibrating"
-    );
+    assert_eq!(s.guide.page, None);
+    assert_eq!(s.guide.after, Some(guide::ONBOARDING[2]));
 
     let mut s = layout_tests::state();
     s.cfg.guide_seen = true;
@@ -1034,13 +1029,13 @@ fn the_guide_can_calibrate_straight_away_and_doesnt_wait_when_seen_before() {
 }
 
 #[test]
-fn the_clock_of_the_guide_waits_for_the_splash() {
+fn a_guide_page_under_the_splash_isnt_read_yet() {
     let mut s = layout_tests::state();
     s.guide.page = Some(0);
     s.splash = splash::Splash::new(Some(48000), true, false);
     assert!(s.splash.is_some());
     s.tick_guide();
-    assert_eq!(s.guide.shown, None);
+    assert!(!s.guide.read[0]);
 }
 
 #[test]
@@ -1082,7 +1077,7 @@ fn calibrating_from_the_guide_comes_back_to_it() {
     s.guide.page = Some(guide::OFFSET_PAGE);
     s.guide_action(guide::Action::Calibrate);
     assert_eq!(s.guide.page, None);
-    assert_eq!(s.guide.after, Some(guide::OFFSET_PAGE + 1));
+    assert_eq!(s.guide.after, Some(guide::ONBOARDING[2]));
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert!(
         s.scene
@@ -1093,7 +1088,7 @@ fn calibrating_from_the_guide_comes_back_to_it() {
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert_eq!(
         s.guide.page,
-        Some(guide::OFFSET_PAGE + 1),
+        Some(guide::ONBOARDING[2]),
         "back on the next page"
     );
 }

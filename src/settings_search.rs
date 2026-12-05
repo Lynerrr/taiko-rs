@@ -125,7 +125,10 @@ fn words(item: Item) -> &'static str {
         Item::Update | Item::UpdateChannel | Item::CheckUpdates | Item::Changelog => {
             "version release dev latest версия релиз новое"
         }
-        Item::Splash | Item::Guide => "intro startup tutorial заставка запуск обучение",
+        Item::Splash => "intro startup tutorial заставка запуск обучение",
+        Item::Guide => {
+            "intro startup tutorial help hotkeys shortcuts keys заставка запуск обучение помощь горячие клавиши"
+        }
         Item::EpilepsyWarning => {
             "epilepsy photosensitive seizure flashing lights startup warning эпилепсия вспышки мигание предупреждение запуск"
         }

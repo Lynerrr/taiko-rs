@@ -317,10 +317,7 @@ impl State {
             }
             Layer::Guide => {
                 if let Some(page) = self.guide.page.filter(|_| self.splash.is_none()) {
-                    let hold = self
-                        .guide_hold_left()
-                        .map(|left| left.as_secs_f32().ceil() as u32);
-                    guide::draw(canvas, page, self.guide.binding, hold, &self.cfg);
+                    guide::draw(canvas, page, self.guide.binding, &self.cfg);
                 }
             }
             Layer::Profile => {
@@ -1041,37 +1038,32 @@ impl State {
     }
 }
 
-/// How long a new player stays on the guide's welcome and offset pages before moving on.
-const GUIDE_HOLD: Duration = Duration::from_secs(4);
-
 /// The guide's own actions, wherever they come from (its keys, its buttons).
 impl State {
     pub(crate) fn guide_action(&mut self, action: guide::Action) {
         let Some(page) = self.guide.page else { return };
-        if self.guide_hold_left().is_some()
-            && matches!(
-                action,
-                guide::Action::Next | guide::Action::Close | guide::Action::Page(_)
-            )
-        {
-            return;
-        }
         self.guide.binding = None;
-        let closing = action == guide::Action::Close
-            || (action == guide::Action::Next && page + 1 == guide::pages());
+        let pages = guide::sequence(&self.cfg);
+        let at = pages.iter().position(|&p| p == page);
+        let next = at.and_then(|k| pages.get(k + 1)).copied();
+        let closing =
+            action == guide::Action::Close || (action == guide::Action::Next && next.is_none());
         match action {
             // A new player doesn't leave without the page that says to calibrate.
             _ if closing && !self.cfg.guide_seen && !self.guide.read[guide::OFFSET_PAGE] => {
                 self.guide.page = Some(guide::OFFSET_PAGE)
             }
             guide::Action::Bind(slot) => self.guide.binding = Some(slot),
-            guide::Action::Back => self.guide.page = Some(page.saturating_sub(1)),
-            guide::Action::Next if page + 1 < guide::pages() => self.guide.page = Some(page + 1),
-            guide::Action::Next | guide::Action::Close => self.guide.page = None,
-            guide::Action::Page(i) => self.guide.page = Some(i),
+            guide::Action::Back => {
+                let back = at.and_then(|k| k.checked_sub(1)).map(|k| pages[k]);
+                self.guide.page = Some(back.unwrap_or(page));
+            }
+            guide::Action::Next => self.guide.page = next,
+            guide::Action::Close => self.guide.page = None,
+            guide::Action::Page(d) => self.guide.page = Some(pages.get(d).copied().unwrap_or(page)),
             guide::Action::Calibrate => {
                 self.guide.page = None;
-                self.guide.after = Some(page + 1);
+                self.guide.after = Some(next.unwrap_or(page));
                 self.start_calibration_as(false);
             }
         }
@@ -1082,28 +1074,9 @@ impl State {
         }
     }
 
-    /// What's left of the time a new player stays on this page of the guide.
-    pub(crate) fn guide_hold_left(&self) -> Option<Duration> {
-        let page = self.guide.page.filter(|&p| {
-            !self.cfg.guide_seen && (p == 0 || p == guide::OFFSET_PAGE) && !self.guide.read[p]
-        })?;
-        let shown = self
-            .guide
-            .shown
-            .filter(|s| s.0 == page)
-            .map_or(Duration::ZERO, |s| s.1.elapsed());
-        Some(GUIDE_HOLD.saturating_sub(shown)).filter(|left| !left.is_zero())
-    }
-
-    /// Times the page on screen: the clock starts once the splash is out of the way.
+    /// A page counts as read once it is on screen, the splash out of the way.
     pub(crate) fn tick_guide(&mut self) {
-        let page = self.guide.page.filter(|_| self.splash.is_none());
-        if page != self.guide.shown.map(|s| s.0) {
-            self.guide.shown = page.map(|p| (p, Instant::now()));
-        }
-        if let Some((p, since)) = self.guide.shown
-            && since.elapsed() >= GUIDE_HOLD
-        {
+        if let Some(p) = self.guide.page.filter(|_| self.splash.is_none()) {
             self.guide.read[p] = true;
         }
     }

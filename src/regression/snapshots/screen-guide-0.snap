@@ -91,8 +91,8 @@ text   44,332  Regression  |  mapped by tests
 text  273,332  everything can be clicked too, the wheel scrolls
 text  149,334  mouse
 text  641,421  Play
-text  158,441  Skip (Esc) 4
-text  627,441  Next > 4
+text  164,441  Skip (Esc)
+text  634,441  Next >
 text   24,452  Enter play  Up/Down difficulty  Left/Right song  Wheel or right drag scroll  F1 mods  F2 random  [ ] rate  Ctrl+S sort and filter
 hit   188,20     59x22   Tab(0)
 hit   254,20     82x22   Tab(1)
@@ -128,5 +128,5 @@ hit   421,416    12x16   Guide(Page(3))
 hit   433,416    12x16   Guide(Page(4))
 hit   445,416    12x16   Guide(Page(5))
 hit   457,416    12x16   Guide(Page(6))
-hit   143,434   112x22   Overlay
-hit   599,434   112x22   Overlay
+hit   143,434   112x22   Guide(Close)
+hit   599,434   112x22   Guide(Next)

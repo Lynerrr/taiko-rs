@@ -1312,9 +1312,9 @@ impl Item {
                 "Убирает оффсеты отдельных карт, остаётся только общий. Нажмите дважды. Копия остаётся в map_offsets.backup.tsv."
             ),
             Item::Guide => tr!(
-                "The short guide shown on the first launch.",
-                "初回起動時の短いガイドをもう一度表示します。",
-                "Короткая подсказка с первого запуска."
+                "The whole guide: the drum, the offset, songs, mods and every key worth knowing. The first launch shows a short part of it.",
+                "ガイドの全ページ: 太鼓、オフセット、曲、Mod、覚えておきたいキーのすべて。初回起動時はその一部だけを表示します。",
+                "Весь гид: барабан, оффсет, песни, моды и все полезные клавиши. При первом запуске показывается его короткая часть."
             ),
             Item::Letterbox => tr!(
                 "In fullscreen, the whole game runs at a resolution of your own with black around it. Turning it on goes fullscreen.",
