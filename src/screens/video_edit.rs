@@ -143,7 +143,7 @@ impl State {
         };
         self.stop_audio();
         self.preview.show_background_for(&self.library[entry]);
-        let rx = self.load_whole(entry, r.rate, Mods::from_list(&r.mods));
+        let rx = self.load_replay(entry, &r, false);
         let status = if video::find_ffmpeg().is_some() {
             String::new()
         } else {

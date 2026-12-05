@@ -224,6 +224,7 @@ impl View {
 pub struct Play {
     pub game: Game,
     pub view: View,
+    pub(crate) replay_keep_pitch: Option<bool>,
 }
 
 impl Play {
@@ -235,7 +236,11 @@ impl Play {
 
     pub fn new(game: Game) -> Play {
         let view = View::for_play(&game);
-        Play { game, view }
+        Play {
+            game,
+            view,
+            replay_keep_pitch: None,
+        }
     }
 }
 

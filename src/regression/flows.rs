@@ -248,6 +248,171 @@ fn keyboard_play_judges_like_the_replay_of_it() {
     }
 }
 
+fn saved_replay(songs: &Songs, version: u32) -> (PathBuf, scores::Replay) {
+    let entry = songs.entries().remove(0);
+    let map = beatmap::load(&entry.path).unwrap();
+    let mut replay = super::gameplay::replay(maps::presses(&map, Player::Perfect), &[], version);
+    replay.map_hash = entry.hash();
+    replay.map_path = entry.path.to_string_lossy().into_owned();
+    replay.map_label = entry.label();
+    let file = songs.dir.join("replay.json");
+    std::fs::write(&file, replay.to_json().unwrap()).unwrap();
+    (file, replay)
+}
+
+#[test]
+fn watching_an_old_replay_uses_its_scoring_rule() {
+    let (mut s, songs, mut now) = client("old-replay-scoring", vec![maps::basics()]);
+    let (file, replay) = saved_replay(&songs, 2);
+    let map = beatmap::load(&songs.paths[0]).unwrap();
+    let mut expected = scores::replay_game(&map, &super::gameplay::silent_track(1.0), &replay);
+    expected.set_time(5_000.0);
+    s.watch_replay(&file);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    let game = s.play.as_deref_mut().unwrap();
+    game.set_time(5_000.0);
+    assert!(expected.stats().great > 0);
+    assert_eq!(game.stats().score, expected.stats().score);
+}
+
+#[test]
+fn replay_live_pp_uses_the_recorded_scroll_speed() {
+    let (mut s, songs, mut now) = client("replay-scroll-pp", vec![maps::basics()]);
+    let (file, mut replay) = saved_replay(&songs, scores::new_version());
+    replay.scroll_speed = 0.6;
+    s.cfg.scroll_speed = 1.1;
+    std::fs::write(&file, replay.to_json().unwrap()).unwrap();
+    s.watch_replay(&file);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    let game = s.play.as_deref_mut().unwrap();
+    game.seek(5_000.0, None, 0.0);
+    let at = Instant::now();
+    game.update(at, None, 0.0);
+    let st = game.stats();
+    let counts = (st.great, st.ok, st.miss, st.max_combo);
+    assert!(counts.0 > 0);
+    let mut expected = pp::Live::start(
+        songs.paths[0].clone(),
+        stars::read,
+        replay.rate,
+        Mods::NONE,
+        replay.scroll_speed,
+        replay.seed,
+        replay.half_rule(),
+    )
+    .unwrap();
+    let mut reference = None;
+    for _ in 0..200 {
+        game.update(at, None, 0.0);
+        reference = expected.update(counts.0, counts.1, counts.2, counts.3);
+        if !game.live_pp_busy() && expected.is_current() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let expected = reference.unwrap();
+    assert!(expected > 0.0);
+    assert_eq!(game.live_pp_value(), Some(expected));
+}
+
+#[test]
+fn replay_music_keeps_its_pitch_setting_when_watched_edited_and_sped_up() {
+    let songs = Songs::new("replay-pitch", &[maps::basics()]);
+    let path = songs.paths[0].with_file_name("audio.wav");
+    let chart = std::fs::read_to_string(&songs.paths[0]).unwrap();
+    std::fs::write(&songs.paths[0], chart.replace("audio.mp3", "audio.wav")).unwrap();
+    let samples: Vec<i16> = (0..48_000 * 2)
+        .flat_map(|i| [if i % 213 < 98 { 9_000 } else { -7_000 }; 2])
+        .collect();
+    video::write_wav(&path, &samples, 48_000).unwrap();
+    let (file, mut replay) = saved_replay(&songs, scores::new_version());
+    replay.rate = 1.3;
+    replay.keep_pitch = false;
+    std::fs::write(&file, replay.to_json().unwrap()).unwrap();
+    let mut s = state_with(harness::config(), songs.entries());
+    s.cfg.rate_keep_pitch = true;
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    s.audio = Some(audio::Engine::silent_for_tests(48_000));
+    let source = audio::decode_shared(&path, 48_000).unwrap();
+    let expected = |rate| audio::with_rate(source.clone(), 48_000, rate, false);
+    let playing = |s: &State| {
+        s.game()
+            .unwrap()
+            .track()
+            .clone()
+            .into_any()
+            .downcast::<Track>()
+            .unwrap()
+    };
+    s.watch_replay(&file);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    assert!(
+        playing(&s).samples == expected(replay.rate).samples,
+        "watch pitch"
+    );
+    press(&mut s, KeyCode::ArrowUp, now);
+    assert!(wait_for(&mut s, &mut now, |s| s.replay_speed > 1.0));
+    assert!(
+        playing(&s).samples == expected(replay.rate * s.replay_speed).samples,
+        "watch pitch after a speed change",
+    );
+    s.open_video_editor(&file);
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.scene
+            .screen_as::<screens::video_edit::VideoEdit>()
+            .is_some_and(|v| v.ed.map.is_some())
+    }));
+    let editor = s
+        .scene
+        .screen_as::<screens::video_edit::VideoEdit>()
+        .unwrap();
+    let (_, track) = editor.ed.map.as_ref().unwrap();
+    assert!(
+        track.samples == expected(replay.rate).samples,
+        "video pitch"
+    );
+}
+
+#[test]
+fn silent_playback_uses_the_map_speed() {
+    let (mut s, _songs, mut now) = client("silent-speed", vec![maps::basics()]);
+    s.cfg.mods = Mods::parse("DT");
+    start_selected(&mut s, &mut now);
+    assert_eq!(s.game().unwrap().rate(), 1.5);
+    let (editor_track, _) = s.spawn_track_loader(0, 0.75);
+    let editor_track = editor_track
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(editor_track.rate, 0.75);
+}
+
+#[test]
+fn restart_from_results_does_not_load_a_map_that_is_gone() {
+    let (mut s, _songs, mut now) = client("restart-missing-map", vec![maps::basics()]);
+    finish_selected(&mut s, &mut now);
+    s.scene.screen_mut::<ResultsScreen>().unwrap().gone = true;
+    s.restart_map();
+    assert_eq!(scene_name(&s), "Results");
+    assert!(s.pending_restart.is_none());
+}
+
+#[test]
+fn calibration_does_not_autoplay_with_autoplay_enabled() {
+    let mut s = state_with(harness::config(), Vec::new());
+    s.auto = true;
+    s.start_calibration_as(true);
+    let mut now = Instant::now();
+    for _ in 0..65 {
+        frame(&mut s, now);
+        now += Duration::from_millis(100);
+    }
+    let game = s.game().unwrap();
+    assert!(game.stats().miss > 0);
+    assert_eq!((game.stats().great, game.stats().ok), (0, 0));
+}
+
 #[test]
 fn f12_takes_a_screenshot_over_the_mod_select_and_its_panels() {
     let (mut s, _songs, now) = client("shot-over-mods", vec![maps::rolls_and_swells()]);

@@ -1828,7 +1828,11 @@ impl Game {
         self.pick_branches(upto);
         self.play_combo_break(audio);
         self.play_scares(audio);
-        self.outro_skipped || self.time > self.end_time + 1500.0 || raw > self.track_ms + 500.0
+        self.outro_skipped
+            || self.time > self.end_time + 1500.0
+            || (raw > self.track_ms + 500.0
+                && self.time >= self.end_time
+                && self.cursor >= self.map.notes.len())
     }
 
     /// Whether every note has been judged, so all that's left is the wait for the results. Not in

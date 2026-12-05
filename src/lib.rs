@@ -1245,7 +1245,7 @@ impl State {
     /// Loads `entry` for a play at `rate` with `mods`, keeping the pitch as the settings say
     /// unless NC/DC force it.
     fn load_with(&mut self, entry: usize, rate: f64, mods: Mods) -> Job<Loaded> {
-        self.load(entry, rate, mods, true, None)
+        self.load(entry, (rate, self.cfg.rate_keep_pitch), mods, true, None)
     }
 
     /// The map `text` (as the editor has it now, saved or not), with `entry`'s music: a test
@@ -1253,23 +1253,39 @@ impl State {
     fn load_text(&mut self, entry: usize, text: String) -> Job<Loaded> {
         // Played through to the end like osu!'s editor test, however it goes; or watched (Tab).
         let mods = Self::test_mods(self.test_auto);
-        self.load(entry, 1.0, mods, true, Some(text))
+        self.load(
+            entry,
+            (1.0, self.cfg.rate_keep_pitch),
+            mods,
+            true,
+            Some(text),
+        )
     }
 
-    /// `load_with` for what reads the whole song itself (a video): never a stream.
-    fn load_whole(&mut self, entry: usize, rate: f64, mods: Mods) -> Job<Loaded> {
-        self.load(entry, rate, mods, false, None)
+    fn load_replay(
+        &mut self,
+        entry: usize,
+        replay: &scores::Replay,
+        may_stream: bool,
+    ) -> Job<Loaded> {
+        self.load(
+            entry,
+            (replay.rate, replay.keep_pitch),
+            Mods::from_list(&replay.mods),
+            may_stream,
+            None,
+        )
     }
 
     fn load(
         &mut self,
         entry: usize,
-        rate: f64,
+        (rate, keep_pitch): (f64, bool),
         mods: Mods,
         may_stream: bool,
         text: Option<String>,
     ) -> Job<Loaded> {
-        let (rate, keep_pitch) = mods.speed(rate, self.cfg.rate_keep_pitch);
+        let (rate, keep_pitch) = mods.speed(rate, keep_pitch);
         let cached = self
             .cached_track(entry, rate, keep_pitch)
             .filter(|t| may_stream || t.stream.is_none());
@@ -1527,7 +1543,7 @@ impl State {
                     }
                     None => Ok(Arc::new(Track {
                         samples: Vec::new(),
-                        rate: 1.0,
+                        rate: speed,
                         stream: None,
                     })),
                 }
@@ -1634,7 +1650,7 @@ impl State {
         self.preview.show_background_for(&self.library[entry]);
         let (player, map) = (&r.player, self.library[entry].label());
         let label = tr!("replay of {player}: {map}", "{player}のリプレイ: {map}", "повтор {player}: {map}"; [] [player, map]);
-        let rx = self.load_with(entry, r.rate, Mods::from_list(&r.mods));
+        let rx = self.load_replay(entry, &r, true);
         self.pending_replay = Some(r);
         self.scene = Loading::scene(rx, label, entry, None);
     }
@@ -2436,7 +2452,7 @@ impl State {
                     }
                     (None, None) => Arc::new(Track {
                         samples: Vec::new(),
-                        rate: 1.0,
+                        rate: speed.r0,
                         stream: None,
                     }),
                 };
@@ -6589,7 +6605,7 @@ impl State {
         if let Some((entry, from)) = self.scene.song_play() {
             let to = self.scene.song_play_end();
             self.retry_slice(entry, from, to);
-        } else if let Some(r) = self.scene.screen_as::<ResultsScreen>() {
+        } else if let Some(r) = self.scene.screen_as::<ResultsScreen>().filter(|r| !r.gone) {
             let (entry, from, to) = (r.entry, r.from, r.to);
             self.retry_slice(entry, from, to);
         }
@@ -6652,7 +6668,13 @@ impl State {
         };
         let speed = self.replay_speed_wanted;
         let rate = game.rate() * speed;
-        let keep_pitch = game.mods().speed(1.0, self.cfg.rate_keep_pitch).1;
+        let keep_pitch = game
+            .mods()
+            .speed(
+                1.0,
+                game.replay_keep_pitch.unwrap_or(self.cfg.rate_keep_pitch),
+            )
+            .1;
         let path = preview::audio_path(&self.library[entry]);
         self.replay_speed_rx = Job::spawn(move || {
             let constant = mods::Speed::constant(rate);

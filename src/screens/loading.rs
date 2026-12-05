@@ -175,7 +175,11 @@ pub(crate) fn start_game(
         Game::with_half(map, track, sound(&state.audio), mods, seed, half)
             .with_settings(&crate::game::settings()),
     );
-    game.set_scroll_speed(state.cfg.scroll_speed);
+    let scroll_speed = state
+        .pending_replay
+        .as_ref()
+        .map_or(state.cfg.scroll_speed, |replay| replay.scroll_speed);
+    game.set_scroll_speed(scroll_speed);
     let live_pp = pp::Live::start(
         state.library[entry].path.clone(),
         stars::read,
@@ -198,8 +202,9 @@ pub(crate) fn start_game(
     match state.pending_replay.take() {
         Some(r) => {
             game.set_mash(r.mash());
+            game.set_scoring(r.scoring());
             game.set_window_rule(r.window_rule());
-            game.set_scroll_speed(r.scroll_speed);
+            game.replay_keep_pitch = Some(r.keep_pitch);
             game.set_replay_of(Some(r.player.clone()));
             game.view.banner = Some(format!("REPLAY  -  {}", r.player));
             game.set_replay(Some((r.inputs, 0)));
