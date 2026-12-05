@@ -990,11 +990,7 @@ fn draw_songs(
         .select
         .selected()
         .and_then(|i| state.stars.get(i, rate));
-    state.preview.potential = state.selected_potential(rate);
-    state.preview.sim_pp = match (state.preview.sim, state.select.selected()) {
-        (Some(sim), Some(i)) => state.simulated_pp(i, sim, rate),
-        _ => None,
-    };
+    update_preview_pp(state, rate);
     // The map the panel shows, and whether it's marked EPIC (its pill by the status).
     let shown_path = state
         .preview_target()
@@ -1029,9 +1025,8 @@ fn draw_songs(
         // lane runs on off the screen's right edge.
         let bare = !state.select.legacy;
         // Under both pages: Legacy's one button, or the lane the menu's look puts the actions on.
-        const PAGE_BUTTON_H: f32 = 22.0;
         let actions_h = if bare { ACTIONS_H } else { PAGE_BUTTON_H };
-        let panel_h = panel_end - panel_top - actions_h - style::space::SECTION;
+        let panel_h = preview_panel_height(panel_top, panel_end, actions_h);
         let clip = [x - 2.0, panel_top - 2.0, pw + 4.0, panel_h + 4.0];
         // The column leans against the pointer a little, the other way to what's behind: all of
         // it as one, the actions' lane at its foot with the rest. What's under the pointer is
@@ -1139,73 +1134,10 @@ fn draw_songs(
         if t > 0.0 && !bare {
             style::panel(canvas, page_x, panel_top, pw, panel_h);
         }
-        // Inside the frame, with room right of the rows for their scroll bar.
         let (panel_x, panel_w) = (x, pw);
-        let (x, pw) = (page_x + 10.0, pw - 28.0);
-        if let Some(i) = state.select.selected().filter(|_| t > 0.0 && !bare) {
-            let top = panel_top + 10.0;
-            let room = panel_end - 10.0 - top - BOARD_HEAD;
-            let fits = (room / BOARD_ROW).floor().max(0.0) as usize;
-            if fits > 0
-                && let Some(hash) = state.known_hash_of(i)
-            {
-                let relax = state.cfg.mods.relax();
-                if state.board_for != (hash, state.board_online, relax) {
-                    state.board_for = (hash, state.board_online, relax);
-                    state.board_scroll = 0;
-                }
-                let rows = [x, top + BOARD_HEAD, pw + 18.0, fits as f32 * BOARD_ROW];
-                state.board_rect = Some(space.rect_to_screen(rows));
-                // TJA charts have online boards only on a server with TJA boards.
-                if state.board_online && state.has_online_board(&state.library[i]) {
-                    let board = state.online_board(hash, relax).cloned();
-                    let total = board
-                        .as_ref()
-                        .and_then(|b| b.as_ref().ok())
-                        .map_or(0, Vec::len);
-                    state.board_max = total.saturating_sub(fits);
-                    state.board_scroll = state.board_scroll.min(state.board_max);
-                    draw_online_leaderboard(
-                        canvas,
-                        [x, top],
-                        pw,
-                        board.as_ref(),
-                        &state.cfg.online_user,
-                        fits,
-                        state.board_scroll,
-                        relax,
-                    );
-                    state.online_leaderboard = match board {
-                        Some(Ok(rows)) => rows
-                            .into_iter()
-                            .skip(state.board_scroll)
-                            .take(fits)
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                } else {
-                    let all = scores::top(&state.scores, hash, usize::MAX, relax);
-                    state.board_max = all.len().saturating_sub(fits);
-                    state.board_scroll = state.board_scroll.min(state.board_max);
-                    let rows: Vec<&scores::ScoreRow> = all
-                        .iter()
-                        .skip(state.board_scroll)
-                        .take(fits)
-                        .copied()
-                        .collect();
-                    state.leaderboard = rows.iter().map(|r| r.file.clone()).collect();
-                    draw_leaderboard(
-                        canvas,
-                        x,
-                        top,
-                        pw,
-                        &rows,
-                        state.board_scroll,
-                        all.len(),
-                        relax,
-                    );
-                }
-            }
+        if t > 0.0 && !bare {
+            state.board_rect = draw_board_page(state, canvas, [page_x, panel_top, pw, panel_h])
+                .map(|rows| space.rect_to_screen(rows));
         }
         canvas.clip_since(board_start, clip[0], clip[1], clip[2], clip[3]);
         let play = if state.picking_lobby_map {
@@ -1399,6 +1331,92 @@ fn draw_songs(
         state.select_zone = state.select_zone.within(&state.select_rows);
         drum_nav::draw(canvas, state.select_zone, &state.select_rows);
     }
+}
+
+const PAGE_BUTTON_H: f32 = 22.0;
+
+fn preview_panel_height(top: f32, bottom: f32, actions_height: f32) -> f32 {
+    bottom - top - actions_height - style::space::SECTION
+}
+
+fn update_preview_pp(state: &mut State, rate: f64) {
+    state.preview.potential = state.selected_potential(rate);
+    state.preview.sim_pp = match (state.preview.sim, state.select.selected()) {
+        (Some(sim), Some(i)) => state.simulated_pp(i, sim, rate),
+        _ => None,
+    };
+}
+
+fn draw_board_page(
+    state: &mut State,
+    canvas: &mut Canvas,
+    [page_x, panel_top, panel_w, panel_h]: [f32; 4],
+) -> Option<[f32; 4]> {
+    let i = state.select.selected()?;
+    let top = panel_top + 10.0;
+    let x = page_x + 10.0;
+    let pw = panel_w - 28.0;
+    let room = panel_h - 20.0 - BOARD_HEAD;
+    let fits = (room / BOARD_ROW).floor().max(0.0) as usize;
+    if fits == 0 {
+        return None;
+    }
+    let hash = state.known_hash_of(i)?;
+    let relax = state.cfg.mods.relax();
+    if state.board_for != (hash, state.board_online, relax) {
+        state.board_for = (hash, state.board_online, relax);
+        state.board_scroll = 0;
+    }
+    // TJA charts have online boards only on a server with TJA boards.
+    if state.board_online && state.has_online_board(&state.library[i]) {
+        let board = state.online_board(hash, relax).cloned();
+        let total = board
+            .as_ref()
+            .and_then(|b| b.as_ref().ok())
+            .map_or(0, Vec::len);
+        state.board_max = total.saturating_sub(fits);
+        state.board_scroll = state.board_scroll.min(state.board_max);
+        draw_online_leaderboard(
+            canvas,
+            [x, top],
+            pw,
+            board.as_ref(),
+            &state.cfg.online_user,
+            fits,
+            state.board_scroll,
+            relax,
+        );
+        state.online_leaderboard = match board {
+            Some(Ok(rows)) => rows
+                .into_iter()
+                .skip(state.board_scroll)
+                .take(fits)
+                .collect(),
+            _ => Vec::new(),
+        };
+    } else {
+        let all = scores::top(&state.scores, hash, usize::MAX, relax);
+        state.board_max = all.len().saturating_sub(fits);
+        state.board_scroll = state.board_scroll.min(state.board_max);
+        let rows: Vec<&scores::ScoreRow> = all
+            .iter()
+            .skip(state.board_scroll)
+            .take(fits)
+            .copied()
+            .collect();
+        state.leaderboard = rows.iter().map(|r| r.file.clone()).collect();
+        draw_leaderboard(
+            canvas,
+            x,
+            top,
+            pw,
+            &rows,
+            state.board_scroll,
+            all.len(),
+            relax,
+        );
+    }
+    Some([x, top + BOARD_HEAD, pw + 18.0, fits as f32 * BOARD_ROW])
 }
 
 /// The routes behind song select past the menu's own (and those too, `base`) in the frame at

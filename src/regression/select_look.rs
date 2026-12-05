@@ -1839,6 +1839,41 @@ fn local_play(s: &State, player: &str, score: u64, accuracy: f64) -> crate::scor
     }
 }
 
+#[test]
+fn the_leaderboard_pages_keep_the_scrollable_rows_above_the_play_button() {
+    for classic in [false, true] {
+        let songs = Songs::new(&format!("board-page-{classic}"), &[maps::basics()]);
+        let mut cfg = harness::config();
+        cfg.legacy_menu = classic;
+        let mut s = state_with(cfg, songs.entries());
+        let mut now = Instant::now();
+        ready(&mut s, &mut now);
+        s.scores = (1..=20)
+            .map(|score| local_play(&s, if score == 1 { "tail" } else { "player" }, score, 1.0))
+            .collect();
+        let c = frame(&mut s, now);
+        assert!(hit_rect(&c, |h| *h == Hit::BoardPage).is_some());
+        s.click(Hit::BoardPage, None);
+        settle(&mut s, &mut now);
+        let c = frame(&mut s, now);
+        let [x, y, w, h] = s.board_rect.expect("a scrollable leaderboard");
+        let play = hit_rect(&c, |h| *h == Hit::Key(KeyCode::Enter)).expect("Play button");
+        assert!(
+            y + h <= play[1] - style::space::SECTION - 10.0 + 0.01,
+            "classic={classic}, board={:?}, button={play:?}",
+            s.board_rect
+        );
+        let scale = f64::from(s.window_h / render::VIRTUAL_HEIGHT);
+        s.mouse_moved(
+            f64::from(x + w / 2.0) * scale,
+            f64::from(y + h / 2.0) * scale,
+        );
+        s.wheel(-50);
+        let c = frame(&mut s, now + Duration::from_millis(16));
+        assert!(harness::shows(&c, "tail"), "the last score is visible");
+    }
+}
+
 fn animated(tag: &str) -> (State, Songs, Instant) {
     let (mut s, songs, now) = menu_look(tag);
     s.cfg.animations = true;
