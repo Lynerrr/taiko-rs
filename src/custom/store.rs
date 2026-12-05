@@ -66,6 +66,19 @@ pub fn set_versions(custom: &Path, id: u32) -> PathBuf {
     versions(custom).join(id.to_string())
 }
 
+fn install_lock(custom: &Path) -> std::io::Result<std::fs::File> {
+    let dir = versions(custom);
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("install.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 fn read_journal(custom: &Path) -> Journal {
     std::fs::read_to_string(versions(custom).join(JOURNAL))
         .ok()
@@ -289,6 +302,7 @@ fn based_on(dir: &Path) -> Option<u32> {
 /// set's folder. If anything fails before the swap, nothing in `custom` has changed.
 pub fn install(custom: &Path, archive: &Path, set: &Install) -> Result<PathBuf, String> {
     std::fs::create_dir_all(custom).map_err(|e| format!("{}: {e}", custom.display()))?;
+    let _lock = install_lock(custom).map_err(|e| format!("custom maps: {e}"))?;
     let folder = set
         .folder
         .clone()
@@ -412,6 +426,7 @@ pub fn previous_version(custom: &Path, folder: &Path) -> Option<(PathBuf, Manife
 /// Puts the kept older version of the set in `folder` back in its place; the version it
 /// replaces is kept instead, so going back can be undone the same way (or by updating again).
 pub fn roll_back(custom: &Path, folder: &Path) -> Result<(), String> {
+    let _lock = install_lock(custom).map_err(|e| format!("custom maps: {e}"))?;
     let (previous, _) = previous_version(custom, folder).ok_or("no older version is kept")?;
     let dir = previous.parent().ok_or("no versions folder")?.to_path_buf();
     swap(
@@ -429,6 +444,16 @@ pub fn roll_back(custom: &Path, folder: &Path) -> Result<(), String> {
 /// After a crash: finishes each swap the journal names whose new version is ready, else puts
 /// the old version back, and drops what was half put together. Returns the swaps it looked at.
 pub fn recover(custom: &Path) -> Vec<Swap> {
+    if !versions(custom).is_dir() {
+        return Vec::new();
+    }
+    let _lock = match install_lock(custom) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("custom maps: couldn't lock the installation directory ({error})");
+            return Vec::new();
+        }
+    };
     let journal = {
         let _turn = JOURNAL_TURN.lock().unwrap_or_else(|e| e.into_inner());
         read_journal(custom)
@@ -547,6 +572,34 @@ mod tests {
             .unwrap()
             .set_modified(t)
             .unwrap();
+    }
+
+    #[test]
+    fn another_install_cannot_replace_a_stage_while_the_install_lock_is_held() {
+        let place = Place::new("install-lock");
+        let archive = place.archive("v1", &[("map.tko", &chart("Oni"))]);
+        let lock = install_lock(&place.custom).unwrap();
+        let stage = place.versions().join(STAGE);
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("in-progress"), "first download").unwrap();
+        let custom = place.custom.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            finished.send(install(&custom, &archive, &set(1))).unwrap();
+        });
+        ready.recv().unwrap();
+        let while_locked = result.recv_timeout(std::time::Duration::from_millis(200));
+        let stage_survived = stage.join("in-progress").is_file();
+        drop(lock);
+        worker.join().unwrap();
+        assert!(matches!(
+            while_locked,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(stage_survived);
+        assert!(result.recv().unwrap().unwrap().join("map.tko").is_file());
     }
 
     #[test]

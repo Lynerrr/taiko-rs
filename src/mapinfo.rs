@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 pub use taiko_logic::library::Info;
@@ -17,11 +17,24 @@ pub struct MapInfo {
     pub results: Shared,
     /// Maps handled so far (cached or computed) out of `total`.
     pub done: Arc<AtomicUsize>,
-    pub total: Arc<AtomicUsize>,
-    /// The work waits while this is on: a song is being played.
-    held: Arc<AtomicBool>,
+    pub total: AtomicUsize,
+    jobs: mpsc::Sender<Batch>,
+    control: Arc<Control>,
     /// When it began.
     pub started: Instant,
+}
+
+type Batch = Vec<(usize, PathBuf, u64, u64)>;
+
+struct Control {
+    held: AtomicBool,
+    stopped: AtomicBool,
+}
+
+impl Drop for MapInfo {
+    fn drop(&mut self) {
+        self.control.stopped.store(true, Ordering::Release);
+    }
 }
 
 /// How long the work has to take before it's worth showing: a library already in the cache is
@@ -45,8 +58,8 @@ fn cache_path() -> Option<PathBuf> {
 /// (mtime, size, info) per path, as last saved.
 type Cache = HashMap<PathBuf, (u64, u64, Info)>;
 
-fn load_cache() -> Cache {
-    let Some(text) = cache_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+fn load_cache(path: &Path) -> Cache {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
     text.lines()
@@ -77,17 +90,23 @@ fn load_cache() -> Cache {
         .collect()
 }
 
-fn save_cache(cache: &Cache) {
-    let Some(path) = cache_path() else { return };
+fn save_cache(path: &Path, changed: &mut Cache) {
+    if changed.is_empty() {
+        return;
+    }
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(|error| error.into_inner());
+    let mut cache = load_cache(path);
+    cache.extend(changed.iter().map(|(path, &entry)| (path.clone(), entry)));
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let Ok(mut file) = std::fs::File::create(&tmp) else {
         return;
     };
     let mut out = String::with_capacity(cache.len() * 96);
-    for (p, (mtime, size, i)) in cache {
+    for (p, (mtime, size, i)) in &cache {
         // Tabs and newlines can't appear in paths we care about; skip any that do.
         let s = p.to_string_lossy();
         if !s.contains(['\t', '\n']) {
@@ -97,8 +116,12 @@ fn save_cache(cache: &Cache) {
             ));
         }
     }
-    if file.write_all(out.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let written = file.write_all(out.as_bytes());
+    drop(file);
+    if written.and_then(|_| std::fs::rename(&tmp, path)).is_ok() {
+        changed.clear();
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -115,41 +138,60 @@ pub(crate) fn analyze(path: &Path) -> Option<Info> {
 impl MapInfo {
     /// Starts working through `maps` (library index, path, mtime, size) on background threads,
     /// waiting first if `held`.
-    pub fn spawn(maps: Vec<(usize, PathBuf, u64, u64)>, len: usize, held: bool) -> MapInfo {
+    pub fn spawn(maps: Batch, len: usize, held: bool) -> MapInfo {
+        Self::spawn_with_cache(maps, len, held, cache_path())
+    }
+
+    fn spawn_with_cache(maps: Batch, len: usize, held: bool, path: Option<PathBuf>) -> MapInfo {
         let results: Shared = Arc::new(Mutex::new(vec![None; len]));
         let done = Arc::new(AtomicUsize::new(0));
-        let total = Arc::new(AtomicUsize::new(maps.len()));
-        let held = Arc::new(AtomicBool::new(held));
+        let total = AtomicUsize::new(maps.len());
+        let control = Arc::new(Control {
+            held: AtomicBool::new(held),
+            stopped: AtomicBool::new(false),
+        });
+        let (jobs, work) = mpsc::channel();
+        jobs.send(maps).expect("queue initial map info");
         let info = MapInfo {
             results: results.clone(),
             done: done.clone(),
             total,
-            held: held.clone(),
+            jobs,
+            control: control.clone(),
             started: Instant::now(),
         };
         std::thread::Builder::new()
             .name("mapinfo".into())
-            .spawn(move || run(maps, results, done, held))
+            .spawn(move || {
+                for batch in work {
+                    if control.stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    run(batch, &results, &done, &control, path.as_deref());
+                }
+            })
             .expect("spawn map info");
         info
     }
 
     /// Adds maps appended to the library later (downloads).
-    pub fn extend(&self, maps: Vec<(usize, PathBuf, u64, u64)>) {
+    pub fn extend(&self, maps: Batch) {
         if let Some(max) = maps.iter().map(|m| m.0 + 1).max() {
             let mut r = self.results.lock().unwrap();
             if r.len() < max {
                 r.resize(max, None);
             }
         }
-        self.total.fetch_add(maps.len(), Ordering::Relaxed);
-        let (results, done, held) = (self.results.clone(), self.done.clone(), self.held.clone());
-        std::thread::spawn(move || run(maps, results, done, held));
+        let count = maps.len();
+        self.total.fetch_add(count, Ordering::Relaxed);
+        if self.jobs.send(maps).is_err() {
+            self.total.fetch_sub(count, Ordering::Relaxed);
+        }
     }
 
     /// Stops the work for now, or lets it go on.
     pub fn hold(&self, on: bool) {
-        self.held.store(on, Ordering::Relaxed);
+        self.control.held.store(on, Ordering::Relaxed);
     }
 
     /// How far it's got (done, total), while it's worth showing.
@@ -169,12 +211,13 @@ impl MapInfo {
 }
 
 fn run(
-    maps: Vec<(usize, PathBuf, u64, u64)>,
-    results: Shared,
-    done: Arc<AtomicUsize>,
-    held: Arc<AtomicBool>,
+    maps: Batch,
+    results: &Shared,
+    done: &AtomicUsize,
+    control: &Control,
+    cache_path: Option<&Path>,
 ) {
-    let cache = load_cache();
+    let cache = cache_path.map_or_else(Cache::new, load_cache);
     let mut todo = Vec::new();
     let mut hits = Vec::new();
     for (i, path, mtime, size) in maps {
@@ -198,37 +241,58 @@ fn run(
     }
     let threads = thread_count(std::thread::available_parallelism().map_or(2, |n| n.get()));
     let next = AtomicUsize::new(0);
-    let unsaved = AtomicUsize::new(0);
-    let cache = Mutex::new(cache);
-    std::thread::scope(|s| {
+    let mut changed = Cache::new();
+    let mut since_save = 0;
+    std::thread::scope(|scope| {
+        let (analyzed, received) = mpsc::sync_channel(threads);
         for _ in 0..threads {
-            s.spawn(|| {
+            let analyzed = analyzed.clone();
+            let next = &next;
+            let todo = &todo;
+            scope.spawn(move || {
                 loop {
-                    while held.load(Ordering::Relaxed) {
+                    while control.held.load(Ordering::Relaxed) {
+                        if control.stopped.load(Ordering::Acquire) {
+                            return;
+                        }
                         std::thread::sleep(Duration::from_millis(100));
                     }
+                    if control.stopped.load(Ordering::Acquire) {
+                        return;
+                    }
                     let k = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((i, path, mtime, size)) = todo.get(k) else {
+                    let Some((_, path, ..)) = todo.get(k) else {
                         break;
                     };
                     let info = std::panic::catch_unwind(|| analyze(path)).ok().flatten();
-                    if let Some(info) = info {
-                        if let Some(slot) = results.lock().unwrap().get_mut(*i) {
-                            *slot = Some(info);
-                        }
-                        let mut cache = cache.lock().unwrap();
-                        cache.insert(path.clone(), (*mtime, *size, info));
-                        if unsaved.fetch_add(1, Ordering::Relaxed) + 1 >= SAVE_EVERY {
-                            unsaved.store(0, Ordering::Relaxed);
-                            save_cache(&cache);
-                        }
+                    if analyzed.send((k, info)).is_err() {
+                        break;
                     }
-                    done.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
+        drop(analyzed);
+        for (k, info) in received {
+            let (i, path, mtime, size) = &todo[k];
+            if let Some(info) = info {
+                if let Some(slot) = results.lock().unwrap().get_mut(*i) {
+                    *slot = Some(info);
+                }
+                if let Some(path_on_disk) = cache_path {
+                    changed.insert(path.clone(), (*mtime, *size, info));
+                    since_save += 1;
+                    if since_save >= SAVE_EVERY {
+                        since_save = 0;
+                        save_cache(path_on_disk, &mut changed);
+                    }
+                }
+            }
+            done.fetch_add(1, Ordering::Relaxed);
+        }
     });
-    save_cache(&cache.lock().unwrap());
+    if let Some(path) = cache_path {
+        save_cache(path, &mut changed);
+    }
 }
 
 #[cfg(test)]
@@ -246,6 +310,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
             info.finished()
         })
+    }
+
+    #[test]
+    fn dropping_held_map_analysis_releases_its_workers() {
+        let info = MapInfo::spawn(maps(5), 5, true);
+        let worker = Arc::downgrade(&info.done);
+        assert!(worker.strong_count() > 1);
+        drop(info);
+        let until = Instant::now() + Duration::from_secs(2);
+        while worker.strong_count() != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(worker.strong_count(), 0);
+    }
+
+    #[test]
+    fn appended_analysis_keeps_both_batches_in_the_cache() {
+        use crate::regression::{harness::Songs, maps};
+        let songs = Songs::new("mapinfo-append", &[maps::basics(), maps::big_notes()]);
+        let path = songs.dir.join("analysis.tsv");
+        let make = |i: usize| (i, songs.paths[i].clone(), 10, 20);
+        let info = MapInfo::spawn_with_cache(vec![make(0)], 1, true, Some(path.clone()));
+        info.extend(vec![make(1)]);
+        info.hold(false);
+        assert!(wait_for(&info));
+        let worker = Arc::downgrade(&info.done);
+        drop(info);
+        let until = Instant::now() + Duration::from_secs(2);
+        while worker.strong_count() != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(worker.strong_count(), 0);
+        let cache = load_cache(&path);
+        assert!(cache.contains_key(&songs.paths[0]));
+        assert!(cache.contains_key(&songs.paths[1]));
     }
 
     #[test]

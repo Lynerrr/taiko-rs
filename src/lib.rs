@@ -10111,6 +10111,12 @@ impl State {
             }
             return;
         }
+        let mut restored = false;
+        for entry in &checked {
+            if self.select.gone.contains(&entry.path) && entry.path.is_file() {
+                restored |= self.select.gone.remove(&entry.path);
+            }
+        }
         let mut index: std::collections::HashMap<&std::ffi::OsStr, usize> =
             std::collections::HashMap::with_capacity(self.library.len());
         for (i, e) in self.library.iter().enumerate() {
@@ -10199,14 +10205,14 @@ impl State {
         if !discarded.is_empty() {
             services::workers::run(move || drop(discarded));
         }
-        if set_changed {
+        if set_changed || restored {
             self.invalidate_library_indices();
         }
         let (added, edited) = (fresh.len(), changed.len());
         self.maps_rewritten(changed);
         if !fresh.is_empty() {
             self.append_maps(fresh);
-        } else if edited > 0 || !gone.is_empty() {
+        } else if edited > 0 || restored || !gone.is_empty() {
             self.select.refilter(&self.library);
         }
         self.find_lobby_map();

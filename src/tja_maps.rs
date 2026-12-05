@@ -250,9 +250,12 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let rd = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     for e in rd.flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
-        if src.is_dir() {
+        let kind = e
+            .file_type()
+            .map_err(|e| format!("{}: {e}", src.display()))?;
+        if kind.is_dir() {
             copy_tree(&src, &dst)?;
-        } else {
+        } else if !(kind.is_symlink() && src.is_dir()) {
             std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
         }
     }
@@ -262,6 +265,24 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn tja_tree_copies_regular_files_without_following_a_directory_loop() {
+        let dir = std::env::temp_dir().join(format!("taiko-tja-copy-loop-{}", std::process::id()));
+        let source = dir.join("source");
+        let dest = dir.join("copy");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("song.tja"), b"notes").unwrap();
+        std::os::unix::fs::symlink(".", source.join("loop")).unwrap();
+        let copied = copy_tree(&source, &dest);
+        let song = std::fs::read(dest.join("song.tja"));
+        let loop_copied = dest.join("loop").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        copied.unwrap();
+        assert_eq!(song.unwrap(), b"notes");
+        assert!(!loop_copied);
+    }
 
     #[test]
     fn a_course_path_names_its_file_and_course() {

@@ -314,6 +314,33 @@ fn a_custom_sets_deleted_difficulty_is_noted_in_its_marker() {
 }
 
 #[test]
+fn a_map_restored_from_the_bin_is_listed_after_rescanning() {
+    let set = set("delete-rescan-restore");
+    let (mut s, mut now) = client(&set);
+    let path = &set.paths[0];
+    select(&mut s, now, path);
+    press(&mut s, KeyCode::Delete, now);
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(!listed(&s, path));
+    assert!(s.select.gone.contains(path));
+    std::fs::rename(in_bin(&s, path).unwrap(), path).unwrap();
+    let scanned = library::scan(
+        std::slice::from_ref(&set.songs.dir),
+        &std::sync::atomic::AtomicUsize::new(0),
+        &mut |_| {},
+    );
+    let (tx, rx) = mpsc::channel();
+    tx.send(Scanned::Done(scanned)).unwrap();
+    s.scan = Some((rx, Arc::default()));
+    s.scan_checking = true;
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert!(listed(&s, path));
+    assert!(!s.select.gone.contains(path));
+}
+
+#[test]
 fn a_deleted_map_dropped_in_again_comes_back_at_once() {
     use std::io::Write as _;
     let set = set("delete-reimport");

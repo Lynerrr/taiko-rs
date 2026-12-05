@@ -36,6 +36,34 @@ fn row(replays: &Path, n: u64, pp: Option<f64>) -> ScoreRow {
 }
 
 #[test]
+fn opening_the_database_waits_for_a_brief_lock_before_setting_wal() {
+    use std::{sync::mpsc, time::Duration};
+    let dir = temp_dir("open-wal-lock");
+    let path = dir.join(store::FILE);
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch("CREATE TABLE legacy (value INTEGER); BEGIN EXCLUSIVE")
+        .unwrap();
+    let (started, ready) = mpsc::channel();
+    let (completed, result) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        completed.send(Store::open(&path).map(drop)).unwrap();
+    });
+    ready.recv().unwrap();
+    let before_release = result.recv_timeout(Duration::from_millis(150));
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    worker.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        matches!(before_release, Err(mpsc::RecvTimeoutError::Timeout)),
+        "{before_release:?}"
+    );
+    result.recv().unwrap().unwrap();
+}
+
+#[test]
 fn everything_written_reads_back_the_same_after_reopening() {
     let dir = temp_dir("roundtrip");
     let path = dir.join(store::FILE);
