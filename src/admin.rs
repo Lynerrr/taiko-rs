@@ -44,6 +44,15 @@ pub fn is_command(text: &str) -> bool {
     )
 }
 
+/// A switch's word: on/off, true/false, yes/no or 1/0 (None: none of them).
+fn switch(word: &str) -> Option<bool> {
+    match word.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Some(true),
+        "off" | "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 /// A mute's length: "30m", "2h", "1d", or plain minutes.
 fn minutes(s: &str) -> Result<u32, String> {
     let s = s.trim().to_ascii_lowercase();
@@ -126,11 +135,16 @@ pub fn parse(text: &str) -> Result<Command, String> {
             })
         }
         "/nominator" => {
-            need(1, "/nominator name [on|off]")?;
-            let on = !matches!(
-                args.get(1).map(|s| s.to_ascii_lowercase()).as_deref(),
-                Some("off" | "0" | "no")
-            );
+            need(2, "/nominator name on|off")?;
+            let on = switch(args[1]).ok_or_else(|| {
+                let word = args[1];
+                tr!(
+                    "\"{word}\" isn't on or off (usage: /nominator name on|off)",
+                    "\"{word}\" は on か off ではありません (使い方: /nominator name on|off)",
+                    "\"{word}\" — не on и не off (как надо: /nominator name on|off)";
+                    [] [word]
+                )
+            })?;
             op(AdminOp::Nominator { name: name(0), on })
         }
         "/rmpfp" => {
@@ -173,11 +187,19 @@ pub fn parse(text: &str) -> Result<Command, String> {
             let pp = if args[1].eq_ignore_ascii_case("reset") {
                 None
             } else {
-                Some(
-                    args[1]
-                        .parse::<f64>()
-                        .map_err(|_| "pp is a number, or reset".to_string())?,
-                )
+                let pp = args[1]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|pp| pp.is_finite() && *pp >= 0.0)
+                    .ok_or_else(|| {
+                        tr!(
+                            "pp is a number from 0 up, or reset",
+                            "pp は 0 以上の数か reset です",
+                            "pp — число от 0 и больше или reset"
+                        )
+                        .to_string()
+                    })?;
+                Some(pp)
             };
             op(AdminOp::SetPp { id: id(0)?, pp })
         }
@@ -307,6 +329,44 @@ mod tests {
         assert!(parse("/delboard nope").is_err());
         assert!(parse("/delboard 0").is_err());
         assert!(parse("/frobnicate").is_err());
+    }
+
+    #[test]
+    fn nominator_takes_only_a_clear_on_or_off() {
+        let nominator = |text: &str| match parse(text) {
+            Ok(Command::Op(AdminOp::Nominator { on, .. })) => Ok(on),
+            Ok(other) => panic!("{text}: {other:?}"),
+            Err(e) => Err(e),
+        };
+        for word in ["on", "ON", "true", "yes", "1"] {
+            assert_eq!(nominator(&format!("/nominator ann {word}")), Ok(true));
+        }
+        for word in ["off", "False", "false", "no", "0"] {
+            assert_eq!(nominator(&format!("/nominator ann {word}")), Ok(false));
+        }
+        for text in [
+            "/nominator ann nope",
+            "/nominator ann revoke",
+            "/nominator ann",
+        ] {
+            assert!(nominator(text).is_err(), "{text} must not grant");
+        }
+    }
+
+    #[test]
+    fn pp_must_be_a_real_number_from_zero_up() {
+        for value in [
+            "NaN", "nan", "inf", "-inf", "infinity", "-5", "-0.1", "1e400",
+        ] {
+            assert!(parse(&format!("/pp 12 {value}")).is_err(), "/pp 12 {value}");
+        }
+        assert_eq!(
+            parse("/pp 12 0"),
+            Ok(Command::Op(AdminOp::SetPp {
+                id: 12,
+                pp: Some(0.0)
+            }))
+        );
     }
 
     #[test]
