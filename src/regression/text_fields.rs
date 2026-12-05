@@ -76,6 +76,118 @@ fn focused_song_search_uses_arrows_for_text_and_updates_the_song_filter() {
     assert_eq!(s.select.filter, "c");
 }
 
+#[test]
+fn copying_an_active_selection_copies_only_that_text() {
+    clipboard::fake_for_this_thread();
+    let mut s = chat();
+    press(&mut s, "Home", None);
+    press(&mut s, "Ctrl+Shift+ArrowRight", None);
+    press(&mut s, "Ctrl+C", None);
+    assert_eq!(clipboard::get().as_deref(), Some("hello "));
+    assert_eq!(s.social.input, "hello world");
+}
+
+fn point_at_field(s: &mut State, field: Field, offset: usize) {
+    let region = s
+        .input_regions
+        .iter()
+        .find(|r| r.field == field)
+        .unwrap_or_else(|| panic!("{field:?} is drawn"));
+    let x = region.stops.iter().find(|&&(i, _)| i == offset).unwrap().1;
+    let y = region.rect[1] + region.rect[3] / 2.0;
+    let scale = s.window_h / render::VIRTUAL_HEIGHT;
+    s.mouse_moved(f64::from(x * scale), f64::from(y * scale));
+}
+
+#[test]
+fn a_new_modal_blocks_focus_even_before_the_next_frame() {
+    let mut s = harness::state_with(harness::config(), Vec::new());
+    let now = Instant::now();
+    harness::frame(&mut s, now);
+    s.select.searching = true;
+    harness::frame(&mut s, now);
+    s.select.searching = false;
+    s.guide.page = Some(0);
+    point_at_field(&mut s, Field::SongSearch, 0);
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
+    assert!(!s.select.searching, "the dialog covers the search box");
+
+    s.guide.page = None;
+    s.scene = MpMenu::scene();
+    s.mp_menu.select(multiplayer::Row::User);
+    harness::frame(&mut s, now);
+    s.guide.page = Some(0);
+    point_at_field(&mut s, Field::Account(1), 0);
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
+    assert_eq!(s.mp_menu.row(), multiplayer::Row::User);
+}
+
+#[test]
+fn dragging_a_setting_selection_keeps_the_model_caret_in_sync() {
+    let mut s = harness::state_with(harness::config(), Vec::new());
+    s.open_settings();
+    s.settings_ui.cursor = settings::ITEMS
+        .iter()
+        .position(|&(_, item)| item == Item::Offset)
+        .unwrap();
+    s.settings_ui.editing = Some(settings::Edit::new(Item::Offset, "123".into()));
+    harness::frame(&mut s, Instant::now());
+    let field = Field::Setting(Item::Offset);
+    point_at_field(&mut s, field, 1);
+    s.mouse_button(true, None);
+    point_at_field(&mut s, field, 3);
+    s.mouse_button(false, None);
+    assert_eq!(s.text_input.selected(), "23");
+    assert_eq!(s.settings_ui.editing.as_ref().unwrap().caret, 3);
+}
+
+#[test]
+fn focus_loss_releases_all_modifiers() {
+    let mut s = harness::state_with(harness::config(), Vec::new());
+    s.modifiers_alt = true;
+    s.modifiers_ctrl = true;
+    s.modifiers_shift = true;
+    s.modifiers_super = true;
+    s.focus_lost();
+    s.focus_gained(Instant::now());
+    assert_eq!(s.chord(KeyCode::KeyQ), keys::Chord::plain(KeyCode::KeyQ));
+}
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn ime_follows_the_focused_text_field_and_stops_under_modals() {
+    let mut s = harness::state_with(harness::config(), Vec::new());
+    s.scene = MpMenu::scene();
+    s.mp_menu.user = "tester".into();
+    s.mp_menu.select(multiplayer::Row::User);
+    let now = Instant::now();
+    let c = harness::frame(&mut s, now);
+    let user = c
+        .input_regions
+        .iter()
+        .find(|r| r.field == Field::Account(0))
+        .unwrap();
+    let y = f64::from(user.rect[1] * s.window_h / render::VIRTUAL_HEIGHT);
+    let first = s.ime_cursor_area().unwrap();
+    assert!((first[1] - y).abs() < 0.01);
+    press(&mut s, "Home", None);
+    assert!(s.ime_cursor_area().unwrap()[0] < first[0]);
+
+    s.crash = Some("test report".into());
+    assert!(s.ime_cursor_area().is_none());
+    s.crash = None;
+    s.guide.page = Some(0);
+    assert!(s.ime_cursor_area().is_none());
+    s.guide.page = None;
+    s.terms = Some(terms::View::new(terms::Purpose::Register));
+    assert!(s.ime_cursor_area().is_none());
+    s.terms = None;
+    s.changelog = Some(changelog::View::loaded(Vec::new()));
+    assert!(s.ime_cursor_area().is_none());
+}
+
 /// Discord idea: a right click on song select's search text clears it, typing or not.
 #[test]
 fn a_right_click_on_the_song_search_clears_it() {

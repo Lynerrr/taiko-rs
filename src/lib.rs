@@ -13501,6 +13501,25 @@ impl State {
         self.focus_back(now);
     }
 
+    pub(crate) fn focus_lost(&mut self) {
+        self.focused = false;
+        self.apply_volume();
+        self.ime_preedit.clear();
+        self.retry_hold = None;
+        self.input_drag = false;
+        self.cancel_restart();
+        self.right_scroll = false;
+        self.modifiers_alt = false;
+        self.modifiers_ctrl = false;
+        self.modifiers_shift = false;
+        self.modifiers_super = false;
+        if let (true, Some(game), false) =
+            (self.scene.is_play(), self.play.as_deref_mut(), self.auto)
+        {
+            game.pause(sound(&self.audio));
+        }
+    }
+
     /// A real (not synthetic) key press from the window.
     pub(crate) fn press_from_window(
         &mut self,

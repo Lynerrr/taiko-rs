@@ -211,7 +211,7 @@ pub(crate) fn run(
         cursor_hidden: false,
         window: None,
         #[cfg(not(target_os = "android"))]
-        ime: false,
+        ime_area: None,
         instance: None,
         render_thread: None,
         proxy: event_loop.create_proxy(),
