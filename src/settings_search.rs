@@ -34,7 +34,7 @@ fn words(item: Item) -> &'static str {
         Item::DrumMenus => "navigate controller keys tab song select menu барабан меню навигация",
         Item::UnfocusedVolume => "quiet alt tab focus background window lower тихо фон окно",
         Item::MasterVolume | Item::MusicVolume | Item::FxVolume => {
-            "sound loud quiet mute audio звук громко тихо мьют音"
+            "sound loud quiet mute audio звук громко тихо мьют ミュート 静音"
         }
         Item::MessageSound => "ping chat звук пинг",
         Item::LobbyAlerts => {
@@ -321,6 +321,19 @@ mod tests {
         assert_eq!(first("мат"), Some(Item::ChatFilter));
         assert_eq!(first("volume nonsense"), None);
         assert_eq!(first("ёлка"), None);
+    }
+
+    #[test]
+    fn audio_settings_are_found_by_mute_in_japanese_and_chinese() {
+        for query in ["ミュート", "静音"] {
+            let matches = find(query, &|_| String::new(), &|_| true);
+            for item in [Item::MasterVolume, Item::MusicVolume, Item::FxVolume] {
+                assert!(
+                    matches.iter().any(|&i| ITEMS[i].1 == item),
+                    "{query}: {item:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -44,7 +44,7 @@ text  235,348  再開までの待ち時間
 text  769,348  1.00秒
 text  225,374  インターフェース
 text  233,396  ノーツが流れる速さ。ショートカット: F3 / F4。
-text  118,462  Type to search   Up/Down select   Left/Right change   Enter type a value   Esc or Tab back
+text  215,462  入力して検索   上下で選択   左右で変更   Enter 値を入力   Esc または Tab で戻る
 hit   188,20     30x22   Tab(0)
 hit   226,20     41x22   Tab(1)
 hit   275,20     51x22   Tab(2)

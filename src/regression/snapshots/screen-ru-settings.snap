@@ -44,7 +44,7 @@ text  235,348  Задержка продолжения
 text  765,348  1.00 с
 text  225,374  Интерфейс
 text  233,396  Как быстро летят ноты. Клавиши: F3 / F4.
-text  118,462  Type to search   Up/Down select   Left/Right change   Enter type a value   Esc or Tab back
+text   74,462  Введите запрос   Вверх/вниз выбрать   Влево/вправо изменить   Enter ввести значение   Esc или Tab назад
 hit   188,20     59x22   Tab(0)
 hit   254,20     89x22   Tab(1)
 hit   352,20    105x22   Tab(2)

@@ -871,6 +871,21 @@ fn a_toast_lasts_by_the_frames_clock_not_the_wall_clocks() {
 }
 
 #[test]
+fn settings_localizes_its_keyboard_and_value_editing_hints() {
+    let (mut s, _songs, mut now) = client("localized-settings-hints", vec![maps::basics()]);
+    s.cfg.language = crate::lang::Lang::Ru;
+    s.open_settings();
+    s.settings_ui.cursor = settings::ITEMS
+        .iter()
+        .position(|&(_, item)| item == Item::ScrollSpeed)
+        .unwrap();
+    now += FRAME;
+    assert!(shows(&frame(&mut s, now), "Введите запрос"));
+    press(&mut s, KeyCode::Enter, now);
+    assert!(shows(&frame(&mut s, now + FRAME), "Введите значение"));
+}
+
+#[test]
 fn settings_open_change_and_close_with_the_keyboard() {
     let (mut s, _songs, mut now) = client("settings", vec![maps::basics()]);
     let mut log = String::new();
