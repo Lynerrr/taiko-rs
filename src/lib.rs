@@ -5387,7 +5387,9 @@ impl State {
         // What's new, top right in the menus (left of the update badge when there is one).
         let menus = (self.scene.is_select() || self.in_settings())
             || self.scene.screen().is_some_and(|s| s.update_corner());
-        if menus
+        // Elsewhere (the results) the profile alone, and no restart to update from there.
+        let account_only = !menus && self.scene.screen().is_some_and(|s| s.account_corner());
+        if (menus || account_only)
             && !self.mobile_bar()
             && self.splash.is_none()
             && self.changelog.is_none()
@@ -5408,26 +5410,32 @@ impl State {
                 (2.0, 14.0, 14.0)
             };
             let chip_text = chip_y + (chip_h - 7.0) / 2.0 + 1.0;
-            let label = tr!("what's new", "更新内容", "что нового");
-            let w = Canvas::text_width(7.0, label) + chip_pad;
-            let x = c.width - 8.0 - badge - w;
-            let hover = c.hovered(x, chip_y, w, chip_h);
-            c.round_rect(
-                [x, chip_y],
-                [w, chip_h],
-                4.0,
-                rgba(if hover { 0x2a2a38 } else { 0x1d1d27 }, 0.95),
-                rgba(0x3a3a4e, 1.0),
-                1.0,
-            );
-            c.text(
-                x + chip_pad / 2.0,
-                chip_text,
-                7.0,
-                rgba(if hover { 0xffffff } else { 0xc8c8d8 }, 1.0),
-                label,
-            );
-            c.hit(x, chip_y, w, chip_h, hit::Hit::Changelog);
+            let right = c.width - 8.0 - badge;
+            let x = if account_only {
+                right + 6.0
+            } else {
+                let label = tr!("what's new", "更新内容", "что нового");
+                let w = Canvas::text_width(7.0, label) + chip_pad;
+                let x = right - w;
+                let hover = c.hovered(x, chip_y, w, chip_h);
+                c.round_rect(
+                    [x, chip_y],
+                    [w, chip_h],
+                    4.0,
+                    rgba(if hover { 0x2a2a38 } else { 0x1d1d27 }, 0.95),
+                    rgba(0x3a3a4e, 1.0),
+                    1.0,
+                );
+                c.text(
+                    x + chip_pad / 2.0,
+                    chip_text,
+                    7.0,
+                    rgba(if hover { 0xffffff } else { 0xc8c8d8 }, 1.0),
+                    label,
+                );
+                c.hit(x, chip_y, w, chip_h, hit::Hit::Changelog);
+                x
+            };
             // Who's logged in and their pp, left of it: their profile on the website.
             // With Relax on, how they stand on its boards.
             let relax = self.cfg.mods.relax();

@@ -1,3 +1,4 @@
+text  803,7    log in
 text  283,24   Regression - basics [basics]
 text  406,47   FAILED
 text  397,80   F
@@ -25,3 +26,4 @@ text  342,700  failed plays get no pp
 hit   285,424   124x20   Key(Enter)
 hit   417,424   151x20   Key(Escape)
 hit   320,450   213x18   Key(PageDown)
+hit   795,2      50x14   Account

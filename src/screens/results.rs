@@ -85,6 +85,10 @@ impl Screen for ResultsScreen {
         true
     }
 
+    fn account_corner(&self) -> bool {
+        true
+    }
+
     fn closes_main_menu(&self) -> bool {
         true
     }

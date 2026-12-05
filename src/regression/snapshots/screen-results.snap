@@ -1,3 +1,4 @@
+text  803,7    log in
 text  283,24   Regression - basics [basics]
 text  397,80   A
 text  355,170  96.09%
@@ -25,3 +26,4 @@ text  353,700  no pp for this play
 hit   285,424   124x20   Key(Enter)
 hit   417,424   151x20   Key(Escape)
 hit   303,450   247x18   Key(PageDown)
+hit   795,2      50x14   Account

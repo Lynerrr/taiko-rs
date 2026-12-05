@@ -736,3 +736,31 @@ fn results_screen_draws_alternation_and_key_counts() {
         );
     }
 }
+
+/// The results show the player's profile top right as song select does, without what's new;
+/// an update installed meanwhile still waits for song select before it restarts the game.
+#[test]
+fn the_results_show_the_profile_but_never_restart_to_update() {
+    let mut s = crate::layout_tests::state();
+    s.splash = None;
+    s.mp_menu.account = Some("Player".into());
+    s.me = Some((1234.5, Some(67)));
+    s.me_for = "Player".into();
+    // The library taken in first (song select comes up with it).
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let r = ui::Results::new(
+        "A - T [Oni]".into(),
+        game::Stats::default(),
+        game::Windows::new(5.0),
+    );
+    s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let shown = |s: &State, hit: crate::hit::Hit| s.hits.iter().any(|h| h.hit == hit);
+    assert!(shown(&s, crate::hit::Hit::Account), "the profile pill");
+    assert!(!shown(&s, crate::hit::Hit::Changelog), "no what's new");
+    assert!(!s.can_restart(), "no restart over the results");
+    s.scene = SongSelect::scene();
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    assert!(shown(&s, crate::hit::Hit::Changelog));
+    assert!(s.can_restart(), "song select still restarts to update");
+}
