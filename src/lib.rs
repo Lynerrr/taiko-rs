@@ -701,6 +701,10 @@ struct State {
     /// go back to it.
     left_mapping: Option<editor::view::collab::LeftSession>,
     skin_loader: Option<skin::Loader>,
+    skin_names_job: Job<Vec<String>>,
+    skin_names: Vec<String>,
+    skin_choice_step: i32,
+    skin_preview_pending: bool,
     skin_key: Option<(skin::Key, std::sync::Weak<render::Atlas>)>,
     /// The playing map's folder when it carries skin images (they're in the loaded skin), and
     /// the folder last checked for them.
@@ -4124,12 +4128,9 @@ impl State {
             }
             Item::RateKeepPitch => self.cfg.rate_keep_pitch = !self.cfg.rate_keep_pitch,
             Item::Skin => {
-                let names: Vec<String> = std::iter::once(String::new())
-                    .chain(skin::list().into_iter().map(|(n, _)| n))
-                    .collect();
-                let i = names.iter().position(|n| *n == self.cfg.skin).unwrap_or(0) as i32;
-                self.cfg.skin = names[(i + dir).rem_euclid(names.len() as i32) as usize].clone();
-                self.load_skin();
+                self.request_skin_names();
+                self.skin_choice_step = self.skin_choice_step.saturating_add(dir);
+                return;
             }
             // Acts on Enter in `settings_key`.
             Item::SkinFolder | Item::CustomFolder | Item::MoveCustomMaps | Item::MoveCustomBack => {
@@ -4193,6 +4194,13 @@ impl State {
 
     /// Opens the list of a list setting's choices.
     fn open_choices(&mut self, item: Item) {
+        if matches!(item, Item::Skin | Item::SkinPart(_)) {
+            self.request_skin_names();
+        }
+        self.show_choices(item);
+    }
+
+    fn show_choices(&mut self, item: Item) {
         let c = &self.cfg;
         let strings = |v: &mut dyn Iterator<Item = &str>| v.map(str::to_string).collect::<Vec<_>>();
         let (names, current, note) = match item {
@@ -4462,7 +4470,7 @@ impl State {
                 let Some(&part) = skin::Part::ALL.get(i) else {
                     return;
                 };
-                let skins: Vec<String> = skin::list().into_iter().map(|(n, _)| n).collect();
+                let skins = &self.skin_names;
                 let main = if c.skin.is_empty() {
                     built_in_text().to_string()
                 } else {
@@ -4490,12 +4498,11 @@ impl State {
                 )
             }
             Item::Skin => {
-                let skins = skin::list();
-                let n = skins.len();
+                let n = self.skin_names.len();
                 let note =
                     tr!("{n} installed", "{n}個インストール済み", "установлено: {n}"; [] [n]);
                 let names: Vec<String> = std::iter::once(built_in_text().to_string())
-                    .chain(skins.into_iter().map(|(n, _)| n))
+                    .chain(self.skin_names.iter().cloned())
                     .collect();
                 let current = if c.skin.is_empty() {
                     Some(0)
@@ -4682,9 +4689,11 @@ impl State {
                 let skin = if i == 0 { String::new() } else { name.clone() };
                 if skin != self.cfg.skin {
                     self.cfg.skin = skin;
+                    self.skin_preview_pending = true;
                     self.load_skin();
-                }
-                if let Some(a) = &self.audio {
+                } else if !self.skin_preview_pending
+                    && let Some(a) = &self.audio
+                {
                     a.sfx(audio::Sfx::Don);
                 }
             }
@@ -5483,6 +5492,67 @@ impl State {
         }
     }
 
+    fn request_skin_names(&mut self) {
+        if self.skin_names_job.is_idle() {
+            self.skin_names_job =
+                Job::spawn(|| skin::list().into_iter().map(|(name, _)| name).collect());
+        }
+    }
+
+    fn poll_skin_names(&mut self) {
+        let Some(names) = self.skin_names_job.poll() else {
+            return;
+        };
+        let changed = names != self.skin_names;
+        self.skin_names = names;
+        let step = std::mem::take(&mut self.skin_choice_step);
+        if step != 0 {
+            let current = self
+                .skin_names
+                .iter()
+                .position(|name| name == &self.cfg.skin);
+            let index = (current.map_or(0, |i| i as i32 + 1) as i64 + i64::from(step))
+                .rem_euclid(self.skin_names.len() as i64 + 1);
+            let name = if index == 0 {
+                String::new()
+            } else {
+                self.skin_names[index as usize - 1].clone()
+            };
+            if name != self.cfg.skin {
+                self.cfg.skin = name;
+                self.skin_preview_pending = true;
+                self.load_skin();
+                self.cfg.save();
+            }
+        }
+        if changed
+            && let Some(list) = self
+                .settings_ui
+                .choices
+                .as_ref()
+                .filter(|list| matches!(list.item, Item::Skin | Item::SkinPart(_)))
+        {
+            let item = list.item;
+            let search = list.search.clone();
+            let selected = list
+                .selected()
+                .and_then(|index| list.names.get(index))
+                .cloned();
+            self.show_choices(item);
+            if let Some(list) = &mut self.settings_ui.choices {
+                if let Some(index) = list
+                    .names
+                    .iter()
+                    .position(|name| Some(name) == selected.as_ref())
+                {
+                    list.cursor = index;
+                }
+                list.set_search(search);
+                self.mob.reset_choices_scroll();
+            }
+        }
+    }
+
     /// Loads the configured skin: its note images go to the renderer, its hitsounds to the audio
     /// engine.
     fn load_skin(&mut self) {
@@ -5514,7 +5584,11 @@ impl State {
             skin::apply_map_spinner_warning(ready.assets.map_spinner);
             if let (Some(audio), Some(sounds)) = (&self.audio, &ready.assets.sounds) {
                 audio.set_hitsounds(sounds.clone());
+                if self.skin_preview_pending {
+                    audio.sfx(audio::Sfx::Don);
+                }
             }
+            self.skin_preview_pending = false;
         }
     }
 
@@ -13997,6 +14071,7 @@ impl State {
         self.drop_finished_play();
         // Here too, so a new choice (or a test's) shows from the next frame on.
         lang::set(self.cfg.language);
+        self.poll_skin_names();
         library::set_original_names(self.cfg.original_names);
         system_font::select(&self.cfg.ui_font);
         system_font::begin_frame();
@@ -15458,6 +15533,7 @@ impl State {
                     .is_some_and(|v| matches!(v.state, medals::State::Loading(_))),
             ),
             ("a score's submit", !self.submits.is_empty()),
+            ("the installed skins", self.skin_names_job.is_busy()),
             ("the lobby map's lookup", self.lobby_lookup.is_busy()),
             ("the folder dialog", self.folder_pick.is_busy()),
             ("the data move", self.data_move.is_some()),

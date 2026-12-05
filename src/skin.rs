@@ -60,7 +60,10 @@ pub fn list() -> Vec<(String, PathBuf)> {
                 continue;
             };
             // The first folder wins when osu! and taiko.rs both have a skin of that name.
-            if p.is_dir() && !out.iter().any(|(n, _)| *n == name) {
+            if p.is_dir()
+                && !(Some(&dir) == own.as_ref() && name.ends_with(".partial"))
+                && !out.iter().any(|(n, _)| *n == name)
+            {
                 out.push((name, p));
             }
         }
@@ -71,25 +74,30 @@ pub fn list() -> Vec<(String, PathBuf)> {
 
 /// Extracts an `.osk` once into a folder beside it and returns the folder.
 fn extract_osk(path: &Path) -> Result<PathBuf, String> {
+    static EXTRACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = EXTRACTING.lock().unwrap_or_else(|error| error.into_inner());
     let dest = path.with_extension("");
     if dest.is_dir() {
         return Ok(dest);
     }
     let tmp = crate::download::partial_of(&dest);
-    crate::download::unpack(path, &tmp)?;
-    // Some archives wrap the skin in a folder of its own.
-    let entries: Vec<PathBuf> = std::fs::read_dir(&tmp)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    let root = match entries.as_slice() {
-        [only] if only.is_dir() => only.clone(),
-        _ => tmp.clone(),
-    };
-    std::fs::rename(&root, &dest).map_err(|e| e.to_string())?;
+    let result = (|| {
+        crate::download::unpack(path, &tmp)?;
+        // Some archives wrap the skin in a folder of its own.
+        let entries: Vec<PathBuf> = std::fs::read_dir(&tmp)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let root = match entries.as_slice() {
+            [only] if only.is_dir() => only,
+            _ => &tmp,
+        };
+        std::fs::rename(root, &dest).map_err(|e| e.to_string())?;
+        Ok(dest)
+    })();
     let _ = std::fs::remove_dir_all(&tmp);
-    Ok(dest)
+    result
 }
 
 /// A skin's files by lowercase path (`fonts/score-0.png`): skins are made on Windows, where
@@ -177,21 +185,38 @@ impl Ini {
         };
         ini.legacy_drum = true;
         let prefix = |v: &str| v.replace('\\', "/").trim_matches('/').to_lowercase();
+        let overlap = |value: &str| {
+            value
+                .parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .unwrap_or(0.0)
+        };
+        let mut section: Option<&str> = None;
         for line in String::from_utf8_lossy(&text).lines() {
             let line = line.trim_start_matches('\u{feff}').trim();
+            if let Some(name) = line
+                .strip_prefix('[')
+                .and_then(|name| name.strip_suffix(']'))
+            {
+                section = Some(name.trim());
+                continue;
+            }
+            let general = section.is_none_or(|name| name.eq_ignore_ascii_case("general"));
+            let fonts = section.is_none_or(|name| name.eq_ignore_ascii_case("fonts"));
             let Some((k, v)) = line.split_once(':') else {
                 continue;
             };
             let v = v.split("//").next().unwrap_or("").trim();
             match k.trim().to_lowercase().as_str() {
-                "version" => {
+                "version" if general => {
                     ini.legacy_drum =
                         !v.eq_ignore_ascii_case("latest") && v.parse::<f32>().is_ok_and(|n| n < 2.1)
                 }
-                "scoreprefix" if !v.is_empty() => ini.score_prefix = prefix(v),
-                "comboprefix" if !v.is_empty() => ini.combo_prefix = prefix(v),
-                "scoreoverlap" => ini.score_overlap = v.parse().unwrap_or(0.0),
-                "combooverlap" => ini.combo_overlap = v.parse().unwrap_or(0.0),
+                "scoreprefix" if fonts && !v.is_empty() => ini.score_prefix = prefix(v),
+                "comboprefix" if fonts && !v.is_empty() => ini.combo_prefix = prefix(v),
+                "scoreoverlap" if fonts => ini.score_overlap = overlap(v),
+                "combooverlap" if fonts => ini.combo_overlap = overlap(v),
                 _ => {}
             }
         }
@@ -1024,7 +1049,7 @@ fn decode_sound(path: &Path, rate: u32) -> Option<Vec<f32>> {
 mod tests {
     use std::io::Write;
 
-    use super::{Loaded, Part, Source, Sources};
+    use super::{Files, Ini, Loaded, Part, Source, Sources, extract_osk};
     use crate::render::{Atlas, SPRITES, Sprite};
 
     fn wait_for_skin(loader: &super::Loader) -> super::Ready {
@@ -1039,6 +1064,44 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn a_failed_skin_rename_removes_the_partial_folder() {
+        let dir = std::env::temp_dir().join(format!("taiko-osk-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Skin.osk");
+        let dest = dir.join("Skin");
+        std::fs::write(&dest, b"leave me").unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("skin.ini", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"[General]\nVersion: latest\n").unwrap();
+        zip.finish().unwrap();
+        let result = extract_osk(&path);
+        let left = crate::download::partial_of(&dest).exists();
+        let original = std::fs::read(&dest).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_err());
+        assert!(!left);
+        assert_eq!(original, b"leave me");
+    }
+
+    #[test]
+    fn skin_font_overlaps_are_finite_and_only_read_from_the_font_section() {
+        let dir =
+            std::env::temp_dir().join(format!("taiko-osk-font-overlap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("skin.ini"),
+            "[General]\nVersion: latest\n[Fonts]\nScorePrefix: my-score\nScoreOverlap: NaN\nComboOverlap: inf\n[Colours]\nScorePrefix: wrong\nVersion: 1.0\n",
+        )
+        .unwrap();
+        let ini = Ini::read(&Files::read(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((ini.score_overlap, ini.combo_overlap), (0.0, 0.0));
+        assert_eq!(ini.score_prefix, "my-score");
+        assert!(!ini.legacy_drum);
     }
 
     #[test]

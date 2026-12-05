@@ -94,7 +94,7 @@ impl From<crate::game::Sound> for Sfx {
 /// One sound per `Sfx`.
 pub type Sounds = [Arc<[f32]>; 14];
 
-enum Cmd {
+pub(crate) enum Cmd {
     /// `base`: the song frame the track's first sample belongs at (a partial decode).
     Play {
         track: Arc<Track>,
@@ -511,6 +511,13 @@ impl Engine {
             description: String::new(),
             test_output: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commands_for_tests(&self) -> Receiver<Cmd> {
+        let (tx, rx) = mpsc::channel();
+        *self.commands.lock().unwrap() = tx;
+        rx
     }
 
     #[cfg(test)]

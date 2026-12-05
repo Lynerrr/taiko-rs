@@ -248,6 +248,85 @@ fn keyboard_play_judges_like_the_replay_of_it() {
     }
 }
 
+fn settings_skin_archive(tag: &str) -> (Songs, PathBuf) {
+    use std::io::Write as _;
+    let scratch = Songs::new(tag, &[]);
+    config::set_data_folder(Some(scratch.dir.clone()));
+    let skins = skin::own_dir().unwrap();
+    std::fs::create_dir_all(&skins).unwrap();
+    let path = skins.join("New skin.osk");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file("skin.ini", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"[General]\nVersion: latest\n").unwrap();
+    zip.finish().unwrap();
+    (scratch, path.with_extension(""))
+}
+
+#[test]
+fn opening_skin_choices_does_not_wait_for_archive_extraction() {
+    let (_scratch, installed) = settings_skin_archive("skin-list-worker");
+    let mut s = state_with(harness::config(), Vec::new());
+    let mut now = Instant::now();
+    s.open_settings();
+    s.open_choices(Item::Skin);
+    assert_eq!(
+        s.settings_ui.choices.as_ref().unwrap().names,
+        [built_in_text()]
+    );
+    assert!(s.skin_names_job.is_busy());
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.settings_ui
+            .choices
+            .as_ref()
+            .unwrap()
+            .names
+            .iter()
+            .any(|n| n == "New skin")
+    }));
+    assert!(installed.join("skin.ini").is_file());
+    config::set_data_folder(None);
+}
+
+#[test]
+fn a_changed_skin_previews_its_don_after_installing_the_new_hitsounds() {
+    let (_scratch, _) = settings_skin_archive("skin-don-preview");
+    let mut s = state_with(harness::config(), Vec::new());
+    let mut now = Instant::now();
+    s.open_settings();
+    s.open_choices(Item::Skin);
+    assert!(wait_for(&mut s, &mut now, |s| !s.skin_names_job.is_busy()));
+    let audio = audio::Engine::silent_for_tests(48_000);
+    let commands = audio.commands_for_tests();
+    s.audio = Some(audio);
+    let index = s
+        .settings_ui
+        .choices
+        .as_ref()
+        .unwrap()
+        .names
+        .iter()
+        .position(|n| n == "New skin")
+        .unwrap();
+    s.pick_choice(index);
+    assert!(
+        commands
+            .try_iter()
+            .all(|cmd| !matches!(cmd, audio::Cmd::Sfx(audio::Sfx::Don, _)))
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    while s.skin_preview_pending && Instant::now() < until {
+        s.poll_skin();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(commands.try_recv(), Ok(audio::Cmd::Sounds(_))));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(audio::Cmd::Sfx(audio::Sfx::Don, _))
+    ));
+    config::set_data_folder(None);
+}
+
 fn saved_replay(songs: &Songs, version: u32) -> (PathBuf, scores::Replay) {
     let entry = songs.entries().remove(0);
     let map = beatmap::load(&entry.path).unwrap();
