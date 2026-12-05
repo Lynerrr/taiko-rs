@@ -218,6 +218,28 @@ fn many() -> Vec<maps::Chart> {
 }
 
 #[test]
+fn the_progress_button_has_a_different_icon_from_sort() {
+    let (mut s, _songs, mut now) = menu_look("progress-icon");
+    s.cfg.clear_lamps = true;
+    let c = settled(&mut s, &mut now);
+    let icon = |hit| {
+        let [x, y, _, h] = hit_rect(&c, |target| *target == hit).expect("button");
+        c.shapes
+            .iter()
+            .filter(|shape| {
+                shape.fill == render::rgba(0xe8e8f2, 1.0)
+                    && inside(shape.center, [x + 5.0, y, 13.0, h], 0.0)
+            })
+            .map(|shape| shape.half)
+            .collect::<Vec<_>>()
+    };
+    let sort = icon(Hit::SortList);
+    let progress = icon(Hit::ClearProgress);
+    assert!(!sort.is_empty() && !progress.is_empty());
+    assert_ne!(sort, progress);
+}
+
+#[test]
 fn surfaces_are_parted_by_tone_with_lines_only_round_what_is_pressed_or_selected() {
     let (mut s, _songs, mut now) = menu_look("select-look-edges");
     let c = settled(&mut s, &mut now);

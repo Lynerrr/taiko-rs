@@ -2720,7 +2720,7 @@ impl Select {
                 vec![tr!("Progress", "進捗", "Прогресс").to_string()],
                 Hit::ClearProgress,
                 self.clears_open,
-                (&crate::style::SORT, ""),
+                (&crate::style::PROGRESS, ""),
             ));
         }
         let width = |label: &str, caption: &str| {
