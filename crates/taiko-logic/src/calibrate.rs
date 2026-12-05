@@ -15,7 +15,9 @@ pub fn total_beats(beat_ms: f64) -> u32 {
 pub const MIN_HITS: usize = 16;
 
 pub const PHRASE_BEATS: u32 = 4;
-pub const MEASURE_BEATS: usize = 24;
+pub const MEASURE_BEATS: usize = 40;
+const MEASURE_MIN_HITS: usize = 24;
+const MAX_MARGIN_MS: f64 = 4.0;
 const WARMUP_HITS: usize = 4;
 
 #[derive(Default)]
@@ -49,6 +51,20 @@ impl Measurement {
         }
     }
 
+    pub fn warmup_remaining(&self) -> usize {
+        WARMUP_HITS - self.warmup
+    }
+
+    pub fn clean_hits(&self, through: i64) -> usize {
+        self.samples(through).count()
+    }
+
+    fn samples(&self, through: i64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.hits
+            .range(through - MEASURE_BEATS as i64 + 1..=through)
+            .filter_map(|(_, &hit)| hit)
+    }
+
     /// Count complete beats, including missed and doubled beats, in the latest phrase window.
     pub fn window(&self, through: i64, play_offset: f64) -> (usize, usize, Option<Estimate>) {
         let Some(first) = self.first_beat.filter(|&first| through >= first) else {
@@ -57,15 +73,14 @@ impl Measurement {
         let from = first.max(through - MEASURE_BEATS as i64 + 1);
         let beats = (through - from + 1) as usize;
         let errors: Vec<_> = self
-            .hits
-            .range(from..=through)
-            .filter_map(|(_, hit)| hit.map(|(error, offset)| error + offset - play_offset))
+            .samples(through)
+            .map(|(error, offset)| error + offset - play_offset)
             .collect();
         let estimate = estimate(&errors, play_offset).filter(|estimate| {
-            estimate.hits >= MIN_HITS
+            estimate.hits >= MEASURE_MIN_HITS
                 && estimate.hits * 4 >= beats * 3
                 && estimate.ur <= 240.0
-                && estimate.margin_ms <= 10.0
+                && estimate.margin_ms <= MAX_MARGIN_MS
         });
         (beats, errors.len(), estimate)
     }
@@ -126,19 +141,26 @@ mod tests {
     #[test]
     fn measurement_normalizes_the_offset_at_each_hit_and_rejects_double_taps() {
         let mut measurement = Measurement::default();
+        assert_eq!(measurement.warmup_remaining(), 4);
         for beat in 0..4 {
             measurement.press(beat, Some((90.0, 0.0)));
+            assert_eq!(measurement.warmup_remaining(), (3 - beat) as usize);
+            measurement.press(beat, None);
+            assert_eq!(measurement.warmup_remaining(), (3 - beat) as usize);
+            assert_eq!(measurement.clean_hits(beat), 0);
         }
-        for beat in 4..20 {
+        for beat in 4..28 {
             let offset = if beat % 2 == 0 { -15.0 } else { -5.0 };
             measurement.press(beat, Some((2.5 - offset, offset)));
+            assert_eq!(measurement.clean_hits(beat), (beat - 3) as usize);
         }
-        let (beats, hits, estimate) = measurement.window(19, -8.0);
-        assert_eq!((beats, hits), (16, 16));
+        let (beats, hits, estimate) = measurement.window(27, -8.0);
+        assert_eq!((beats, hits), (24, 24));
         assert_eq!(estimate.unwrap().error_ms, 10.5);
-        measurement.press(19, None);
-        assert_eq!(measurement.window(19, -8.0).1, 15);
-        assert!(measurement.window(19, -8.0).2.is_none());
+        measurement.press(27, None);
+        assert_eq!(measurement.clean_hits(27), 23);
+        assert_eq!(measurement.window(27, -8.0).1, 23);
+        assert!(measurement.window(27, -8.0).2.is_none());
     }
 
     #[test]
@@ -152,11 +174,25 @@ mod tests {
             measurement.press(beat, Some((error, 0.0)));
         }
         assert!(measurement.window(27, 0.0).2.is_none());
-        for beat in 28..52 {
+        for beat in 28..68 {
             measurement.press(beat, Some((3.0, 0.0)));
         }
-        let (beats, hits, estimate) = measurement.window(51, 0.0);
-        assert_eq!((beats, hits, estimate.unwrap().error_ms), (24, 24, 3.0));
+        let (beats, hits, estimate) = measurement.window(67, 0.0);
+        assert_eq!((beats, hits, estimate.unwrap().error_ms), (40, 40, 3.0));
+    }
+
+    #[test]
+    fn measurement_requires_a_confidence_margin_of_at_most_four_ms() {
+        for (jitter, accepted) in [(12.0, true), (15.0, false)] {
+            let mut measurement = Measurement::default();
+            for beat in 0..44 {
+                let error = if beat % 2 == 0 { jitter } else { -jitter };
+                measurement.press(beat, Some((error, 0.0)));
+            }
+            let (beats, hits, estimate) = measurement.window(43, 0.0);
+            assert_eq!((beats, hits), (40, 40));
+            assert_eq!(estimate.is_some(), accepted);
+        }
     }
 
     #[test]
