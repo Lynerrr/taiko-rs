@@ -1509,6 +1509,7 @@ impl State {
             quit_asked: false,
             support: None,
             quit_asked_at: None,
+            confirm: None,
             screenshot_due: false,
             smooth: std::env::var_os("TAIKO_STATS")
                 .is_some()

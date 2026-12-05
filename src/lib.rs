@@ -178,6 +178,7 @@ use settings::{Choices, Dropdown, Edit, Item, Kind, PresetAction, SettingsUi};
 use ui::{Results, Select, SelectAction};
 use winit::window::CursorIcon;
 
+use app::confirm::ConfirmModal;
 use app::crash::{CRASH_SCENE, SEND_CRASH_REPORTS};
 pub use app::gpu::graphics_backends;
 use app::input::{ime_has_key, pointer_wake_px};
@@ -840,6 +841,8 @@ struct State {
     support: Option<support::Note>,
     /// When the exit question came up, for its slide in.
     quit_asked_at: Option<Instant>,
+    /// An admin's action waiting for its confirmation.
+    confirm: Option<ConfirmModal>,
     /// The game crashed last time: its report, offered to copy (`draw_crash`).
     crash: Option<String>,
     /// That report is on its way to the server (`send_crash_report`).
@@ -1124,6 +1127,7 @@ impl State {
     fn idle_allowed(&self) -> bool {
         (self.scene.is_select() || self.scene.screen().is_some_and(|s| s.idle_allowed()))
             && !self.quit_asked
+            && self.confirm.is_none()
             && self.crash.is_none()
             && self.splash.is_none()
             && self.settings_ui.binding.is_none()
@@ -12263,8 +12267,8 @@ impl State {
                 let muted = p.muted_until.is_some_and(|t| t > discord::unix_now());
                 match action {
                     Action::Watch => self.watch(p.name),
-                    Action::Kick => self.admin_op(online::AdminOp::Kick { name: p.name }),
-                    Action::Mute => self.admin_op(online::AdminOp::Mute {
+                    Action::Kick => self.moderate(online::AdminOp::Kick { name: p.name }),
+                    Action::Mute => self.moderate(online::AdminOp::Mute {
                         name: p.name,
                         minutes: if muted { 0 } else { 30 },
                     }),
@@ -12284,7 +12288,7 @@ impl State {
                 };
                 match action {
                     Action::Join => self.join_room(r.id, r.title),
-                    Action::CloseRoom => self.admin_op(online::AdminOp::CloseRoom { room: r.id }),
+                    Action::CloseRoom => self.moderate(online::AdminOp::CloseRoom { room: r.id }),
                     _ => {}
                 }
             }
@@ -12367,7 +12371,7 @@ impl State {
     /// An admin's typed /command.
     fn admin_command(&mut self, text: &str) {
         match admin::parse(text) {
-            Ok(admin::Command::Op(op)) => self.admin_op(op),
+            Ok(admin::Command::Op(op)) => self.moderate(op),
             Ok(admin::Command::Watch(name)) => self.watch(name),
             Ok(admin::Command::DeleteBoard(map)) => {
                 let map = map.or_else(|| {
@@ -12376,7 +12380,7 @@ impl State {
                         .map(|entry| entry.hash())
                 });
                 match map {
-                    Some(map) => self.admin_op(online::AdminOp::DeleteBoard { map }),
+                    Some(map) => self.moderate(online::AdminOp::DeleteBoard { map }),
                     None => self.toast("select a map, or give its hash: /delboard hash".into()),
                 }
             }
@@ -16782,6 +16786,7 @@ impl State {
                 None => self.goto_tab(2),
             },
             Hit::Overlay | Hit::Preview => {}
+            Hit::Confirm(yes) => self.confirm_answer(yes),
             // Dragged (`mouse_button`).
             Hit::SplitList => {}
             Hit::ScoreVideo(k) => {
@@ -16966,34 +16971,19 @@ impl State {
                     .get(k)
                     .map(|it| it.action);
                 if let Some(ui::MenuAction::Love(set, loved, one)) = action {
-                    let version = self
-                        .select
-                        .menu_map()
+                    let map = self.select.menu_map();
+                    let version = map
                         .filter(|_| one)
                         .map(|i| self.library[i].meta.version.clone());
+                    let named = self.menu_map_named(one);
                     self.select.menu = None;
-                    self.toast(format!(
-                        "{} {} on taiko.rs...",
-                        if loved { "loving" } else { "unloving" },
-                        match &version {
-                            Some(v) => format!("[{v}]"),
-                            None => format!("set {set}"),
-                        }
-                    ));
-                    self.call_loved(LovedAsk::Change(set, loved, version));
+                    self.ask_loved(LovedAsk::Change(set, loved, version), named);
                 } else if let Some(ui::MenuAction::Epic(on, one)) = action {
                     let target = self.select.epic_target(&self.library, one);
+                    let named = self.menu_map_named(one);
                     self.select.menu = None;
                     if let Some(map) = target {
-                        self.toast(format!(
-                            "{} on taiko.rs...",
-                            if on {
-                                "marking EPIC"
-                            } else {
-                                "taking EPIC off"
-                            }
-                        ));
-                        self.call_epic(EpicAsk::Change(map, on));
+                        self.ask_epic(EpicAsk::Change(map, on), named);
                     }
                 } else if let Some(ui::MenuAction::Collect(whole)) = action {
                     self.start_collecting(whole);

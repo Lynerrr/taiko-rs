@@ -14,6 +14,8 @@ pub(crate) enum Layer {
     Crash,
     /// What the main menu's heart says before it opens Boosty.
     Support,
+    /// The question before a moderation action.
+    Confirm,
     /// The splash: any key skips it.
     Splash,
     /// The guide's page asking for a drum key.
@@ -47,12 +49,13 @@ pub(crate) enum Layer {
     ModSelect,
 }
 
-const LAYERS: [Layer; 19] = [
+const LAYERS: [Layer; 20] = [
     Layer::Shot,
     Layer::Splash,
     Layer::Quit,
     Layer::Crash,
     Layer::Support,
+    Layer::Confirm,
     Layer::Terms,
     Layer::Changelog,
     Layer::Unlock,
@@ -79,7 +82,12 @@ pub(crate) enum DrawPass {
 impl Layer {
     fn draw_pass(self) -> DrawPass {
         match self {
-            Self::Shot | Self::Splash | Self::Quit | Self::Crash | Self::Support => DrawPass::Top,
+            Self::Shot
+            | Self::Splash
+            | Self::Quit
+            | Self::Crash
+            | Self::Support
+            | Self::Confirm => DrawPass::Top,
             Self::Customization | Self::PresetDeleting | Self::PresetNaming | Self::ModSelect => {
                 DrawPass::Mods
             }
@@ -348,6 +356,7 @@ impl State {
                 self.draw_support(canvas, now);
             }
             Layer::Quit => self.draw_quit(canvas, now),
+            Layer::Confirm => self.draw_confirm(canvas),
             Layer::Customization if self.mod_select.is_some() => {
                 self.draw_mod_customization(canvas);
             }
@@ -381,7 +390,7 @@ impl State {
     }
 
     pub(crate) fn pointer_dialog_open(&self) -> bool {
-        self.quit_asked || self.crash_shown() || self.support_shown()
+        self.quit_asked || self.confirm.is_some() || self.crash_shown() || self.support_shown()
     }
 
     /// Gives the left button to `layer`; true when it took it.
@@ -414,6 +423,15 @@ impl State {
                     && keys.contains(&code)
                 {
                     self.button_key(code, window);
+                }
+            }
+            Layer::Confirm => {
+                if self.confirm.is_none() {
+                    return false;
+                }
+                let (x, y) = self.mouse_virtual();
+                if pressed && let Some(hit::Hit::Confirm(yes)) = self.hit_at(x, y) {
+                    self.confirm_answer(yes);
                 }
             }
             Layer::Guide => {
@@ -562,6 +580,7 @@ impl State {
             Layer::Quit => return self.quit_asked,
             Layer::Crash => return self.crash_shown(),
             Layer::Support => return self.support_shown(),
+            Layer::Confirm => return self.confirm.is_some(),
             Layer::Guide => return self.guide.page.is_some(),
             Layer::Profile => return self.profile.is_some(),
             Layer::Unlock => return self.unlock.showing() && !self.in_song(),
@@ -691,6 +710,14 @@ impl State {
                 }
                 if !repeat {
                     self.support_key(code);
+                }
+            }
+            Layer::Confirm => {
+                if self.confirm.is_none() {
+                    return false;
+                }
+                if !repeat {
+                    self.confirm_key(code);
                 }
             }
             Layer::Splash => {
@@ -1442,6 +1469,7 @@ mod tests {
             | Layer::Quit
             | Layer::Crash
             | Layer::Support
+            | Layer::Confirm
             | Layer::Splash
             | Layer::GuideBinding
             | Layer::Guide
@@ -1458,7 +1486,7 @@ mod tests {
             | Layer::PresetNaming
             | Layer::ModSelect => 1,
         };
-        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 19);
+        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 20);
     }
 
     /// The overlays don't know which screen is under them: what differs by screen is asked of

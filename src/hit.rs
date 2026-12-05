@@ -223,6 +223,8 @@ pub enum Hit {
     /// Song select's divider between the song list and the panel (dragged).
     SplitList,
     Overlay,
+    /// The moderation question's buttons: the action (true), or Cancel.
+    Confirm(bool),
     /// The leaderboard's tabs: local (false) or online (true).
     BoardTab(bool),
     /// Song select's right column: the tab with the preview.

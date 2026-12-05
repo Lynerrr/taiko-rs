@@ -3,24 +3,28 @@
 //! the player, map or play it was started on, whatever happens to the lists meanwhile.
 
 use super::harness::{self, *};
+use super::maps;
 use crate::hit::Hit;
 use crate::online::{self, AdminOp, Envelope, Reply, Request, Up};
 use crate::social::{Action, Row, Tab};
 use crate::*;
 use std::sync::mpsc;
 
-/// The scripted server's address, and what the game sent on its social link.
+/// The scripted server's address, what the game sent on its social link, and the other
+/// requests it made.
 struct AdminServer {
     address: String,
     ups: mpsc::Receiver<Up>,
+    requests: mpsc::Receiver<Request>,
 }
 
-/// A server that answers every account check and social link as the admin "mod", and holds
-/// every other connection open unanswered.
+/// A server that answers every account check and social link as the admin "mod", the loved and
+/// EPIC lists as empty, and every other request with an error, keeping it.
 fn admin_server() -> AdminServer {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (tx, ups) = mpsc::channel::<Up>();
+    let (asked, requests) = mpsc::channel::<Request>();
     std::thread::spawn(move || {
         let mut held = Vec::new();
         while let Ok((stream, _)) = listener.accept() {
@@ -29,9 +33,11 @@ fn admin_server() -> AdminServer {
             let Ok(line) = online::read_line(&mut reader) else {
                 continue;
             };
-            let request = serde_json::from_str::<Envelope>(&line).map(|env| env.request);
-            let social = matches!(request, Ok(Request::Connect { .. }));
-            if social || matches!(request, Ok(Request::WhoAmI { .. })) {
+            let Ok(request) = serde_json::from_str::<Envelope>(&line).map(|env| env.request) else {
+                continue;
+            };
+            let social = matches!(request, Request::Connect { .. });
+            if social || matches!(request, Request::WhoAmI { .. }) {
                 let _ = online::write_line(
                     &mut out,
                     &Reply::Account {
@@ -46,7 +52,19 @@ fn admin_server() -> AdminServer {
                     },
                 );
             }
-            if social {
+            // The lists every game asks for: none loved or EPIC.
+            let list = match request {
+                Request::LovedMaps => Some(Reply::LovedMaps(Vec::new())),
+                Request::LovedSets => Some(Reply::LovedSets(Vec::new())),
+                Request::EpicMaps => Some(Reply::EpicMaps(online::EpicList::default())),
+                _ => None,
+            };
+            if let Some(list) = list {
+                let _ = online::write_line(&mut out, &list);
+            } else if !social && !matches!(request, Request::WhoAmI { .. }) {
+                let _ = online::write_line(&mut out, &Reply::Error("scripted".into()));
+                let _ = asked.send(request);
+            } else if social {
                 let tx = tx.clone();
                 std::thread::spawn(move || {
                     while let Ok(line) = online::read_line(&mut reader) {
@@ -59,18 +77,28 @@ fn admin_server() -> AdminServer {
             held.push(out);
         }
     });
-    AdminServer { address, ups }
+    AdminServer {
+        address,
+        ups,
+        requests,
+    }
 }
 
 /// A game logged in as the admin on `server`, its F9 panel open on `tab`.
 fn admin_game(server: &AdminServer, tab: Tab) -> (State, Instant) {
+    admin_game_on(server, tab, Vec::new())
+}
+
+/// `admin_game` with `library` in song select.
+fn admin_game_on(server: &AdminServer, tab: Tab, library: Vec<Entry>) -> (State, Instant) {
     let mut cfg = harness::config();
     cfg.online_server = server.address.clone();
     cfg.online_user = "mod".into();
     cfg.online_token = "t".into();
     cfg.terms_version = crate::terms::VERSION;
-    let mut s = state_with(cfg, Vec::new());
+    let mut s = state_with(cfg, library);
     let mut now = Instant::now();
+    ready(&mut s, &mut now);
     assert!(
         wait_for(&mut s, &mut now, |s| s.admin && s.social.connected),
         "the game logs in as an admin"
@@ -91,6 +119,28 @@ fn next_action(server: &AdminServer, s: &mut State, now: &mut Instant) -> Option
                 && op != AdminOp::Overview
             {
                 return Some(op);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        *now += Duration::from_millis(16);
+        frame(s, *now);
+    }
+    None
+}
+
+/// The next request `want` takes that the game makes beside its social link, drawing frames
+/// meanwhile.
+fn next_request(
+    server: &AdminServer,
+    s: &mut State,
+    now: &mut Instant,
+    want: impl Fn(&Request) -> bool,
+) -> Option<Request> {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        while let Ok(request) = server.requests.try_recv() {
+            if want(&request) {
+                return Some(request);
             }
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -132,6 +182,7 @@ fn select_player(s: &mut State, name: &str) {
 
 /// The middle of the first hit area that `want` takes on a frame drawn with the pointer away
 /// from the panel (a row under it shows its buttons too).
+#[track_caller]
 fn hit_middle(s: &mut State, now: Instant, want: impl Fn(&Hit) -> bool) -> (f32, f32) {
     point(s, (0.0, 0.0));
     frame(s, now);
@@ -270,4 +321,274 @@ fn ctrl_p_on_an_admin_tab_player_opens_their_profile() {
     select_player(&mut s, "bob");
     ctrl(&mut s, KeyCode::KeyP, now);
     assert_eq!(s.profile.as_ref().map(|p| p.name.as_str()), Some("bob"));
+}
+/// Types `command` into the admin tab's command box and presses Enter.
+fn run_command(s: &mut State, command: &str, now: Instant) {
+    s.social.cursor = 0;
+    type_text(s, command, now);
+    press(s, KeyCode::Enter, now);
+}
+
+/// The question's target, or a failure naming what was asked.
+#[track_caller]
+fn asked_about(s: &State, what: &str) -> String {
+    s.confirm
+        .as_ref()
+        .unwrap_or_else(|| panic!("{what} asks first"))
+        .target
+        .clone()
+}
+
+/// Every destructive command asks first and names its target; Enter right away and Esc both
+/// cancel, and only the confirmed action reaches the server.
+#[test]
+fn every_destructive_command_asks_first_and_runs_only_once_confirmed() {
+    let server = admin_server();
+    let (mut s, mut now) = admin_game(&server, Tab::Admin);
+    let troll = || "troll".to_string();
+    let cases = [
+        (
+            "/ban troll",
+            "troll",
+            AdminOp::Ban {
+                name: troll(),
+                on: true,
+            },
+        ),
+        ("/kick troll", "troll", AdminOp::Kick { name: troll() }),
+        (
+            "/mute troll 2h",
+            "troll",
+            AdminOp::Mute {
+                name: troll(),
+                minutes: 120,
+            },
+        ),
+        (
+            "/rmpfp troll",
+            "troll",
+            AdminOp::RemoveAvatar { name: troll() },
+        ),
+        (
+            "/purge troll",
+            "troll",
+            AdminOp::PurgeGlobal { name: troll() },
+        ),
+        ("/delplay 42", "#42", AdminOp::DeletePlay { id: 42 }),
+        (
+            "/delboard 00ab12cd34ef5678",
+            "00ab12cd34ef5678",
+            AdminOp::DeleteBoard {
+                map: 0x00ab_12cd_34ef_5678,
+            },
+        ),
+        ("/closeroom 7", "#7", AdminOp::CloseRoom { room: 7 }),
+        (
+            "/roomkick 7 troll",
+            "troll",
+            AdminOp::KickFromRoom {
+                room: 7,
+                name: troll(),
+            },
+        ),
+    ];
+    for (command, target, op) in cases {
+        for cancel in [KeyCode::Enter, KeyCode::Escape] {
+            run_command(&mut s, command, now);
+            let asked = asked_about(&s, command);
+            assert!(asked.contains(target), "{command} names {target}: {asked}");
+            press(&mut s, cancel, now);
+            assert!(s.confirm.is_none(), "{cancel:?} cancels {command}");
+        }
+        run_command(&mut s, command, now);
+        press(&mut s, KeyCode::ArrowRight, now);
+        press(&mut s, KeyCode::Enter, now);
+        assert!(s.confirm.is_none());
+        assert_eq!(
+            next_action(&server, &mut s, &mut now),
+            Some(op),
+            "{command}: only the confirmed action is sent"
+        );
+    }
+    // What can be undone at once goes without asking.
+    run_command(&mut s, "/unban troll", now);
+    assert!(s.confirm.is_none());
+    assert_eq!(
+        next_action(&server, &mut s, &mut now),
+        Some(AdminOp::Ban {
+            name: troll(),
+            on: false
+        })
+    );
+}
+
+/// The panel's kick, mute and close buttons ask first, naming the player or lobby; while asked,
+/// nothing behind the question takes a click or a key, and its own buttons cancel or confirm.
+#[test]
+fn panel_actions_ask_first_and_the_question_blocks_whats_behind_it() {
+    let server = admin_server();
+    let (mut s, mut now) = admin_game(&server, Tab::Admin);
+    let mut o = overview(&["alice", "bob"]);
+    o.rooms.push(online::RoomInfo {
+        id: 7,
+        title: "fun room".into(),
+        host: "alice".into(),
+        players: 2,
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        locked: false,
+        slots: 16,
+        defense: false,
+    });
+    s.social.set_overview(o, false);
+    select_player(&mut s, "bob");
+    let kick = hit_middle(&mut s, now, |h| {
+        matches!(h, Hit::SocialAction(_, Action::Kick))
+    });
+    let info = hit_middle(&mut s, now, |h| {
+        matches!(h, Hit::SocialAction(_, Action::Lookup))
+    });
+    point(&mut s, kick);
+    click(&mut s);
+    assert_eq!(asked_about(&s, "kick"), "bob");
+    // What a frame draws is clicked on the next one.
+    let c = frame(&mut s, now);
+    let others: Vec<_> = s
+        .hits
+        .iter()
+        .filter(|h| !matches!(h.hit, Hit::Overlay | Hit::Confirm(_)))
+        .map(|h| (h.hit, h.rect))
+        .collect();
+    assert!(
+        others.is_empty(),
+        "only the question's own buttons take the pointer: {others:?}"
+    );
+    assert!(shows(&c, "Kick this player?") && shows(&c, "bob"));
+    // Behind it: a click on the info button, the wheel and a shortcut do nothing.
+    point(&mut s, info);
+    click(&mut s);
+    s.wheel(-1);
+    ctrl(&mut s, KeyCode::KeyL, now);
+    assert_eq!(asked_about(&s, "kick"), "bob", "still asked");
+    let cancel = hit_middle(&mut s, now, |h| *h == Hit::Confirm(false));
+    point(&mut s, cancel);
+    click(&mut s);
+    assert!(s.confirm.is_none(), "Cancel closes the question");
+    frame(&mut s, now);
+    point(&mut s, kick);
+    click(&mut s);
+    let yes = hit_middle(&mut s, now, |h| *h == Hit::Confirm(true));
+    point(&mut s, yes);
+    click(&mut s);
+    assert_eq!(
+        next_action(&server, &mut s, &mut now),
+        Some(AdminOp::Kick { name: "bob".into() }),
+        "nothing behind the question went, and the kick did once confirmed"
+    );
+
+    select_player(&mut s, "bob");
+    ctrl(&mut s, KeyCode::KeyM, now);
+    assert_eq!(asked_about(&s, "mute"), "bob");
+    let detail = s.confirm.as_ref().and_then(|m| m.detail.clone());
+    assert!(
+        detail.is_some_and(|d| d.contains("30m")),
+        "says for how long"
+    );
+    press(&mut s, KeyCode::Tab, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(
+        next_action(&server, &mut s, &mut now),
+        Some(AdminOp::Mute {
+            name: "bob".into(),
+            minutes: 30
+        })
+    );
+
+    s.social.cursor = s
+        .social
+        .rows(false)
+        .iter()
+        .position(|r| matches!(r, Row::AdminRoom(_)))
+        .unwrap();
+    press(&mut s, KeyCode::Delete, now);
+    assert_eq!(asked_about(&s, "closing a lobby"), "#7  fun room");
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(
+        next_action(&server, &mut s, &mut now),
+        Some(AdminOp::CloseRoom { room: 7 })
+    );
+}
+
+/// /delboard with no hash asks about the map selected in song select, by its title.
+#[test]
+fn delboard_without_a_hash_names_the_selected_map() {
+    let songs = Songs::new("moderation-delboard", &[maps::basics()]);
+    let server = admin_server();
+    let (mut s, mut now) = admin_game_on(&server, Tab::Admin, songs.entries());
+    let i = s.select.selected().expect("a map is selected");
+    let (title, hash) = (s.library[i].shown_label(), s.library[i].hash());
+    run_command(&mut s, "/delboard", now);
+    assert_eq!(asked_about(&s, "/delboard"), title);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, &title), "the question shows the map's title");
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(
+        next_action(&server, &mut s, &mut now),
+        Some(AdminOp::DeleteBoard { map: hash })
+    );
+}
+
+/// Loving from the song menu asks first, naming the set or the difficulty; cancelled, the
+/// server hears nothing, and confirmed it hears the request.
+#[test]
+fn loving_a_map_from_the_song_menu_asks_first() {
+    let songs = Songs::new("moderation-love", &[maps::basics()]);
+    let server = admin_server();
+    let (mut s, mut now) = admin_game_on(&server, Tab::Friends, songs.entries());
+    s.social.close();
+    let i = s.select.selected().expect("a map is selected");
+    s.library[i].meta.set_id = Some(42);
+    s.select.nominator = true;
+    let title = s.library[i].shown_label();
+    let love = |s: &mut State, one: bool| {
+        s.select.menu = Some(ui::SongMenu {
+            previous: None,
+            row: s.select.cursor(),
+            header: false,
+            skin: false,
+            x: 100.0,
+            y: 100.0,
+        });
+        let k = s
+            .select
+            .menu_items(&s.library)
+            .iter()
+            .position(|it| it.action == ui::MenuAction::Love(42, true, one))
+            .expect("the menu offers to love the difficulty and its set");
+        s.click(Hit::SongMenu(k), None);
+    };
+    love(&mut s, false);
+    let set = format!("{} - {}", s.library[i].artist(), s.library[i].title());
+    assert_eq!(asked_about(&s, "loving a set"), set);
+    press(&mut s, KeyCode::Escape, now);
+    love(&mut s, true);
+    assert_eq!(asked_about(&s, "loving a difficulty"), title);
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Enter, now);
+    // The set's, cancelled, never went: the first the server hears is the difficulty's.
+    let heard = next_request(&server, &mut s, &mut now, |r| {
+        matches!(r, Request::SetLoved { .. })
+    });
+    match heard {
+        Some(Request::SetLoved {
+            set: 42,
+            loved: true,
+            version,
+            ..
+        }) => assert_eq!(version, Some(s.library[i].meta.version.clone())),
+        other => panic!("the server heard {other:?}"),
+    }
 }

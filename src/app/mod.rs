@@ -1,5 +1,6 @@
 //! The app shell: starting the game, its loop, the graphics' start and crash reports.
 
+pub(crate) mod confirm;
 pub(crate) mod crash;
 pub(crate) mod gpu;
 pub(crate) mod input;
