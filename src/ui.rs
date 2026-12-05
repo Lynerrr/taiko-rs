@@ -4655,7 +4655,13 @@ pub fn draw_mod_select(
         } else {
             shown.description().to_string()
         };
-        c.text(px + 16.0, dy + 13.0, 7.0, rgba(0x9a9ab0, 1.0), &description);
+        c.text(
+            px + 16.0,
+            dy + 13.0,
+            7.0,
+            rgba(0x9a9ab0, 1.0),
+            &Canvas::fit(7.0, pw - 32.0, &description),
+        );
     }
     let bw = 60.0;
     let active = if mods.is_empty() {

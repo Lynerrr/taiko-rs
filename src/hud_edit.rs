@@ -843,8 +843,11 @@ impl Editor {
                 rgba(accent(), 1.0),
                 1.0,
             );
-            c.text(ix + 4.0, y + 3.0, 7.5, rgba(0xffffff, 1.0), name);
-            let cx = ix + 4.0 + settings::caret_x(7.5, name, *caret);
+            let room = iw - 8.0;
+            let visible = Canvas::fit_end(7.5, room, name);
+            let hidden = Canvas::text_width(7.5, name) - Canvas::text_width(7.5, &visible);
+            c.text(ix + 4.0, y + 3.0, 7.5, rgba(0xffffff, 1.0), &visible);
+            let cx = ix + 4.0 + (settings::caret_x(7.5, name, *caret) - hidden).clamp(0.0, room);
             c.caret(cx, y + 3.0, 7.5, rgba(0xffffff, 0.9));
         } else {
             let save = tr!("Save", "保存", "Сохр.");

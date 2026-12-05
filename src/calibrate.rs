@@ -224,14 +224,18 @@ pub fn draw_by_sight(c: &mut Canvas, game: &Game, current_offset: f64) {
         rgba(accent(), 0.8),
         1.5,
     );
+    let room = bw - 24.0;
     c.text_centered(
         w / 2.0,
         36.0,
         12.0,
         rgba(0xffffff, 1.0),
-        tr!("VSYNC CALIBRATION", "垂直同期の調整", "КАЛИБРОВКА VSYNC"),
+        &Canvas::fit(
+            12.0,
+            room,
+            tr!("VSYNC CALIBRATION", "垂直同期の調整", "КАЛИБРОВКА VSYNC"),
+        ),
     );
-    let room = bw - 24.0;
     let size = Canvas::fit_size(8.0, 6.0, room, line);
     c.text_centered(
         w / 2.0,

@@ -684,7 +684,7 @@ fn draw_picture(
                     },
                     1.0,
                 ),
-                name,
+                &Canvas::fit(8.0, w - 16.0, name),
             );
         }
         1 => {

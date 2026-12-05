@@ -969,6 +969,68 @@ fn the_vsync_calibration_title_and_instructions_use_the_selected_language() {
 }
 
 #[test]
+fn a_long_setting_label_stays_clear_of_its_slider() {
+    let (mut s, _songs, now) = client("narrow-setting-label", vec![maps::basics()]);
+    s.cfg.language = crate::lang::Lang::Ru;
+    s.open_settings();
+    let index = settings::ITEMS
+        .iter()
+        .position(|&(_, item)| item == Item::MenuNotesDim)
+        .unwrap();
+    s.settings_ui.cursor = index;
+    let c = harness::frame_on(&mut s, now + FRAME, 420.0);
+    let track = s
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::SettingLevel(index))
+        .expect("the level slider");
+    let (range, _) = c
+        .texts
+        .iter()
+        .find(|(range, text)| {
+            text.starts_with("За")
+                && c.shapes[range.clone()].iter().any(|shape| {
+                    (track.rect[1]..track.rect[1] + track.rect[3]).contains(&shape.center[1])
+                })
+        })
+        .expect("the setting label");
+    let right = c.shapes[range.clone()]
+        .iter()
+        .map(|shape| shape.center[0] + shape.half[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        right < track.rect[0],
+        "label ends at {right}, slider starts at {}",
+        track.rect[0]
+    );
+}
+
+#[test]
+fn a_long_hud_preset_name_stays_inside_the_editor_panel() {
+    let (mut s, _songs, now) = client("hud-preset-name-width", vec![maps::basics()]);
+    s.open_hud_editor();
+    s.click(hit::Hit::HudButton(hud_edit::Button::NewPreset), None);
+    type_text(&mut s, &"名字很长".repeat(8), now);
+    let c = frame(&mut s, now + FRAME);
+    let panel = s
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::HudPanel)
+        .expect("the editor panel");
+    let right = panel.rect[0] + panel.rect[2];
+    let (range, _) = c
+        .texts
+        .iter()
+        .find(|(_, t)| t.contains("名字"))
+        .expect("the edited name");
+    assert!(
+        c.shapes[range.clone()]
+            .iter()
+            .all(|shape| shape.center[0] + shape.half[0] <= right)
+    );
+}
+
+#[test]
 fn settings_localizes_its_keyboard_and_value_editing_hints() {
     let (mut s, _songs, mut now) = client("localized-settings-hints", vec![maps::basics()]);
     s.cfg.language = crate::lang::Lang::Ru;

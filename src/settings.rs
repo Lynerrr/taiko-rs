@@ -2873,16 +2873,28 @@ impl SettingsUi {
                 &format!("{}  ", section_name(s)),
             );
         }
-        c.text(
+        let control = control(item);
+        let right = cx + col - 12.0;
+        let label_right = match control {
+            Control::Level(_) => self.track.get().0 - 8.0,
+            Control::Switch(_) => right - crate::style::SWITCH[0] - 8.0,
+            _ if item == Item::PresentMode => {
+                let value_width = Canvas::text_width(8.0, &value(item))
+                    + Canvas::text_width(8.0, "<    >")
+                    + 12.0;
+                right - value_width.min((right - x) / 2.0)
+            }
+            _ => right - 12.0,
+        };
+        let label = Canvas::fit(8.0, label_right - x, item.label());
+        let label_width = c.text(
             x,
             y + 9.5,
             8.0,
             rgba(if selected { 0xffffff } else { 0xc8c8d8 }, 1.0),
-            item.label(),
+            &label,
         );
-        let right = cx + col - 12.0;
-        // The value gets what the label leaves, and is cut short past that.
-        let room = right - x - 12.0 - Canvas::text_width(8.0, item.label());
+        let room = right - x - 12.0 - label_width;
         if let Some(edit) = self.editing.as_ref().filter(|e| selected && e.item == item) {
             // A text box in place of the value; the old value shows selected until typed over.
             let text = Canvas::fit_end(8.0, room - 24.0, &edit.text);
@@ -2923,7 +2935,7 @@ impl SettingsUi {
             return;
         }
         let shown = value(item);
-        match (item.kind(), control(item)) {
+        match (item.kind(), control) {
             (_, Control::Switch(on)) => {
                 let [sw, sh] = crate::style::SWITCH;
                 let (sx, sy) = (right - sw, y + (ROW - 4.0 - sh) / 2.0);
@@ -2967,7 +2979,13 @@ impl SettingsUi {
                     0.0,
                 );
                 c.hit(tx - 5.0, y, tw + 10.0, ROW - 4.0, Hit::SettingLevel(i));
-                c.text_right(right, y + 9.5, 8.0, rgba(0xffffff, 1.0), &shown);
+                c.text_right(
+                    right,
+                    y + 9.5,
+                    8.0,
+                    rgba(0xffffff, 1.0),
+                    &Canvas::fit(8.0, right - tx - tw - 8.0, &shown),
+                );
             }
             (Kind::Key, _) => {
                 let clash = self
