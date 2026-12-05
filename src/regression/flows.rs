@@ -2604,6 +2604,44 @@ fn autoplay_shows_seek_bar_seeks_pauses_and_keeps_normal_play_untouched() {
 }
 
 #[test]
+fn stepping_to_the_last_hud_preset_keeps_it_visible_with_the_counter_selected() {
+    let (mut s, _songs, now) = client("hud-preset-scroll", vec![maps::basics()]);
+    let first = hud::builtin_presets()[0].1;
+    s.cfg.hud = first;
+    let mut custom = first;
+    let counter = hud::Part::Counts;
+    custom.set_place(
+        counter,
+        Some(hud::Place::new(
+            hud::on_screen(0.25, 0.0),
+            hud::on_screen(0.25, 0.0),
+        )),
+    );
+    s.cfg.hud_presets.push(("My counter".into(), custom));
+    s.open_hud_editor();
+    frame(&mut s, now);
+    let row = hud::Part::PLACED
+        .iter()
+        .position(|&part| part == counter)
+        .unwrap();
+    let select = hit::Hit::HudRow(row);
+    assert!(s.hits.iter().any(|area| area.hit == select));
+    s.click(select, None);
+    press(&mut s, KeyCode::BracketLeft, now);
+    frame(&mut s, now + FRAME);
+    assert_eq!(s.cfg.hud, custom);
+    assert!(
+        s.hits
+            .iter()
+            .any(|area| area.hit == hit::Hit::HudPreset(hud::builtin_presets().len()))
+    );
+    let reset = hit::Hit::HudButton(hud_edit::Button::ResetPart);
+    assert!(s.hits.iter().any(|area| area.hit == reset));
+    s.click(reset, None);
+    assert_eq!(s.cfg.hud.place(counter), None);
+}
+
+#[test]
 fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
     let data = std::env::temp_dir().join(format!("taiko-rs-failed-replay-{}", std::process::id()));
     std::fs::create_dir_all(&data).unwrap();
