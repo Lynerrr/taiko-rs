@@ -11,6 +11,8 @@ const TAIKO_VELOCITY_MULTIPLIER: f64 = 1.4;
 /// (osu!team's FM Synthesis Experiment, set 2608578): a roll that long ended past anything a
 /// number of sections or ticks can be counted to, and the game crashed on picking the map.
 const LONGEST_NOTE_MS: f64 = 3_600_000.0;
+// Extremely small tick spacing can generate millions of hits from one slider.
+const MAX_SLIDER_HITS: usize = 10_000;
 
 /// A roll's or swell's length, as one that can be played: none when it works out to nothing
 /// sensible (NaN from a NaN slider velocity), at most `LONGEST_NOTE_MS`.
@@ -742,7 +744,7 @@ fn convert(map: &mut Beatmap, mut body: Body) {
         if f.len() < 5 {
             continue;
         }
-        let Ok(time) = f[2].trim().parse::<f64>() else {
+        let Some(time) = f[2].trim().parse::<f64>().ok().filter(|t| t.is_finite()) else {
             continue;
         };
         let time = time + version_offset;
@@ -794,15 +796,20 @@ fn convert(map: &mut Beatmap, mut body: Body) {
                 let node_sounds: Vec<u32> = f
                     .get(8)
                     .map(|s| s.split('|').filter_map(|x| x.trim().parse().ok()).collect())
-                    .filter(|v: &Vec<u32>| !v.is_empty())
-                    .unwrap_or_else(|| vec![sound; spans as usize + 1]);
+                    .unwrap_or_default();
+                let mut sounds = node_sounds.into_iter().cycle();
                 let mut t = time;
                 let mut i = 0;
-                while t <= time + duration + spacing / 8.0 {
-                    let s = node_sounds[i % node_sounds.len()];
+                while t <= time + duration + spacing / 8.0 && i < MAX_SLIDER_HITS {
+                    let s = sounds.next().unwrap_or(sound);
                     notes.push(hit(t, s, velocity_at(t)));
                     i += 1;
-                    t += spacing;
+                    let next = t + spacing;
+                    // Far enough from zero a step is lost to rounding: the stream ends there.
+                    if next <= t {
+                        break;
+                    }
+                    t = next;
                 }
             } else {
                 // 1/4 (1/3 at tick rate 3); twice as dense at 125 BPM or slower, half above 250.
@@ -1137,6 +1144,50 @@ SliderTickRate:1
         );
         assert!(!parse(MAP).too_wild_to_preview());
         // And a game to preview: the client's beatmap_tests.
+    }
+
+    #[test]
+    fn a_slider_at_an_unreachable_time_converts_to_a_bounded_stream() {
+        for time in ["1e20", "inf", "-inf", "NaN"] {
+            let text = MAP.replace(
+                "256,192,2500,2,0,L|356:192,1,70",
+                &format!("256,192,{time},2,0,L|356:192,1,70"),
+            );
+            let map = parse(&text);
+            assert!(
+                map.notes.iter().all(|n| n.time.is_finite()),
+                "{time}: no note without a time"
+            );
+            assert!(map.notes.len() < 50, "{time}: {} notes", map.notes.len());
+        }
+    }
+
+    #[test]
+    fn a_short_slider_with_dense_ticks_produces_bounded_hits() {
+        let text = MAP.replace("SliderTickRate:1", "SliderTickRate:1000000000");
+        let map = parse(&text);
+        let slider_hits = map
+            .notes
+            .iter()
+            .filter(|n| (2500.0..3000.0).contains(&n.time))
+            .count();
+        assert_eq!(slider_hits, MAX_SLIDER_HITS);
+    }
+
+    #[test]
+    fn a_short_slider_with_many_spans_uses_the_head_sound() {
+        let text = MAP.replace(
+            "256,192,2500,2,0,L|356:192,1,70",
+            "256,192,2500,2,2,L|356:192,4000000000,0.0000000175",
+        );
+        let map = parse(&text);
+        let slider_hits = map
+            .notes
+            .iter()
+            .filter(|n| (2500.0..3000.0).contains(&n.time))
+            .collect::<Vec<_>>();
+        assert_eq!(slider_hits.len(), MAX_SLIDER_HITS);
+        assert!(slider_hits.iter().all(|n| n.kind == Kind::Kat));
     }
 
     #[test]
