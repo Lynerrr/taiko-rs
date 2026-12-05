@@ -1098,7 +1098,7 @@ fn draw_summary(state: &State, m: &Marathon, c: &mut Canvas, now: Instant) {
     c.round_rect(
         [x, y],
         [pw, ph],
-        10.0,
+        style::radius::MODAL,
         rgba(style::PANEL_COLD, 0.99),
         rgba(
             if is_hc_end {

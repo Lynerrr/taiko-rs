@@ -793,14 +793,7 @@ impl State {
         let gap = row * 0.2;
         let ph = 4.0 * (row + gap) + gap + 8.0;
         let (px, py) = ((w - pw) / 2.0, (VIRTUAL_HEIGHT - ph) / 2.0);
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.99),
-            rgba(accent(), 0.9),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], accent());
         c.hit(px, py, pw, ph, Hit::Overlay);
         let (ix, iw) = (px + gap + 2.0, pw - 2.0 * gap - 4.0);
         let mut y = py + gap + 4.0;

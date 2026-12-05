@@ -28,14 +28,7 @@ pub(crate) fn draw_preset_deleting(c: &mut Canvas, k: usize, name: &str) {
     c.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
     let bw = (w - 32.0).min(460.0);
     let (bx, inner) = ((w - bw) / 2.0, bw - 32.0);
-    c.round_rect(
-        [bx, 140.0],
-        [bw, 164.0],
-        10.0,
-        rgba(0x15151d, 0.98),
-        rgba(style::DANGER, 0.8),
-        1.5,
-    );
+    style::modal_frame(c, [bx, 140.0, bw, 164.0], style::DANGER);
     let number = k + 1;
     let title = tr!("Delete preset {number}?", "プリセット {number} を削除しますか？", "Удалить пресет {number}?"; [] [number]);
     c.text_centered(
@@ -97,14 +90,7 @@ pub(crate) fn draw_preset_naming(c: &mut Canvas, name: &str) {
     c.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
     let bw = (w - 32.0).min(460.0);
     let (bx, inner) = ((w - bw) / 2.0, bw - 32.0);
-    c.round_rect(
-        [bx, 140.0],
-        [bw, 164.0],
-        10.0,
-        rgba(0x15151d, 0.98),
-        rgba(accent(), 0.8),
-        1.5,
-    );
+    style::modal_frame(c, [bx, 140.0, bw, 164.0], accent());
     c.text_centered(
         w / 2.0,
         156.0,

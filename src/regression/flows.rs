@@ -1031,6 +1031,34 @@ fn a_long_hud_preset_name_stays_inside_the_editor_panel() {
 }
 
 #[test]
+fn the_shared_dialogs_use_the_same_frame_palette() {
+    let mut c = Canvas {
+        audit: true,
+        ..Canvas::default()
+    };
+    let check = |c: &Canvas| {
+        let frame = &c.shapes[1];
+        assert_eq!(frame.params[0], style::radius::MODAL);
+        assert_eq!(
+            frame.fill,
+            render::rgba(style::tone::PANEL, style::tone::OVERLAY_ALPHA)
+        );
+    };
+    c.clear(WIDTH);
+    terms::View::new(terms::Purpose::Register).draw(&mut c);
+    check(&c);
+    c.clear(WIDTH);
+    changelog::View::loaded(Vec::new()).draw(&mut c);
+    check(&c);
+    c.clear(WIDTH);
+    screens::select::presets::draw_preset_naming(&mut c, "A preset");
+    check(&c);
+    c.clear(WIDTH);
+    guide::draw(&mut c, 0, None, &Config::default());
+    check(&c);
+}
+
+#[test]
 fn settings_localizes_its_keyboard_and_value_editing_hints() {
     let (mut s, _songs, mut now) = client("localized-settings-hints", vec![maps::basics()]);
     s.cfg.language = crate::lang::Lang::Ru;

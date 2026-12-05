@@ -362,14 +362,7 @@ impl State {
         let bw = (w - 32.0).min(420.0);
         let (bx, inner) = ((w - bw) / 2.0, bw - 32.0);
         let (top, bh) = (150.0, 160.0);
-        c.round_rect(
-            [bx, top],
-            [bw, bh],
-            10.0,
-            rgba(0x15151d, 0.98),
-            rgba(style::DANGER, 0.8),
-            1.5,
-        );
+        style::modal_frame(c, [bx, top, bw, bh], style::DANGER);
         let size = Canvas::fit_size(13.0, 8.0, inner, &modal.question);
         c.text_centered(
             w / 2.0,

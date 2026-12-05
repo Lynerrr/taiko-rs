@@ -102,14 +102,7 @@ impl View {
         } else {
             ((w - pw) / 2.0, 24.0, 440.0)
         };
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], accent());
         let lines = layout(text(), pw - 40.0);
         let title = lines.first().map(|l| l.text.as_str()).unwrap_or("");
         c.text(px + 16.0, py + 12.0, 12.0, rgba(0xffffff, 1.0), title);

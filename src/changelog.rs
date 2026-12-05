@@ -150,14 +150,7 @@ impl View {
         } else {
             ((w - pw) / 2.0, 36.0, 420.0)
         };
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], accent());
         c.text(
             px + 16.0,
             py + 12.0,

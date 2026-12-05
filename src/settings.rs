@@ -1794,14 +1794,7 @@ impl Dropdown {
         let bh = (y + 8.0 + 78.0).min(max_h);
         let (bx, by) = ((w - bw) / 2.0, (480.0 - bh) / 2.0);
         self.bounds = [bx, by, bw, bh];
-        c.round_rect(
-            [bx, by],
-            [bw, bh],
-            8.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [bx, by, bw, bh], accent());
         let title_w = c.text(
             bx + 14.0,
             by + 12.0,
@@ -2222,14 +2215,7 @@ impl Choices {
         let (bw, max_h) = ((w - 48.0).min(420.0), 380.0);
         let bh = (self.names.len().max(1) as f32 * ROW + 56.0 + search_h).min(max_h);
         let (bx, by) = ((w - bw) / 2.0, (480.0 - bh) / 2.0);
-        c.round_rect(
-            [bx, by],
-            [bw, bh],
-            8.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [bx, by, bw, bh], accent());
         let title_w = c.text(
             bx + 14.0,
             by + 12.0,

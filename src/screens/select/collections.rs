@@ -650,14 +650,7 @@ pub(crate) fn draw_collection_naming(c: &mut Canvas, naming: &Naming) {
     c.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
     let bw = (w - 32.0).min(460.0);
     let (bx, inner) = ((w - bw) / 2.0, bw - 32.0);
-    c.round_rect(
-        [bx, 140.0],
-        [bw, 164.0],
-        10.0,
-        rgba(0x15151d, 0.98),
-        rgba(accent(), 0.8),
-        1.5,
-    );
+    crate::style::modal_frame(c, [bx, 140.0, bw, 164.0], accent());
     let (title, note) = match &naming.then {
         NameFor::Rename(_) => (
             tr!(

@@ -85,6 +85,18 @@ pub fn rule(c: &mut Canvas, x: f32, y: f32, w: f32) {
     c.rect(x, y, w, tone::LINE, rgba(tone::EDGE, 1.0));
 }
 
+pub fn modal_frame(c: &mut Canvas, rect: [f32; 4], edge: u32) {
+    let [x, y, w, h] = rect;
+    c.round_rect(
+        [x, y],
+        [w, h],
+        radius::MODAL,
+        rgba(tone::PANEL, tone::OVERLAY_ALPHA),
+        rgba(edge, 0.8),
+        1.5,
+    );
+}
+
 pub fn scrollbar(
     c: &mut Canvas,
     [x, y, w, h]: [f32; 4],
@@ -220,6 +232,8 @@ pub mod radius {
     pub const CONTROL: f32 = 5.0;
     /// A panel: NOW PLAYING's.
     pub const PANEL: f32 = 6.0;
+    /// A dialog over a screen, and the main menu's panel.
+    pub const MODAL: f32 = 10.0;
     /// A card or a strip: as round as a panel.
     pub const CARD: f32 = PANEL;
 }
@@ -440,7 +454,7 @@ pub fn panel(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
     c.round_rect(
         [x, y],
         [w, h],
-        10.0,
+        radius::MODAL,
         rgba(PANEL, 0.95),
         rgba(PANEL_EDGE, 1.0),
         1.5,

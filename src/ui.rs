@@ -4313,14 +4313,7 @@ pub fn draw_mod_select(
     let w = c.width;
     c.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.72));
     let (px, py, pw, ph) = (16.0, 44.0, w - 32.0, 410.0);
-    c.round_rect(
-        [px, py],
-        [pw, ph],
-        10.0,
-        rgba(0x15151d, 0.98),
-        rgba(accent(), 0.8),
-        1.5,
-    );
+    crate::style::modal_frame(c, [px, py, pw, ph], accent());
     c.text(
         px + 16.0,
         py + 12.0,

@@ -1143,14 +1143,7 @@ impl State {
         c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
         let (bw, bh) = (380.0f32.min(w - 32.0), 132.0);
         let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
-        c.round_rect(
-            [x, y],
-            [bw, bh],
-            10.0,
-            rgba(0x1d1d27, 1.0),
-            rgba(accent(), 1.0),
-            1.5,
-        );
+        style::modal_frame(c, [x, y, bw, bh], accent());
         c.text_centered(
             w / 2.0,
             y + 18.0,
@@ -1261,14 +1254,7 @@ impl State {
         let below = if thanks.is_some() { 16.0 } else { 0.0 };
         let bh = 182.0 + below;
         let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
-        c.round_rect(
-            [x, y],
-            [bw, bh],
-            10.0,
-            rgba(0x1d1d27, 1.0),
-            rgba(accent(), 1.0),
-            1.5,
-        );
+        style::modal_frame(c, [x, y, bw, bh], accent());
         c.text_centered(
             w / 2.0,
             y + 18.0,

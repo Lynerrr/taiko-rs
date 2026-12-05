@@ -82,14 +82,7 @@ impl View {
         } else {
             (16.0, 44.0, w - 32.0, 410.0)
         };
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], accent());
         let (by, bw, bh) = if phone {
             (py + ph - 46.0, 120.0, 40.0)
         } else {

@@ -879,14 +879,7 @@ pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, cfg: &Config) {
     let w = 600.0f32.min(c.width - 24.0);
     let (x, y, h) = ((c.width - w) / 2.0, 14.0, 452.0);
     let cx = c.width / 2.0;
-    c.round_rect(
-        [x, y],
-        [w, h],
-        8.0,
-        rgba(0x1d1d27, 1.0),
-        rgba(accent(), 1.0),
-        1.5,
-    );
+    crate::style::modal_frame(c, [x, y, w, h], accent());
     c.text_centered(
         cx,
         y + 12.0,
@@ -998,14 +991,7 @@ fn draw_touch(c: &mut Canvas, i: usize, cfg: &Config) {
     let w = 760.0f32.min(c.width);
     let (x, y, h) = ((c.width - w) / 2.0, 0.0, VIRTUAL_HEIGHT);
     let cx = c.width / 2.0;
-    c.round_rect(
-        [x, y],
-        [w, h],
-        8.0,
-        rgba(0x1d1d27, 1.0),
-        rgba(accent(), 1.0),
-        1.5,
-    );
+    crate::style::modal_frame(c, [x, y, w, h], accent());
     let (title, lines): (&str, Vec<&str>) = match i {
         0 => (
             tr!("Your drum", "太鼓のたたき方", "Твой барабан"),
