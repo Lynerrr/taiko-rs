@@ -469,10 +469,10 @@ pub(crate) const DICE_ROLL_MS: f32 = 300.0;
 /// The mods' badges on the lane of actions (`action_mod_badges`): their height, the least room
 /// they are drawn in, how many show at most (the rest counted on a `+N` chip), the room between
 /// two of them, and between the group and Random and Play.
-const MOD_BADGE_H: f32 = 13.0;
+const MOD_BADGE_H: f32 = style::BADGE_ROW_H;
 const MOD_BADGES_MIN: f32 = 24.0;
 const MOD_BADGES_SHOWN: usize = 4;
-const MOD_BADGE_GAP: f32 = 5.0;
+const MOD_BADGE_GAP: f32 = style::BADGE_ROW_GAP;
 const MOD_GROUP_GAP: f32 = 10.0;
 /// The least Play gets on a narrow column, for Mods and Random to keep their words.
 const PLAY_MIN_W: f32 = 90.0;
@@ -480,9 +480,6 @@ const PLAY_MIN_W: f32 = 90.0;
 const ACTIONS_INSET: f32 = crate::ui::FOOT_ROW_INSET;
 const ACTIONS_GAP: f32 = 6.0;
 
-/// The mods that are on as badges from `x` along `y` within `room` (the lane of actions), each
-/// in its mod select column's colour: at most `MOD_BADGES_SHOWN`, the rest (and any past the
-/// room) counted on a last `+N` chip. Hands back their width.
 /// How wide every mod's badge comes out side by side (`action_mod_badges` with room for all).
 fn all_badges_width(mods: mods::Mods) -> f32 {
     let size = style::text::CAPTION;
@@ -496,49 +493,15 @@ fn all_badges_width(mods: mods::Mods) -> f32 {
         + list.len().saturating_sub(1) as f32 * MOD_BADGE_GAP
 }
 
+/// The mods that are on as badges from `x` along `y` within `room` (the lane of actions), each
+/// in its mod select column's colour: at most `MOD_BADGES_SHOWN`, the rest (and any past the
+/// room) counted on a last `+N` chip. Hands back their width.
 fn action_mod_badges(c: &mut Canvas, x: f32, y: f32, mods: mods::Mods, room: f32) -> f32 {
-    let colour = |m: mods::Mod| {
-        mods::GROUPS
-            .iter()
-            .find(|g| g.2.contains(&m))
-            .map_or(style::ink::SECONDARY, |g| g.1)
-    };
-    let size = style::text::CAPTION;
-    let width = |label: &str| Canvas::text_width(size, label) + 10.0;
-    let list: Vec<mods::Mod> = mods.iter().collect();
-    // As many as fit with the chip for the rest (none needed when all of them show).
-    let fits = |n: usize| {
-        let more = list.len() - n;
-        let chips: f32 = list[..n].iter().map(|m| width(m.acronym())).sum::<f32>()
-            + if more > 0 {
-                width(&format!("+{more}"))
-            } else {
-                0.0
-            };
-        let count = n + usize::from(more > 0);
-        chips + count.saturating_sub(1) as f32 * MOD_BADGE_GAP <= room
-    };
-    let shown = (0..=list.len().min(MOD_BADGES_SHOWN))
-        .rev()
-        .find(|&n| fits(n))
-        .unwrap_or(0);
-    let more = list.len() - shown;
-    let mut at = x;
-    let mut badge = |c: &mut Canvas, label: &str, col: u32| {
-        let w = width(label);
-        style::badge(c, [at, y, w, MOD_BADGE_H], col);
-        let ty = Canvas::text_y_mid(y + MOD_BADGE_H / 2.0, size);
-        let ink = rgba(style::badge_ink(col), 1.0);
-        c.text_centered(at + w / 2.0, ty, size, ink, label);
-        at += w + MOD_BADGE_GAP;
-    };
-    for &m in &list[..shown] {
-        badge(c, m.acronym(), colour(m));
-    }
-    if more > 0 {
-        badge(c, &format!("+{more}"), style::ink::SECONDARY);
-    }
-    (at - x - MOD_BADGE_GAP).max(0.0)
+    let chips: Vec<(&str, u32)> = mods
+        .iter()
+        .map(|m| (m.acronym(), style::mod_colour(m)))
+        .collect();
+    style::badge_row(c, [x, y], &chips, room, MOD_BADGES_SHOWN)
 }
 
 /// Over the lane of actions' mods (under the pointer), every mod that's on by name, above the

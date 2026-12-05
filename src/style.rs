@@ -1302,6 +1302,65 @@ pub fn ratio_bar(c: &mut Canvas, [x, y, w, h]: [f32; 4], parts: &[(f32, u32)], a
     }
 }
 
+/// A badge row's height, and the room between two badges.
+pub const BADGE_ROW_H: f32 = 13.0;
+pub const BADGE_ROW_GAP: f32 = 5.0;
+
+/// A mod's colour: its mod select column's.
+pub fn mod_colour(m: crate::mods::Mod) -> u32 {
+    crate::mods::GROUPS
+        .iter()
+        .find(|g| g.2.contains(&m))
+        .map_or(ink::SECONDARY, |g| g.1)
+}
+
+/// `chips` as badges side by side from `[x, y]` within `room`, each its label on a tint of its
+/// colour (song select's mods on its lane of actions, the results' in their header): at most
+/// `most`, the rest (and any past the room) counted on a last `+N` chip. Hands back their width.
+pub fn badge_row(
+    c: &mut Canvas,
+    [x, y]: [f32; 2],
+    chips: &[(&str, u32)],
+    room: f32,
+    most: usize,
+) -> f32 {
+    let size = text::CAPTION;
+    let width = |label: &str| Canvas::text_width(size, label) + 10.0;
+    // As many as fit with the chip for the rest (none needed when all of them show).
+    let fits = |n: usize| {
+        let more = chips.len() - n;
+        let shown: f32 = chips[..n].iter().map(|(l, _)| width(l)).sum::<f32>()
+            + if more > 0 {
+                width(&format!("+{more}"))
+            } else {
+                0.0
+            };
+        let count = n + usize::from(more > 0);
+        shown + count.saturating_sub(1) as f32 * BADGE_ROW_GAP <= room
+    };
+    let shown = (0..=chips.len().min(most))
+        .rev()
+        .find(|&n| fits(n))
+        .unwrap_or(0);
+    let more = chips.len() - shown;
+    let mut at = x;
+    let mut badge_at = |c: &mut Canvas, label: &str, col: u32| {
+        let w = width(label);
+        badge(c, [at, y, w, BADGE_ROW_H], col);
+        let ty = Canvas::text_y_mid(y + BADGE_ROW_H / 2.0, size);
+        let ink = rgba(badge_ink(col), 1.0);
+        c.text_centered(at + w / 2.0, ty, size, ink, label);
+        at += w + BADGE_ROW_GAP;
+    };
+    for &(label, col) in &chips[..shown] {
+        badge_at(c, label, col);
+    }
+    if more > 0 {
+        badge_at(c, &format!("+{more}"), ink::SECONDARY);
+    }
+    (at - x - BADGE_ROW_GAP).max(0.0)
+}
+
 /// A row of tabs as words from `x` along a band `h` tall from `y`: the one shown (`lit`) bright
 /// with a bar of the accent under it, the others muted (brighter under the pointer), `gap` apart.
 /// Hands back where the next would start.
