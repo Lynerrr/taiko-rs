@@ -1,5 +1,5 @@
 screen main-menu: Select, 16 areas
-MenuItem(0) @187,202 -> Select +"+" +"-" +"0:00 / 0:10" +"0:09" +"1.00x" +"200" +35 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"JOURNEY" -"MULTIPLAYER" -11 more
+MenuItem(0) @187,202 -> Select +"+" +"-" +"0:00 / 0:10" +"0:09" +"1.00x" +"200" +37 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"JOURNEY" -"MULTIPLAYER" -11 more
 MenuItem(1) @305,202 -> Journey +"Continue offline" +"Create account" +"Journey picks maps for you from the whole taiko.rs pool, downloads them as" +"Log in" +"Log in to start your Journey" +"Offline, Journey only picks from maps already in your library: no new map downloads" +2 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"JOURNEY" -"MULTIPLAYER" -13 more
 MenuItem(2) @424,202 -> EditorHome +"Choose a song file...   [Enter]" +"Drop a song here: mp3, ogg, wav or flac" +"Esc: back to the menu" +"Go on with a map" +"MAP EDITOR" +"Make a new map" +5 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"JOURNEY" -"MULTIPLAYER" -13 more
 MenuItem(3) @542,202 -> MpMenu +"< BACK" +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +11 more -"." -"1 maps in your library" -"DOWNLOAD" -"EDITOR" -"JOURNEY" -"NOW PLAYING" -10 more

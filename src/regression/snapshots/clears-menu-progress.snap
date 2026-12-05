@@ -1,8 +1,9 @@
 text  723,7    log in
 text  778,7    what's new
-text   32,33   click to search...
-text  215,33   ctrl+f
-text  272,33   Progress
+text   32,33   search...
+text  149,33   Progress
+text  216,33   COLLECTION
+text  266,33   All songs
 text  340,33   SORT
 text  361,33   artist
 text   34,54   low-od
@@ -68,8 +69,9 @@ text  528,448  -
 hit    16,437    43x23   ToMenu
 hit    65,437    61x23   JourneyButton
 hit   324,28     74x16   SortList
-hit   254,28     67x16   ClearProgress
-hit    16,28    234x16   TextField
+hit   201,28    119x16   CollectionPick
+hit   131,28     67x16   ClearProgress
+hit    16,28    111x16   TextField
 hit    25,49    378x29   SongHeader(0)
 hit    36,79    367x17   SongRow(0)
 hit    35,96    368x17   SongRow(1)

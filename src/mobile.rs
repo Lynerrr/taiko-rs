@@ -618,8 +618,10 @@ impl State {
         };
         let x = back_button(c, back, Hit::ToMenu);
         let list_w = select_list_w(w);
-        let sort_w = 168.0;
-        let search_w = list_w - x - sort_w - 8.0;
+        let bar_end = if w < VIRTUAL_HEIGHT { w } else { list_w };
+        let available = (bar_end - x - 16.0).max(0.0);
+        let button_w = (available / 3.0).min(168.0);
+        let search_w = available - 2.0 * button_w;
         let (filter, searching) = (self.select.filter.clone(), self.select.searching);
         search_box(
             c,
@@ -636,12 +638,22 @@ impl State {
         c.button(
             sx,
             0.0,
-            sort_w,
+            button_w,
             BAR_H - 2.0,
             &sort,
             SMALL,
             Hit::SortList,
             false,
+        );
+        c.button(
+            sx + button_w + 8.0,
+            0.0,
+            button_w,
+            BAR_H - 2.0,
+            tr!("Collections", "コレクション", "Коллекции"),
+            SMALL,
+            Hit::CollectionPick,
+            self.select.collection.is_some(),
         );
         let groups = self.select.song_groups().len();
         let summary = if self.picking_lobby_map {
@@ -654,19 +666,23 @@ impl State {
         let room = w - list_w - 20.0;
         let summary = Canvas::fit(SMALL, room, &summary);
         let sy = (BAR_H - 2.0 - SMALL) / 2.0;
-        c.text_right(w - 4.0, sy, SMALL, rgba(0x9a9ab0, 1.0), &summary);
+        if bar_end == list_w {
+            c.text_right(w - 4.0, sy, SMALL, rgba(0x9a9ab0, 1.0), &summary);
+        }
+        self.select.draw_tokens(c, 4.0, BAR_H + 3.0, list_w - 8.0);
 
         // The list's frame, as on a monitor.
-        let h = SELECT_BOTTOM - TOP;
+        let top = TOP + self.select.lens_chips_height();
+        let h = SELECT_BOTTOM - top;
         c.round_rect(
-            [0.0, TOP],
+            [0.0, top],
             [list_w, h],
             8.0,
             rgba(0x15151d, 0.82),
             rgba(0x3a3a4e, 1.0),
             1.0,
         );
-        self.draw_mobile_songs(c, 4.0, TOP + 4.0, list_w - 8.0, h - 8.0);
+        self.draw_mobile_songs(c, 4.0, top + 4.0, list_w - 8.0, h - 8.0);
 
         let mods = self.select.mods_label.clone();
         let label = if mods.is_empty() {

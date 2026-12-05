@@ -218,6 +218,26 @@ fn many() -> Vec<maps::Chart> {
 }
 
 #[test]
+fn collections_stays_visible_and_filter_chips_have_their_own_row() {
+    use crate::ui::lens::{LensItem, Token};
+
+    let (mut s, _songs, mut now) = menu_look("collection-and-filter-chips");
+    assert!(s.select.collections.is_empty());
+    let c = settled(&mut s, &mut now);
+    assert!(hit_rect(&c, |h| *h == Hit::CollectionPick).is_some());
+    s.click(Hit::SortList, None);
+    settled(&mut s, &mut now);
+    s.click(Hit::Lens(LensItem::Unplayed), None);
+    s.click(Hit::SortList, None);
+    let c = settled(&mut s, &mut now);
+    let search = hit_rect(&c, |h| *h == Hit::TextField).expect("search field");
+    let chip = hit_rect(&c, |h| *h == Hit::LensToken(Token::Unplayed)).expect("filter chip");
+    assert!(chip[1] >= search[1] + search[3]);
+    s.click(Hit::LensToken(Token::Unplayed), None);
+    assert!(s.select.tabs.filters.is_empty());
+}
+
+#[test]
 fn the_progress_button_has_a_different_icon_from_sort() {
     let (mut s, _songs, mut now) = menu_look("progress-icon");
     s.cfg.clear_lamps = true;
@@ -3638,12 +3658,12 @@ fn a_board_row_s_value_and_its_age_under_it_have_room_between_them() {
 }
 
 #[test]
-fn the_collection_button_is_on_the_search_row_once_there_are_collections() {
+fn the_collection_button_is_on_the_search_row_with_or_without_collections() {
     let (mut s, _songs, mut now) = menu_look("select-look-collection");
     let c = settled(&mut s, &mut now);
     assert!(
-        hit_rect(&c, |h| *h == Hit::CollectionPick).is_none(),
-        "none without collections"
+        hit_rect(&c, |h| *h == Hit::CollectionPick).is_some(),
+        "available before the first collection"
     );
     s.select.collections = vec![ui::Shown {
         name: "dans".into(),
@@ -3885,7 +3905,8 @@ fn the_sort_and_filter_panel_has_room_for_every_label_and_song_select_s_colours(
         "length (minutes)",
         "status",
         "not played yet",
-        "reset",
+        "Reset filters",
+        "Reset sort",
     ] {
         assert!(has(t), "{t:?} whole: {texts:?}");
     }

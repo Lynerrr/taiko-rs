@@ -725,7 +725,7 @@ impl Select {
             collections: Vec::new(),
             collection: None,
             picker: None,
-            list: PickList::Sorts,
+            list: PickList::Collections,
             naming: None,
             can_export: false,
             scanning: None,
@@ -1604,13 +1604,14 @@ impl Select {
 
     /// The top of the list's frame: the source tabs, where there are, then the list.
     fn frame_top(&self) -> f32 {
-        if self.legacy {
+        let top = if self.legacy {
             LIST_TOP_LEGACY
         } else if self.classic {
             LIST_TOP_CLASSIC
         } else {
             self.search_row() + LIST_TOP - SEARCH_ROW
-        }
+        };
+        top + self.lens_chips_height()
     }
 
     /// Where the row with the search starts: in the main menu's look under the performance
@@ -2695,26 +2696,27 @@ impl Select {
                 ),
             );
         }
-        if !self.collections.is_empty() {
-            let name = self
-                .collection
-                .and_then(|c| self.collections.get(c))
-                .map_or("all", |c| c.name.as_str());
-            let labels = if legacy {
-                vec![format!("Collection: {name}"), name.to_string()]
-            } else {
-                vec![name.to_string()]
-            };
-            buttons.push((
-                labels,
-                Hit::CollectionPick,
-                self.collection.is_some(),
-                (
-                    &crate::style::FOLDER,
-                    tr!("COLLECTION", "コレクション", "КОЛЛЕКЦИЯ"),
-                ),
-            ));
-        }
+        let collection = self
+            .collection
+            .and_then(|i| self.collections.get(i))
+            .map(|c| c.name.as_str());
+        let all = tr!("All songs", "全曲", "Все песни");
+        let label = collection.unwrap_or(all);
+        let name = tr!("Collections", "コレクション", "Коллекции");
+        let labels = match (legacy, collection) {
+            (true, Some(name)) => vec![format!("Collection: {name}"), name.to_string()],
+            (true, None) => vec![name.to_string()],
+            (false, _) => vec![label.to_string()],
+        };
+        buttons.push((
+            labels,
+            Hit::CollectionPick,
+            self.collection.is_some(),
+            (
+                &crate::style::FOLDER,
+                tr!("COLLECTION", "コレクション", "КОЛЛЕКЦИЯ"),
+            ),
+        ));
         if self.clear_lamps {
             buttons.push((
                 vec![tr!("Progress", "進捗", "Прогресс").to_string()],
@@ -2848,18 +2850,8 @@ impl Select {
         }
         let left = left + glass;
         let search_w = search_w - glass;
-        // The filters on, as tokens at the start of the box: the text goes after them.
-        let token_room = search_w * 0.6;
-        let mut tokens_w = 0.0;
-        for (_, text, _) in self.tabs.active(self.shown_source()).tokens() {
-            let tw = Canvas::text_width(7.0, &text) + 18.0;
-            if tokens_w + tw > token_room {
-                break;
-            }
-            tokens_w += tw + 4.0;
-        }
-        let text_x = left + 10.0 + tokens_w;
-        let room = search_w - 20.0 - tokens_w;
+        let text_x = left + 10.0;
+        let room = search_w - 20.0;
         let caret = "";
         // Outside the Legacy layout the hint is smaller, and the key that opens the search sits
         // on a key cap at the box's right end.
@@ -2930,7 +2922,7 @@ impl Select {
             c.text(text_x, row + 7.0, 10.0, rgba(search_col, 1.0), &search);
         }
         c.hit(left - glass, row, search_w + glass, 24.0, Hit::TextField);
-        self.draw_tokens(c, left + 6.0, row + 4.0, token_room);
+        self.draw_tokens(c, 24.0, row + 28.0, lw);
 
         if let Some(n) = self.scanning {
             c.text_centered(
@@ -4774,7 +4766,6 @@ pub type PickRow = (String, Option<&'static str>, bool);
 /// What the list opened over song select is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickList {
-    Sorts,
     Collections,
     /// The player's collections to put these maps (library indices) in.
     AddTo(Vec<usize>),
@@ -5260,20 +5251,6 @@ impl Select {
             label
         };
         match &self.list {
-            PickList::Sorts => (
-                "Sort songs by".into(),
-                SortMode::ALL
-                    .iter()
-                    .map(|&m| {
-                        (
-                            m.name().to_string(),
-                            (m == self.sort).then_some("sorted"),
-                            false,
-                        )
-                    })
-                    .collect(),
-                "Up/Down or mouse   Enter/click sort   Esc close",
-            ),
             PickList::Collections => (
                 "Collections".into(),
                 std::iter::once((

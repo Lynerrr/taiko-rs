@@ -517,6 +517,7 @@ pub enum LensItem {
     Course(u8),
     Unplayed,
     Reset,
+    ResetSort,
 }
 
 /// The sort and filter panel, open.
@@ -550,7 +551,7 @@ impl Select {
     pub fn lens_grid(&self) -> [Vec<Vec<LensItem>>; 3] {
         let sorts = (0..SortMode::ALL.len())
             .map(|i| vec![LensItem::Sort(i)])
-            .chain(std::iter::once(vec![LensItem::Headings]))
+            .chain([vec![LensItem::Headings], vec![LensItem::ResetSort]])
             .collect();
         let orders = (0..Order::ALL.len())
             .map(|i| vec![LensItem::Order(i)])
@@ -677,11 +678,8 @@ impl Select {
             LensItem::Status(k) => f.statuses ^= 1 << k,
             LensItem::Course(k) => f.courses ^= 1 << k,
             LensItem::Unplayed => f.unplayed = !f.unplayed,
-            LensItem::Reset => {
-                let lens = Lens::first(self.shown_source(), Lens::PLAIN);
-                self.set_lens(lens);
-                self.tabs.filters = Filters::default();
-            }
+            LensItem::Reset => self.tabs.filters = Filters::default(),
+            LensItem::ResetSort => self.set_lens(Lens::first(self.shown_source(), Lens::PLAIN)),
         }
         self.refilter(library);
     }
@@ -772,10 +770,10 @@ impl Select {
                 .fold(0.0, f32::max)
         };
         let sort_w = (COL_SORT_W * u).max(label_w(
-            &mut SortMode::ALL
-                .iter()
-                .map(|s| s.name().to_string())
-                .chain(["headings: off".to_string()]),
+            &mut SortMode::ALL.iter().map(|s| s.name().to_string()).chain([
+                "headings: off".to_string(),
+                tr!("Reset sort", "並び順をリセット", "Сбросить сортировку").into(),
+            ]),
         ));
         let order_w = (COL_ORDER_W * u).max(label_w(
             &mut Order::ALL
@@ -853,7 +851,10 @@ impl Select {
             LensItem::Status(i) => (STATUSES[i as usize].0, Some(facets.statuses[i as usize])),
             LensItem::Course(i) => (COURSES[i as usize].0, Some(facets.courses[i as usize])),
             LensItem::Unplayed => ("not played yet", None),
-            _ => ("reset", None),
+            _ => (
+                tr!("Reset filters", "絞り込みをリセット", "Сбросить фильтры"),
+                None,
+            ),
         }
     }
 
@@ -876,9 +877,13 @@ impl Select {
             }
         };
         let (w, h) = (l.w, l.h);
-        let x = x.min(c.width - w - 8.0).max(8.0);
-        // The rest of the screen dims behind it.
         c.rect(0.0, 0.0, c.width, c.height, rgba(0x000000, 0.35 * ease));
+        let scale = ((c.width - 16.0) / w)
+            .min((c.height - y - 8.0) / h)
+            .clamp(0.1, 1.0);
+        let space = (scale < 1.0).then(|| c.begin_space(c.height / scale));
+        let x = (x / scale).min(c.width - w - 8.0).max(8.0);
+        let y = y / scale;
         let start = c.shapes.len();
         // Under everything else of the panel: a click between its items stays on it.
         c.hit(x, y, w, h, Hit::Lens(LensItem::Panel));
@@ -908,6 +913,10 @@ impl Select {
                 LensItem::Sort(i) => (
                     SortMode::ALL[i].name().to_string(),
                     SortMode::ALL[i] == self.sort,
+                ),
+                LensItem::ResetSort => (
+                    tr!("Reset sort", "並び順をリセット", "Сбросить сортировку").into(),
+                    false,
                 ),
                 _ => (
                     if self.headings {
@@ -1144,10 +1153,20 @@ impl Select {
                 rgba(role::primary(), 1.0 - t),
             );
         }
+        if let Some(space) = space {
+            c.end_space(space);
+        }
     }
 
-    /// The filters on, as tokens from `x` along the search box at `y`; returns where they end.
-    pub(super) fn draw_tokens(&self, c: &mut Canvas, x: f32, y: f32, room: f32) -> f32 {
+    pub(crate) fn lens_chips_height(&self) -> f32 {
+        if self.tabs.active(self.shown_source()).is_empty() {
+            0.0
+        } else {
+            20.0
+        }
+    }
+
+    pub(crate) fn draw_tokens(&self, c: &mut Canvas, x: f32, y: f32, room: f32) {
         let mut tx = x;
         for (token, text, colour) in self.tabs.active(self.shown_source()).tokens() {
             let tw = Canvas::text_width(7.0, &text) + 18.0;
@@ -1174,7 +1193,6 @@ impl Select {
             c.hit(tx, y, tw, 16.0, Hit::LensToken(token));
             tx += tw + 4.0;
         }
-        tx
     }
 
     /// The tabs over the list, one per source with maps, from (`x`, `y`) across `w`.

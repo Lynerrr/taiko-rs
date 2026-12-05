@@ -60,6 +60,25 @@ fn the_phone_drum_divider_spans_the_enlarged_face() {
 }
 
 #[test]
+fn phone_sort_opens_the_shared_filter_panel() {
+    let (mut s, _songs, mut now) = client("phone-shared-lens");
+    phone_frame(&mut s, now);
+    assert!(s.hits.iter().any(|area| area.hit == hit::Hit::SortList));
+    s.click(hit::Hit::SortList, None);
+    settle_on(&mut s, &mut now, PHONE_W);
+    let reset = hit::Hit::Lens(ui::lens::LensItem::Reset);
+    assert!(s.hits.iter().any(|area| area.hit == reset));
+    assert!(s.select.picker.is_none());
+    s.click(hit::Hit::SortList, None);
+    phone_frame(&mut s, now);
+    assert!(
+        s.hits
+            .iter()
+            .any(|area| area.hit == hit::Hit::CollectionPick)
+    );
+}
+
+#[test]
 fn phone_song_select_and_mods() {
     let (mut s, _songs, mut now) = client("phone-select");
     assert_snapshot("phone-song-select", &shot(&mut s, &mut now));

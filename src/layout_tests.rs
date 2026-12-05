@@ -1886,26 +1886,26 @@ fn the_song_headings_setting_is_kept() {
 }
 
 #[test]
-fn the_sort_button_lists_the_sorts() {
+fn the_sort_button_opens_the_sort_and_filter_panel() {
     let mut s = state();
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     s.scene = SongSelect::scene();
     let before = s.select.sort;
     s.click(crate::hit::Hit::SortList, None);
-    assert_eq!(s.select.sort, before, "the button only opens the list");
-    assert_eq!(s.select.picker_len(), ui::SortMode::ALL.len());
+    assert_eq!(s.select.sort, before, "the button only opens the panel");
+    assert!(s.select.lens_ui.is_some());
+    assert_eq!(s.select.picker, None);
     let mut problems = Vec::new();
-    check_draw("sort list", &mut problems, |c| {
-        s.select.draw_popups(c, &s.library)
+    check_draw("sort and filter panel", &mut problems, |c| {
+        s.select.draw(c, &s.library, 16.0, "", &|_| None, &|_| None)
     });
     assert!(problems.is_empty(), "{problems:?}");
     let row = ui::SortMode::ALL
         .iter()
         .position(|&m| m == ui::SortMode::Added)
         .unwrap();
-    s.click(crate::hit::Hit::PickRow(row), None);
+    s.click(crate::hit::Hit::Lens(ui::lens::LensItem::Sort(row)), None);
     assert_eq!(s.select.sort, ui::SortMode::Added);
-    assert_eq!(s.select.picker, None);
     assert_eq!(s.cfg.sort, "date added");
 }
 

@@ -205,7 +205,6 @@ impl State {
     pub(crate) fn pick_collection_row(&mut self, i: usize) {
         let own = self.select.own_collections();
         match self.select.list.clone() {
-            PickList::Sorts => {}
             PickList::Collections => {
                 let n = self.select.collections.len();
                 if i == n + 1 {
@@ -582,7 +581,9 @@ impl State {
             KeyCode::ArrowDown => self.select.picker = Some((cursor + 1).min(n - 1)),
             KeyCode::PageUp => self.select.picker = Some(cursor.saturating_sub(10)),
             KeyCode::PageDown => self.select.picker = Some((cursor + 10).min(n - 1)),
-            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => self.pick_row(cursor),
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                self.pick_collection_row(cursor)
+            }
             KeyCode::Escape | KeyCode::Backspace => self.select.picker = None,
             _ => {}
         }

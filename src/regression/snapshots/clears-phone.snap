@@ -1,6 +1,7 @@
 text   17,17   < MENU
 text  116,17   search...
-text  409,17   Sort: artist
+text  268,17   Sort: artist
+text  426,17   Collections
 text  910,17   1 songs, 5 maps
 text   55,69   low-od
 text  579,70   basics
@@ -49,8 +50,9 @@ text  545,451  1.00x
 text  679,451  Leaderboard >
 text  942,451  Play
 hit     0,0      96x46   ToMenu
-hit   104,0     275x46   TextField
-hit   387,0     168x46   SortList
+hit   104,0     145x46   TextField
+hit   257,0     145x46   SortList
+hit   410,0     145x46   CollectionPick
 hit     4,62    547x58   SongRow(0)
 hit    30,120   517x44   SongRow(0)
 hit    30,164   517x44   SongRow(1)

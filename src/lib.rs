@@ -11957,30 +11957,9 @@ impl State {
         self.cfg.save();
     }
 
-    /// Ctrl+S, or the sort button: the sort and filter panel (on a phone, the sort list).
+    /// Ctrl+S or the sort button opens the sort and filter panel.
     pub(crate) fn toggle_lens(&mut self) {
-        if mobile::active() {
-            self.open_sorts();
-        } else {
-            self.select.toggle_lens(&self.library);
-        }
-    }
-
-    fn open_sorts(&mut self) {
-        self.select.list = ui::PickList::Sorts;
-        self.select.picker = ui::SortMode::ALL
-            .iter()
-            .position(|&m| m == self.select.sort);
-    }
-
-    /// Row `i` of the collection or sort list.
-    fn pick_row(&mut self, i: usize) {
-        if self.select.list != ui::PickList::Sorts {
-            self.pick_collection_row(i);
-        } else if let Some(&sort) = ui::SortMode::ALL.get(i) {
-            self.select.set_sort(sort, &self.library);
-            self.sort_changed();
-        }
+        self.select.toggle_lens(&self.library);
     }
 
     /// Someone else's play is being watched (a friend's, or a match spectated).
@@ -16960,7 +16939,7 @@ impl State {
                 self.select.refilter(&self.library);
             }
             Hit::CollectionPick => self.open_collections(),
-            Hit::PickRow(i) => self.pick_row(i),
+            Hit::PickRow(i) => self.pick_collection_row(i),
             Hit::PickRowMore(i) => self.open_collection_menu(i.saturating_sub(1)),
             Hit::ChoiceRow(i) => self.pick_choice(i),
             Hit::ChoiceSearch => {}

@@ -120,11 +120,7 @@ impl Screen for SongSelect {
             return;
         }
         if let Some(cursor) = state.select.picker {
-            if state.select.list == ui::PickList::Sorts {
-                state.list_key(code, cursor);
-            } else {
-                state.collections_list_key(code, cursor);
-            }
+            state.collections_list_key(code, cursor);
             return;
         }
         if state.mp.is_some()
