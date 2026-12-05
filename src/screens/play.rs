@@ -1065,7 +1065,7 @@ pub(crate) fn settle_passed_play(
     let mut rank = None;
     match scores::save(&replay, pp) {
         Ok(row) => {
-            replay_file = Some(row.file.clone());
+            let file = row.file.clone();
             state.scores.push(row);
             let all = scores::top(
                 &state.scores,
@@ -1073,11 +1073,9 @@ pub(crate) fn settle_passed_play(
                 usize::MAX,
                 game_mods.relax(),
             );
-            let pos = all
-                .iter()
-                .position(|r| r.date == replay.date && r.score == replay.score)
-                .map(|p| p + 1);
+            let pos = all.iter().position(|r| r.file == file).map(|p| p + 1);
             rank = pos.map(|r| (r, all.len()));
+            replay_file = Some(file);
         }
         Err(e) => eprintln!("couldn't save the replay: {e}"),
     }

@@ -152,6 +152,52 @@ fn scores_read_from_another_folder_point_into_it() {
     );
 }
 
+#[test]
+fn a_local_score_saved_while_the_database_is_busy_recovers_once_on_startup() {
+    use crate::{config, scores};
+    let dir = temp_dir("recover-busy-score");
+    config::set_data_folder(Some(dir.clone()));
+    let replay = super::gameplay::replay(Vec::new(), &[], scores::new_version());
+    let replays = dir.join(scores::REPLAYS);
+    let (store, _) = store::open_in(&dir, 1).unwrap();
+    let writer = rusqlite::Connection::open(dir.join(store::FILE)).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let saved = scores::save(&replay, Some(90.0)).unwrap();
+    assert!(
+        store.add_score(&saved).is_err(),
+        "the score can't reach the database yet"
+    );
+    assert!(store.scores(&replays).unwrap().is_empty());
+    drop(writer);
+    drop(store);
+    let (reopened, _) = crate::store::open_in(&dir, 2).unwrap();
+    assert_eq!(reopened.scores(&replays).unwrap(), vec![saved.clone()]);
+    drop(reopened);
+    let (reopened, _) = crate::store::open_in(&dir, 3).unwrap();
+    assert_eq!(reopened.scores(&replays).unwrap(), vec![saved]);
+    drop(reopened);
+    config::set_data_folder(None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn two_local_replays_of_the_same_map_in_one_second_keep_distinct_files() {
+    use crate::{config, scores};
+    let dir = temp_dir("replay-names");
+    config::set_data_folder(Some(dir.clone()));
+    let mut replay = super::gameplay::replay(Vec::new(), &[], scores::new_version());
+    replay.score = 100;
+    let first = scores::save(&replay, None).unwrap();
+    replay.score = 200;
+    let second = scores::save(&replay, None).unwrap();
+    assert_ne!(first.file, second.file);
+    assert_eq!(scores::load_replay(&first.file).unwrap().score, 100);
+    assert_eq!(scores::load_replay(&second.file).unwrap().score, 200);
+    assert_eq!(scores::load_index(), vec![first, second]);
+    config::set_data_folder(None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // Bringing the old files in (`store::import`).
 
 use crate::store::import::{self, Files};
