@@ -55,6 +55,22 @@ impl SortMode {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            SortMode::Artist => tr!("artist", "アーティスト", "исполнитель"),
+            SortMode::Title => tr!("title", "曲名", "название"),
+            SortMode::Difficulty => tr!("difficulty", "難易度", "сложность"),
+            SortMode::Length => tr!("length", "長さ", "длина"),
+            SortMode::Bpm => tr!("bpm", "BPM", "BPM"),
+            SortMode::Hp => tr!("hp", "HP", "HP"),
+            SortMode::Od => tr!("od", "OD", "OD"),
+            SortMode::Status => tr!("status", "ステータス", "статус"),
+            SortMode::Played => tr!("recently played", "最近プレイ", "недавно сыгранные"),
+            SortMode::Added => tr!("date added", "追加日", "дата добавления"),
+            SortMode::Folder => tr!("folder", "フォルダー", "папка"),
+        }
+    }
+
     pub fn parse(s: &str) -> Option<SortMode> {
         SortMode::ALL.into_iter().find(|m| m.name() == s)
     }
@@ -2661,7 +2677,7 @@ impl Select {
                 format!("Mods ({})", self.mods_label.len() / 2),
             ]
         };
-        let sort = self.sort.name();
+        let sort = self.sort.label();
         let then = match self.tabs.order {
             Order::Sort => String::new(),
             o => format!(", {}", o.label()),
@@ -2675,7 +2691,10 @@ impl Select {
         // Outside the Legacy layout they're bare icons: the word on a small caption above, the
         // value as the label.
         let sort_labels = if legacy {
-            vec![format!("Sort: {sort}{then}{more}"), format!("{sort}{more}")]
+            vec![
+                tr!("Sort: {sort}{then}{more}", "並び替え: {sort}{then}{more}", "Сортировка: {sort}{then}{more}"; [] [sort, then, more]),
+                format!("{sort}{more}"),
+            ]
         } else {
             vec![format!("{sort}{then}{more}"), format!("{sort}{more}")]
         };
@@ -2704,7 +2723,10 @@ impl Select {
         let label = collection.unwrap_or(all);
         let name = tr!("Collections", "コレクション", "Коллекции");
         let labels = match (legacy, collection) {
-            (true, Some(name)) => vec![format!("Collection: {name}"), name.to_string()],
+            (true, Some(name)) => vec![
+                tr!("Collection: {name}", "コレクション: {name}", "Коллекция: {name}"; [] [name]),
+                name.to_string(),
+            ],
             (true, None) => vec![name.to_string()],
             (false, _) => vec![label.to_string()],
         };
@@ -4299,16 +4321,30 @@ pub fn draw_mod_select(
         rgba(accent(), 0.8),
         1.5,
     );
-    c.text(px + 16.0, py + 12.0, 12.0, rgba(0xffffff, 1.0), "MODS");
+    c.text(
+        px + 16.0,
+        py + 12.0,
+        12.0,
+        rgba(0xffffff, 1.0),
+        tr!("MODS", "MOD", "МОДЫ"),
+    );
     let mult = mods.multiplier();
     let rank = if mods.unranked() {
-        "  (not saved)"
+        tr!(
+            "  (not saved)",
+            "  （保存されません）",
+            "  (не сохраняется)"
+        )
     } else if mods.in_rework() {
-        "  (no pp: being reworked)"
+        tr!(
+            "  (no pp: being reworked)",
+            "  （調整中のため pp なし）",
+            "  (без pp: в переработке)"
+        )
     } else {
         ""
     };
-    let score = format!("score x{mult:.2}{rank}");
+    let score = tr!("score x{mult:.2}{rank}", "スコア x{mult:.2}{rank}", "счёт x{mult:.2}{rank}"; [] [mult, rank]);
     c.text_right(px + pw - 16.0, py + 14.0, 8.0, rgba(0xc8c8d8, 1.0), &score);
     let hint = tr!(
         "Arrows move   Space toggles   Esc closes",
@@ -4416,8 +4452,19 @@ pub fn draw_mod_select(
     }
     // Presets: a click (or 1-9) puts on their mods and speed; lit while that's what is on.
     const TEAL: u32 = 0x5ad6e0;
-    let label_w = c.text(px + 16.0, preset_y + 4.5, 7.0, rgba(TEAL, 1.0), "PRESETS");
-    let mut x = px + 28.0 + label_w.max(Canvas::text_width(7.0, "* FAVOURITES"));
+    let label_w = c.text(
+        px + 16.0,
+        preset_y + 4.5,
+        7.0,
+        rgba(TEAL, 1.0),
+        tr!("PRESETS", "プリセット", "ПРЕСЕТЫ"),
+    );
+    let mut x = px
+        + 28.0
+        + label_w.max(Canvas::text_width(
+            7.0,
+            tr!("* FAVOURITES", "* お気に入り", "* ИЗБРАННОЕ"),
+        ));
     let row_end = px + pw - 16.0;
     let mut hovered_preset = None;
     for (k, p) in presets.iter().enumerate() {
@@ -4457,10 +4504,14 @@ pub fn draw_mod_select(
         x += cw + 5.0;
     }
     if presets.len() < crate::mods::MAX_PRESETS {
-        let save = "+ Save";
+        let save = tr!("+ Save", "+ 保存", "+ Сохранить");
         let cw = Canvas::text_width(6.0, save) + 14.0;
         if presets.is_empty() {
-            let hint = "keep the mods on now (and the speed) to put back with one click or 1-9";
+            let hint = tr!(
+                "keep the mods on now (and the speed) to put back with one click or 1-9",
+                "今の Mod と速度を保存し、クリックまたは 1～9 で呼び出せます",
+                "Сохранить моды и скорость, чтобы вернуть их кликом или клавишами 1–9"
+            );
             c.text(
                 x + cw + 8.0,
                 preset_y + 5.0,
@@ -4482,8 +4533,19 @@ pub fn draw_mod_select(
         c.hit(x, preset_y, cw, 16.0, Hit::ModPresetSave);
     }
     // Favourites: one click away, lit while on.
-    let label_w = c.text(px + 16.0, fav_y + 4.5, 7.0, rgba(GOLD, 1.0), "* FAVOURITES");
-    let mut fx = px + 28.0 + label_w.max(Canvas::text_width(7.0, "PRESETS"));
+    let label_w = c.text(
+        px + 16.0,
+        fav_y + 4.5,
+        7.0,
+        rgba(GOLD, 1.0),
+        tr!("* FAVOURITES", "* お気に入り", "* ИЗБРАННОЕ"),
+    );
+    let mut fx = px
+        + 28.0
+        + label_w.max(Canvas::text_width(
+            7.0,
+            tr!("PRESETS", "プリセット", "ПРЕСЕТЫ"),
+        ));
     if favourites.is_empty() {
         c.text(
             fx,
@@ -4493,7 +4555,11 @@ pub fn draw_mod_select(
             &Canvas::fit(
                 6.0,
                 px + pw - 16.0 - fx,
-                "right-click a mod (or F on it) to keep it here",
+                tr!(
+                    "right-click a mod (or F on it) to keep it here",
+                    "右クリックまたは F で Mod をお気に入りに追加",
+                    "ПКМ или F добавляет мод в избранное"
+                ),
             ),
         );
     }
@@ -4558,7 +4624,8 @@ pub fn draw_mod_select(
     let dy = py + ph - 46.0;
     if let Some(p) = hovered_preset {
         c.text(px + 16.0, dy, 8.0, rgba(0xffffff, 1.0), &p.name);
-        let what = format!("{}   (click applies, right-click removes)", p.summary());
+        let summary = p.summary();
+        let what = tr!("{summary}   (click applies, right-click removes)", "{summary}   （クリックで適用、右クリックで削除）", "{summary}   (клик применяет, ПКМ удаляет)"; [] [summary]);
         c.text(
             px + 16.0,
             dy + 13.0,
@@ -4582,9 +4649,9 @@ pub fn draw_mod_select(
                 .map(|m| m.acronym())
                 .collect::<Vec<_>>()
                 .join(" ");
-            format!("Selecting this mod switches off: {removed}")
+            tr!("Selecting this mod switches off: {removed}", "この Mod を選ぶと次が解除されます: {removed}", "Выбор мода отключит: {removed}"; [] [removed])
         } else if shown == crate::mods::Mod::Random {
-            format!("Seed: {seed}   C: customize seed")
+            tr!("Seed: {seed}   C: customize seed", "シード: {seed}   C: シードを設定", "Сид: {seed}   C: задать сид"; [] [seed])
         } else {
             shown.description().to_string()
         };
@@ -4592,7 +4659,7 @@ pub fn draw_mod_select(
     }
     let bw = 60.0;
     let active = if mods.is_empty() {
-        "none".to_string()
+        tr!("none", "なし", "нет").to_string()
     } else {
         mods.iter()
             .map(|m| m.acronym())
@@ -4604,14 +4671,18 @@ pub fn draw_mod_select(
         py + ph - 16.0,
         7.0,
         rgba(0xc8c8d8, 1.0),
-        &Canvas::fit(7.0, pw - 4.0 * bw - 64.0, &format!("on: {active}")),
+        &Canvas::fit(
+            7.0,
+            pw - 4.0 * bw - 64.0,
+            &tr!("on: {active}", "有効: {active}", "включены: {active}"; [] [active]),
+        ),
     );
     c.button(
         px + pw - bw - 12.0,
         py + ph - 24.0,
         bw,
         16.0,
-        "Close",
+        tr!("Close", "閉じる", "Закрыть"),
         7.0,
         Hit::Key(KeyCode::F1),
         true,
@@ -4621,7 +4692,7 @@ pub fn draw_mod_select(
         py + ph - 24.0,
         bw,
         16.0,
-        "Clear",
+        tr!("Clear", "解除", "Сбросить"),
         7.0,
         Hit::Key(KeyCode::Backspace),
         false,
@@ -4631,7 +4702,7 @@ pub fn draw_mod_select(
         py + ph - 24.0,
         bw,
         16.0,
-        "Shuffle",
+        tr!("Shuffle", "シャッフル", "Перемешать"),
         7.0,
         Hit::Key(KeyCode::KeyR),
         false,
@@ -4644,7 +4715,7 @@ pub fn draw_mod_select(
             py + ph - 24.0,
             bw,
             16.0,
-            "Customize",
+            tr!("Customize", "カスタマイズ", "Настроить"),
             7.0,
             Hit::Key(KeyCode::KeyC),
             true,
@@ -4662,7 +4733,7 @@ pub fn draw_customization_tabs(c: &mut Canvas, tabs: &[crate::mods::Mod], open: 
         0.0
     } else {
         // On a plate of its own: it sits over the top of the screen under it.
-        let title = "MOD CUSTOMIZATION";
+        let title = tr!("MOD CUSTOMIZATION", "MOD のカスタマイズ", "НАСТРОЙКА МОДОВ");
         let tw = Canvas::text_width(9.0, title);
         crate::style::surface(
             c,
@@ -4696,7 +4767,13 @@ pub fn draw_customization_tabs(c: &mut Canvas, tabs: &[crate::mods::Mod], open: 
         x += tw + 6.0;
     }
     if tabs.len() > 1 && !phone {
-        c.text(x + 4.0, y + 6.0, 6.0, rgba(0x6f6f86, 1.0), "Tab: next");
+        c.text(
+            x + 4.0,
+            y + 6.0,
+            6.0,
+            rgba(0x6f6f86, 1.0),
+            tr!("Tab: next", "Tab: 次へ", "Tab: дальше"),
+        );
     }
 }
 
@@ -5238,12 +5315,26 @@ impl Select {
     /// The open list's title, its rows (each with what's marked on it and whether it has a list
     /// of its own) and the keys it takes.
     pub fn picker_rows(&self) -> (String, Vec<PickRow>, &'static str) {
-        let new = || ("+ New collection".to_string(), None, false);
+        let new = || {
+            (
+                tr!(
+                    "+ New collection",
+                    "+ 新しいコレクション",
+                    "+ Новая коллекция"
+                )
+                .to_string(),
+                None,
+                false,
+            )
+        };
         let count = |c: &Shown| {
             let n = c.maps.len();
             let mut label = match c.missing {
                 0 => format!("{}  ({n})", c.name),
-                m => format!("{}  ({n}, {m} not here)", c.name),
+                m => {
+                    let name = &c.name;
+                    tr!("{name}  ({n}, {m} not here)", "{name}  （{n} 件、{m} 件が未取得）", "{name}  ({n}, отсутствуют {m})"; [] [name, n, m])
+                }
             };
             if !c.own {
                 label += "  osu!";
@@ -5252,96 +5343,97 @@ impl Select {
         };
         match &self.list {
             PickList::Collections => (
-                "Collections".into(),
+                tr!("Collections", "コレクション", "Коллекции").into(),
                 std::iter::once((
-                    "All songs".to_string(),
-                    self.collection.is_none().then_some("shown"),
+                    tr!("All songs", "全曲", "Все песни").to_string(),
+                    self.collection.is_none().then_some(tr!("shown", "表示中", "открыта")),
                     false,
                 ))
                 .chain(self.collections.iter().enumerate().map(|(k, c)| {
                     (
                         count(c),
-                        (self.collection == Some(k)).then_some("shown"),
+                        (self.collection == Some(k)).then_some(tr!("shown", "表示中", "открыта")),
                         true,
                     )
                 }))
                 .chain(std::iter::once(new()))
                 .chain(
                     self.can_export
-                        .then(|| ("Export my collections to osu!".to_string(), None, false)),
+                        .then(|| (tr!("Export my collections to osu!", "コレクションを osu! にエクスポート", "Экспортировать коллекции в osu!").to_string(), None, false)),
                 )
                 .collect(),
-                "Enter show   Tab more   F2 rename   Del delete",
+                tr!("Enter show   Tab more   F2 rename   Del delete", "Enter 表示   Tab 詳細   F2 名前変更   Del 削除", "Enter открыть   Tab ещё   F2 переименовать   Del удалить"),
             ),
             PickList::AddTo(maps) => (
                 if maps.len() == 1 {
-                    "Put the difficulty in".into()
+                    tr!("Put the difficulty in", "譜面をコレクションに追加", "Добавить сложность в коллекцию").into()
                 } else {
-                    "Put the song in".into()
+                    tr!("Put the song in", "曲をコレクションに追加", "Добавить песню в коллекцию").into()
                 },
                 self.collections[..self.own_collections()]
                     .iter()
                     .map(|c| {
                         let all = maps.iter().all(|i| c.maps.contains(i));
-                        (count(c), all.then_some("in it"), false)
+                        (count(c), all.then_some(tr!("in it", "追加済み", "добавлено")), false)
                     })
                     .chain(std::iter::once(new()))
                     .collect(),
-                "Enter/click puts it in (or takes it out)   Esc close",
+                tr!("Enter/click puts it in (or takes it out)   Esc close", "Enter/クリックで追加または削除   Esc 閉じる", "Enter или клик добавляет или убирает   Esc закрывает"),
             ),
             PickList::Manage(k) => {
                 let Some(c) = self.collections.get(*k) else {
                     return (String::new(), Vec::new(), "");
                 };
                 let rows: &[&str] = if c.own {
-                    &["Rename", "Move up", "Move down", "Delete"]
+                    &[tr!("Rename", "名前を変更", "Переименовать"), tr!("Move up", "上へ移動", "Поднять"), tr!("Move down", "下へ移動", "Опустить"), tr!("Delete", "削除", "Удалить")]
                 } else {
-                    &["Copy to my collections"]
+                    &[tr!("Copy to my collections", "自分のコレクションにコピー", "Скопировать в мои коллекции")]
                 };
                 let mut rows: Vec<PickRow> =
                     rows.iter().map(|r| (r.to_string(), None, false)).collect();
                 if c.missing > 0 {
                     rows.push((
                         match c.missing {
-                            1 => "Download the map not here".into(),
-                            n => format!("Download the {n} maps not here"),
+                            1 => tr!("Download the map not here", "見つからない譜面をダウンロード", "Скачать отсутствующую карту").into(),
+                            n => tr!("Download the {n} maps not here", "見つからない譜面 {n} 件をダウンロード", "Скачать отсутствующие карты ({n})"; [] [n]),
                         },
                         None,
                         false,
                     ));
                 }
-                (c.name.clone(), rows, "Enter/click   Esc back")
+                (c.name.clone(), rows, tr!("Enter/click   Esc back", "Enter/クリック   Esc 戻る", "Enter или клик   Esc назад"))
             }
             PickList::Export => (
-                "Put your collections in osu!?".into(),
+                tr!("Put your collections in osu!?", "コレクションを osu! に追加しますか？", "Добавить коллекции в osu!?").into(),
                 vec![
                     (
-                        "Export (osu!'s stay; the old file is kept as collection.db.bak)".into(),
+                        tr!("Export (osu!'s stay; the old file is kept as collection.db.bak)", "エクスポート（osu! のコレクションは維持。古いファイルは collection.db.bak に保存）", "Экспортировать (коллекции osu! останутся, старый файл сохранится как collection.db.bak)").into(),
                         None,
                         false,
                     ),
-                    ("Cancel".into(), None, false),
+                    (tr!("Cancel", "キャンセル", "Отмена").into(), None, false),
                 ],
-                "With osu! closed   Enter/click   Esc cancel",
+                tr!("With osu! closed   Enter/click   Esc cancel", "osu! を閉じて Enter/クリック   Esc キャンセル", "Закройте osu!   Enter или клик   Esc отменить"),
             ),
             PickList::Delete(k) => {
                 let Some(c) = self.collections.get(*k) else {
                     return (String::new(), Vec::new(), "");
                 };
+                let name = &c.name;
                 (
-                    format!("Delete {}?", c.name),
+                    tr!("Delete {name}?", "{name} を削除しますか？", "Удалить «{name}»?"; [] [name]),
                     vec![
                         (
                             match c.maps.len() {
-                                1 => "Delete it (1 map; the map stays)".to_string(),
-                                n => format!("Delete it ({n} maps; the maps stay)"),
+                                1 => tr!("Delete it (1 map; the map stays)", "コレクションを削除（譜面 1 件は残ります）", "Удалить коллекцию (карта останется)").to_string(),
+                                n => tr!("Delete it ({n} maps; the maps stay)", "コレクションを削除（譜面 {n} 件は残ります）", "Удалить коллекцию (карт останется {n})"; [] [n]),
                             },
                             None,
                             false,
                         ),
-                        ("Keep it".into(), None, false),
+                        (tr!("Keep it", "残す", "Оставить").into(), None, false),
                     ],
-                    "Enter/click   Esc keep it",
+                    tr!("Enter/click   Esc keep it", "Enter/クリック   Esc 残す", "Enter или клик   Esc оставить"),
                 )
             }
         }

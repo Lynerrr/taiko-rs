@@ -36,7 +36,8 @@ pub(crate) fn draw_preset_deleting(c: &mut Canvas, k: usize, name: &str) {
         rgba(style::DANGER, 0.8),
         1.5,
     );
-    let title = format!("Delete preset {}?", k + 1);
+    let number = k + 1;
+    let title = tr!("Delete preset {number}?", "プリセット {number} を削除しますか？", "Удалить пресет {number}?"; [] [number]);
     c.text_centered(
         w / 2.0,
         156.0,
@@ -60,7 +61,11 @@ pub(crate) fn draw_preset_deleting(c: &mut Canvas, k: usize, name: &str) {
         &Canvas::fit(
             7.0,
             inner,
-            "It can't be brought back. The mods on now stay on. Enter deletes, Esc keeps it.",
+            tr!(
+                "It can't be brought back. The mods on now stay on. Enter deletes, Esc keeps it.",
+                "削除は元に戻せません。現在の Mod は変わりません。Enter で削除、Esc でキャンセル。",
+                "Удаление необратимо. Текущие моды останутся включены. Enter удаляет, Esc отменяет."
+            ),
         ),
     );
     c.button(
@@ -68,7 +73,7 @@ pub(crate) fn draw_preset_deleting(c: &mut Canvas, k: usize, name: &str) {
         264.0,
         90.0,
         24.0,
-        "Delete",
+        tr!("Delete", "削除", "Удалить"),
         9.0,
         hit::Hit::Key(KeyCode::Enter),
         true,
@@ -78,7 +83,7 @@ pub(crate) fn draw_preset_deleting(c: &mut Canvas, k: usize, name: &str) {
         264.0,
         90.0,
         24.0,
-        "Keep",
+        tr!("Keep", "残す", "Оставить"),
         9.0,
         hit::Hit::Key(KeyCode::Escape),
         false,
@@ -105,7 +110,15 @@ pub(crate) fn draw_preset_naming(c: &mut Canvas, name: &str) {
         156.0,
         14.0,
         rgba(0xffffff, 1.0),
-        &Canvas::fit(14.0, inner, "Name this preset"),
+        &Canvas::fit(
+            14.0,
+            inner,
+            tr!(
+                "Name this preset",
+                "プリセットに名前を付ける",
+                "Назовите пресет"
+            ),
+        ),
     );
     c.input(
         crate::text_input::Field::Preset,
@@ -125,7 +138,11 @@ pub(crate) fn draw_preset_naming(c: &mut Canvas, name: &str) {
         &Canvas::fit(
             7.0,
             inner,
-            "It keeps the mods on now and the speed: 1-9 or a click puts them back.",
+            tr!(
+                "It keeps the mods on now and the speed: 1-9 or a click puts them back.",
+                "現在の Mod と速度を保存し、1～9 またはクリックで戻せます。",
+                "Сохраняет моды и скорость. Клавиши 1–9 или клик вернут их."
+            ),
         ),
     );
     c.button(
@@ -133,7 +150,7 @@ pub(crate) fn draw_preset_naming(c: &mut Canvas, name: &str) {
         264.0,
         90.0,
         24.0,
-        "Save",
+        tr!("Save", "保存", "Сохранить"),
         9.0,
         hit::Hit::Key(KeyCode::Enter),
         true,
@@ -143,7 +160,7 @@ pub(crate) fn draw_preset_naming(c: &mut Canvas, name: &str) {
         264.0,
         90.0,
         24.0,
-        "Cancel",
+        tr!("Cancel", "キャンセル", "Отмена"),
         9.0,
         hit::Hit::Key(KeyCode::Escape),
         false,

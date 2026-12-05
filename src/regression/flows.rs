@@ -922,6 +922,53 @@ fn a_toast_lasts_by_the_frames_clock_not_the_wall_clocks() {
 }
 
 #[test]
+fn japanese_song_select_dialogs_and_layout_use_localized_labels() {
+    let (mut s, _songs, mut now) = client("japanese-select-dialogs", vec![maps::basics()]);
+    s.cfg.language = crate::lang::Lang::Ja;
+    frame(&mut s, now);
+    s.click(hit::Hit::SortList, None);
+    now += FRAME;
+    assert!(shows(&frame(&mut s, now), "絞り込み"));
+    press(&mut s, KeyCode::Escape, now);
+    press(&mut s, KeyCode::F1, now);
+    now += FRAME;
+    assert!(shows(&frame(&mut s, now), "プリセット"));
+    press(&mut s, KeyCode::KeyS, now);
+    now += FRAME;
+    assert!(shows(&frame(&mut s, now), "プリセットに名前を付ける"));
+    press(&mut s, KeyCode::Escape, now);
+    press(&mut s, KeyCode::Escape, now);
+
+    s.click(hit::Hit::CollectionPick, None);
+    s.click(hit::Hit::PickRow(1), None);
+    now += FRAME;
+    assert!(shows(&frame(&mut s, now), "新しいコレクション名を入力"));
+    press(&mut s, KeyCode::Escape, now);
+    s.open_layout_editor();
+    assert!(shows(&frame(&mut s, now + FRAME), "プレイフィールド領域"));
+}
+
+#[test]
+fn the_vsync_calibration_title_and_instructions_use_the_selected_language() {
+    let map = maps::basics().beatmap();
+    let track = super::gameplay::silent_track(1.0);
+    let replay = super::gameplay::replay(Vec::new(), &[], scores::new_version());
+    let sample = scores::replay_game(&map, &track, &replay);
+    let c = crate::lang::with(crate::lang::Lang::ZhCn, || {
+        let mut c = Canvas {
+            audit: true,
+            ..Canvas::default()
+        };
+        c.clear(WIDTH);
+        calibrate::draw_by_sight(&mut c, &sample, 0.0);
+        c
+    });
+    assert!(shows(&c, "垂直同步校准"));
+    assert!(shows(&c, "按任意鼓键"));
+    assert!(shows(&c, "等待击打"));
+}
+
+#[test]
 fn settings_localizes_its_keyboard_and_value_editing_hints() {
     let (mut s, _songs, mut now) = client("localized-settings-hints", vec![maps::basics()]);
     s.cfg.language = crate::lang::Lang::Ru;

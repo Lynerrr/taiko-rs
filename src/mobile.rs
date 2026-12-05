@@ -632,8 +632,8 @@ impl State {
             searching,
             Hit::TextField,
         );
-        let sort = self.select.sort.name();
-        let sort = tr!("Sort: {sort}"; sort);
+        let sort = self.select.sort.label();
+        let sort = tr!("Sort: {sort}", "並び替え: {sort}", "Сортировка: {sort}"; [] [sort]);
         let sx = x + search_w + 8.0;
         c.button(
             sx,

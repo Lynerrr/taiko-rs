@@ -122,12 +122,13 @@ impl Screen for Watch {
                 );
                 g.draw_hud(canvas);
                 if v.held {
+                    let player = &v.player;
                     canvas.text_centered(
                         canvas.width / 2.0,
                         300.0,
                         9.0,
                         rgba(0x9a9ab0, 1.0),
-                        &format!("{} paused", v.player),
+                        &tr!("{player} paused", "{player} が一時停止中", "{player} на паузе"; [] [player]),
                     );
                 }
             }
@@ -154,7 +155,11 @@ impl Screen for Watch {
             470.0,
             7.0,
             rgba(0x9a9ab0, 1.0),
-            "Esc: stop watching   F9: friends",
+            tr!(
+                "Esc: stop watching   F9: friends",
+                "Esc: 観戦をやめる   F9: フレンド",
+                "Esc: выйти из наблюдения   F9: друзья"
+            ),
         );
 
         None

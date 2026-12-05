@@ -146,7 +146,14 @@ impl State {
     /// if the one shown changed.
     fn collections_changed(&mut self) {
         if !self.keep_own_collections() && !cfg!(test) {
-            self.toast("collections can't be kept this run: taiko.db couldn't be read".into());
+            self.toast(
+                tr!(
+                    "collections can't be kept this run: taiko.db couldn't be read",
+                    "taiko.db を読み込めないため、今回はコレクションを保存できません",
+                    "Не удалось прочитать taiko.db. Коллекции в этом сеансе не сохранятся."
+                )
+                .into(),
+            );
         }
         self.list_collections();
         self.select.refilter(&self.library);
@@ -320,9 +327,10 @@ impl State {
                 };
                 if let Err(e) = done {
                     self.toast(match e {
-                        BadName::Empty => "a collection needs a name".into(),
+                        BadName::Empty => tr!("a collection needs a name", "コレクション名を入力してください", "У коллекции должно быть имя").into(),
                         BadName::Taken => {
-                            format!("there's a collection called {} already", text.trim())
+                            let name = text.trim();
+                            tr!("there's a collection called {name} already", "「{name}」というコレクションはすでにあります", "Коллекция «{name}» уже существует"; [] [name])
                         }
                     });
                     self.select.naming = Some(Naming { text, then });
@@ -357,9 +365,19 @@ impl State {
             .iter()
             .any(|&i| self.library.get(i).is_some_and(Entry::is_tja))
         {
-            "TJA charts can't be put in collections".into()
+            tr!(
+                "TJA charts can't be put in collections",
+                "TJA 譜面はコレクションに追加できません",
+                "Карты TJA нельзя добавить в коллекцию"
+            )
+            .into()
         } else {
-            "the map's file can't be read".into()
+            tr!(
+                "the map's file can't be read",
+                "譜面ファイルを読み込めません",
+                "Не удалось прочитать файл карты"
+            )
+            .into()
         }
     }
 
@@ -374,9 +392,9 @@ impl State {
         let name = name.trim();
         self.collections_changed();
         self.toast(match added {
-            0 => format!("collection {name} made"),
-            1 => format!("put in {name}, a new collection"),
-            n => format!("{n} difficulties put in {name}, a new collection"),
+            0 => tr!("collection {name} made", "コレクション「{name}」を作成しました", "Коллекция «{name}» создана"; [] [name]),
+            1 => tr!("put in {name}, a new collection", "新しいコレクション「{name}」に追加", "Добавлено в новую коллекцию «{name}»"; [] [name]),
+            n => tr!("{n} difficulties put in {name}, a new collection", "新しいコレクション「{name}」に譜面 {n} 件を追加", "Карт добавлено в новую коллекцию «{name}» — {n}"; [] [n, name]),
         });
         Ok(())
     }
@@ -417,7 +435,7 @@ impl State {
         Own(&mut self.collections).delete(at);
         self.collections_changed();
         self.back_to_collections(k.min(self.select.collections.len()));
-        self.toast(format!("collection {name} deleted (its maps stay)"));
+        self.toast(tr!("collection {name} deleted (its maps stay)", "コレクション「{name}」を削除しました（譜面は残ります）", "Коллекция «{name}» удалена, карты сохранены"; [] [name]));
     }
 
     fn copy_collection(&mut self, k: usize) {
@@ -430,7 +448,7 @@ impl State {
         let name = self.collections[to].name.clone();
         self.collections_changed();
         self.back_to_collections(to);
-        self.toast(format!("copied to your collections as {name}"));
+        self.toast(tr!("copied to your collections as {name}", "コレクション「{name}」としてコピーしました", "Скопировано в ваши коллекции под именем «{name}»"; [] [name]));
     }
 
     /// osu!'s `collection.db` beside a Songs folder in use (by its `osu!.db`), if there's one.
@@ -448,7 +466,14 @@ impl State {
             return;
         };
         if collections::osu_running() {
-            self.toast("close osu! first: it writes collection.db again when it closes".into());
+            self.toast(
+                tr!(
+                    "close osu! first: it writes collection.db again when it closes",
+                    "先に osu! を終了してください。終了時に collection.db が上書きされます",
+                    "Сначала закройте osu!: при выходе она перезаписывает collection.db"
+                )
+                .into(),
+            );
             return;
         }
         let finder = Finder::new(&self.library);
@@ -464,15 +489,29 @@ impl State {
         let text = match collections::export_to_osu(&path, own, md5_of) {
             Ok(done) => {
                 let mut text = match done.added {
-                    1 => "1 collection put in osu!".to_string(),
-                    n => format!("{n} collections put in osu!"),
+                    1 => tr!(
+                        "1 collection put in osu!",
+                        "コレクション 1 件を osu! に追加",
+                        "В osu! добавлена 1 коллекция"
+                    )
+                    .to_string(),
+                    n => {
+                        tr!("{n} collections put in osu!", "コレクション {n} 件を osu! に追加", "Коллекций добавлено в osu! — {n}"; [] [n])
+                    }
                 };
                 if done.merged > 0 {
-                    text += &format!(", {} of osu!'s gained maps", done.merged);
+                    let merged = done.merged;
+                    text += &tr!(", {merged} of osu!'s gained maps", "、osu! のコレクション {merged} 件に譜面を追加", ", в коллекции osu! добавлены карты ({merged})"; [] [merged]);
                 }
-                text + " (the old collection.db is kept as collection.db.bak)"
+                text + tr!(
+                    " (the old collection.db is kept as collection.db.bak)",
+                    "（古い collection.db は collection.db.bak に保存されます）",
+                    " (старый файл сохранён как collection.db.bak)"
+                )
             }
-            Err(e) => format!("export to osu! failed: {e}"),
+            Err(e) => {
+                tr!("export to osu! failed: {e}", "osu! へのエクスポートに失敗しました: {e}", "Не удалось экспортировать в osu!: {e}"; [] [e])
+            }
         };
         eprintln!("{text}");
         self.toast(text);
@@ -487,12 +526,19 @@ impl State {
         let sets = collections::missing_sets(&self.collections[at], &finder);
         self.select.picker = None;
         if sets.is_empty() {
-            self.toast("the maps not here have no set ID to download them by".into());
+            self.toast(
+                tr!(
+                    "the maps not here have no set ID to download them by",
+                    "見つからない譜面には、ダウンロードに必要なセット ID がありません",
+                    "Неизвестны ID наборов отсутствующих карт для загрузки"
+                )
+                .into(),
+            );
             return;
         }
         self.toast(match sets.len() {
-            1 => "downloading 1 set".into(),
-            n => format!("downloading {n} sets"),
+            1 => tr!("downloading 1 set", "1 セットをダウンロード中", "Скачивается 1 набор").into(),
+            n => tr!("downloading {n} sets", "{n} セットをダウンロード中", "Скачивается наборов — {n}"; [] [n]),
         });
         for (id, folder) in sets {
             // "123 Artist - Title", as osu! names a set's folder.
@@ -532,9 +578,9 @@ impl State {
         let added = Own(&mut self.collections).toggle(at, &refs, &finder);
         self.collections_changed();
         self.toast(if added {
-            format!("put in {name}")
+            tr!("put in {name}", "「{name}」に追加しました", "Добавлено в «{name}»"; [] [name])
         } else {
-            format!("taken out of {name}")
+            tr!("taken out of {name}", "「{name}」から削除しました", "Убрано из «{name}»"; [] [name])
         });
     }
 
@@ -613,14 +659,41 @@ pub(crate) fn draw_collection_naming(c: &mut Canvas, naming: &Naming) {
         1.5,
     );
     let (title, note) = match &naming.then {
-        NameFor::Rename(_) => ("Rename the collection", "Its maps stay in it."),
+        NameFor::Rename(_) => (
+            tr!(
+                "Rename the collection",
+                "コレクション名を変更",
+                "Переименовать коллекцию"
+            ),
+            tr!(
+                "Its maps stay in it.",
+                "中の譜面は変わりません。",
+                "Карты останутся в коллекции."
+            ),
+        ),
         NameFor::New(maps) if maps.is_empty() => (
-            "Name the new collection",
-            "Put maps in it from a song's right-click menu.",
+            tr!(
+                "Name the new collection",
+                "新しいコレクション名を入力",
+                "Введите имя новой коллекции"
+            ),
+            tr!(
+                "Put maps in it from a song's right-click menu.",
+                "曲の右クリックメニューから譜面を追加できます。",
+                "Добавляйте карты через контекстное меню песни."
+            ),
         ),
         NameFor::New(_) => (
-            "Name the new collection",
-            "The map goes in it. More from a song's right-click menu.",
+            tr!(
+                "Name the new collection",
+                "新しいコレクション名を入力",
+                "Введите имя новой коллекции"
+            ),
+            tr!(
+                "The map goes in it. More from a song's right-click menu.",
+                "この譜面を追加します。他の譜面は曲の右クリックメニューから追加できます。",
+                "Карта будет добавлена. Остальные можно добавить через контекстное меню песни."
+            ),
         ),
     };
     c.text_centered(
@@ -652,7 +725,7 @@ pub(crate) fn draw_collection_naming(c: &mut Canvas, naming: &Naming) {
         264.0,
         90.0,
         24.0,
-        "Save",
+        tr!("Save", "保存", "Сохранить"),
         9.0,
         hit::Hit::Key(KeyCode::Enter),
         true,
@@ -662,7 +735,7 @@ pub(crate) fn draw_collection_naming(c: &mut Canvas, naming: &Naming) {
         264.0,
         90.0,
         24.0,
-        "Cancel",
+        tr!("Cancel", "キャンセル", "Отмена"),
         9.0,
         hit::Hit::Key(KeyCode::Escape),
         false,

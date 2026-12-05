@@ -141,17 +141,26 @@ impl Screen for LayoutEdit {
             1.0,
         );
         let room = bw - 16.0;
+        let description = area.describe();
         canvas.text_centered(
             w / 2.0,
             446.0,
             8.0,
             rgba(0xffffff, 1.0),
-            &Canvas::fit(8.0, room, &format!("Playfield area: {}", area.describe())),
+            &Canvas::fit(8.0, room, &tr!("Playfield area: {description}", "プレイフィールド領域: {description}", "Игровое поле: {description}"; [] [description])),
         );
         let help = if mobile::active() {
-            "Back when done"
+            tr!(
+                "Back when done",
+                "終わったら戻る",
+                "Нажмите «Назад» по завершении"
+            )
         } else {
-            "Drag: move (snaps; Shift = free), edges: resize, wheel: scale.  [ ] presets, arrows move, Shift+arrows resize, R full, Enter done"
+            tr!(
+                "Drag: move (snaps; Shift = free), edges: resize, wheel: scale.  [ ] presets, arrows move, Shift+arrows resize, R full, Enter done",
+                "ドラッグ: 移動（Shift でスナップ解除）、端: サイズ変更、ホイール: 拡大縮小。  [ ] プリセット、矢印で移動、Shift+矢印でサイズ変更、R 全画面、Enter 完了",
+                "Перетащите для перемещения (Shift отключает привязку), тяните край для размера, колесо меняет масштаб.  [ ] пресеты, стрелки перемещают, Shift+стрелки меняют размер, R весь экран, Enter готово"
+            )
         };
         let size = Canvas::fit_size(7.0, 5.5, room, help);
         canvas.text_centered(

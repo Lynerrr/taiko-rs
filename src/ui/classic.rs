@@ -73,7 +73,7 @@ impl Select {
                 format!("Mods ({})", self.mods_label.len() / 2),
             ]
         };
-        let sort = self.sort.name();
+        let sort = self.sort.label();
         let then = match self.tabs.order {
             Order::Sort => String::new(),
             o => format!(", {}", o.label()),
@@ -85,7 +85,10 @@ impl Select {
             String::new()
         };
         let mut buttons = vec![(
-            vec![format!("Sort: {sort}{then}{more}"), format!("{sort}{more}")],
+            vec![
+                tr!("Sort: {sort}{then}{more}", "並び替え: {sort}{then}{more}", "Сортировка: {sort}{then}{more}"; [] [sort, then, more]),
+                format!("{sort}{more}"),
+            ],
             Hit::SortList,
             filters > 0 || self.lens_ui.is_some(),
         )];
@@ -100,7 +103,10 @@ impl Select {
             .and_then(|i| self.collections.get(i))
             .map(|c| c.name.as_str());
         let labels = collection
-            .map(|name| vec![format!("Collection: {name}"), name.to_string()])
+            .map(|name| vec![
+                tr!("Collection: {name}", "コレクション: {name}", "Коллекция: {name}"; [] [name]),
+                name.to_string(),
+            ])
             .unwrap_or_else(|| vec![tr!("Collections", "コレクション", "Коллекции").to_string()]);
         buttons.push((labels, Hit::CollectionPick, self.collection.is_some()));
         if self.clear_lamps {
