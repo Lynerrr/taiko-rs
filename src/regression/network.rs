@@ -5637,3 +5637,40 @@ fn ineligible_multiplayer_matches_do_not_submit_scores() {
         }
     }
 }
+
+#[test]
+fn screenshot_uploads_and_downloads_time_out_when_the_body_stalls() {
+    use std::io::{BufRead, Write};
+    let stalled = |call: &dyn Fn(&str) -> Result<(), String>| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/shot", listener.local_addr().unwrap());
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\na")
+                .unwrap();
+            let _ = waiting.recv_timeout(std::time::Duration::from_secs(2));
+        });
+        let result = call(&url);
+        let _ = release.send(());
+        server.join().unwrap();
+        result.unwrap_err().to_lowercase()
+    };
+    let timeout = std::time::Duration::from_millis(150);
+    let upload = stalled(&|url| {
+        crate::shots::upload_shot_to(url, "test-token", b"image", timeout).map(drop)
+    });
+    let download = stalled(&|url| crate::shots::fetch_shot_from(url, timeout).map(drop));
+    let timed_out = |error: &str| error.contains("timeout") || error.contains("timed out");
+    assert!(timed_out(&upload), "upload error: {upload}");
+    assert!(timed_out(&download), "download error: {download}");
+}
