@@ -3460,22 +3460,16 @@ fn extract_adding(
             return Err(format!("{name}: {e}"));
         }
     }
-    if dest.is_dir() {
-        if tmp.join(crate::custom::SIDECAR).is_file() {
-            set_aside_older_charts(&tmp, dest);
-        } else {
-            set_aside_overwritten_charts(&tmp, dest);
-        }
-        merge(&tmp, dest).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_dir_all(&tmp);
+    let result = if dest.is_dir() {
+        merge_preserving_charts(&tmp, dest)
     } else {
-        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+        std::fs::rename(&tmp, dest)
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    result.map_err(|e| e.to_string())
 }
 
-/// The suffix a chart put aside by [`set_aside_older_charts`] or [`set_aside_overwritten_charts`]
-/// gets: song select no longer lists it, and renaming it back brings it back.
+/// The suffix of the first backup of a chart replaced by an import.
 pub const SET_ASIDE: &str = "replaced";
 
 fn is_chart_file(path: &Path) -> bool {
@@ -3486,15 +3480,39 @@ fn is_chart_file(path: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("osu") || e.eq_ignore_ascii_case("tko"))
 }
 
-fn put_aside(path: &Path) {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".");
-    aside.push(SET_ASIDE);
-    let aside = PathBuf::from(aside);
-    let _ = std::fs::remove_file(&aside);
-    if let Err(e) = std::fs::rename(path, &aside) {
-        eprintln!("{}: not put aside ({e})", path.display());
+fn put_aside(path: &Path, incoming: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::AlreadyExists;
+
+    let mut source = std::fs::File::open(path)?;
+    let mut base = path.as_os_str().to_owned();
+    base.push(".");
+    base.push(SET_ASIDE);
+    for number in 1.. {
+        let mut name = base.clone();
+        if number > 1 {
+            name.push(format!(".{number}"));
+        }
+        let backup = PathBuf::from(name);
+        if incoming
+            .join(backup.file_name().unwrap_or_default())
+            .exists()
+        {
+            continue;
+        }
+        match std::fs::File::create_new(&backup) {
+            Ok(mut file) => {
+                let result = std::io::copy(&mut source, &mut file);
+                if result.is_err() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&backup);
+                }
+                return result.map(|_| ());
+            }
+            Err(e) if e.kind() == AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
+    unreachable!()
 }
 
 fn same_contents(a: &Path, b: &Path) -> bool {
@@ -3504,43 +3522,31 @@ fn same_contents(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The website's archive of a custom set (unpacked in `new`) is the whole set: charts in `folder`
-/// that the archive doesn't have (renamed or dropped difficulties), and charts whose contents
-/// differ from what the archive is about to write over them, are renamed to `<file>.replaced`
-/// instead of deleted or overwritten in place: a mapper's unsent work can always come back.
-fn set_aside_older_charts(new: &Path, folder: &Path) {
-    let Ok(dir) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in dir.flatten() {
+fn merge_preserving_charts(new: &Path, folder: &Path) -> std::io::Result<()> {
+    // A custom archive is authoritative even when it drops a difficulty.
+    let replaces_set = new.join(crate::custom::SIDECAR).is_file();
+    let mut retired = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
         let path = entry.path();
         if !is_chart_file(&path) {
             continue;
         }
         let incoming = new.join(entry.file_name());
-        if !incoming.exists() || !same_contents(&path, &incoming) {
-            put_aside(&path);
+        if incoming.exists() {
+            if !same_contents(&path, &incoming) {
+                put_aside(&path, new)?;
+            }
+        } else if replaces_set {
+            put_aside(&path, new)?;
+            retired.push(path);
         }
     }
-}
-
-/// Before merging a non-custom archive (`new`) into an existing folder `folder`, any chart file
-/// that would be overwritten with different contents is renamed to `<file>.replaced` first, so
-/// local edits are never silently lost. Charts not in `new` (a player's own difficulties) stay.
-fn set_aside_overwritten_charts(new: &Path, folder: &Path) {
-    let Ok(dir) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in dir.flatten() {
-        let path = entry.path();
-        if !is_chart_file(&path) {
-            continue;
-        }
-        let incoming = new.join(entry.file_name());
-        if incoming.is_file() && !same_contents(&path, &incoming) {
-            put_aside(&path);
-        }
+    merge(new, folder)?;
+    for path in retired {
+        std::fs::remove_file(path)?;
     }
+    Ok(())
 }
 
 /// Moves everything in `from` into `into`, replacing files of the same name.
@@ -4247,6 +4253,63 @@ mod tests {
         }
         assert_eq!(base64_encode(b"taiko"), "dGFpa28=");
         assert_eq!(safe_folder_name("../../etc"), "_.._etc");
+    }
+
+    #[test]
+    fn reimporting_twice_keeps_both_local_edits() {
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("taiko-import-backups-{}", std::process::id()));
+        let archive = root.join("set.osz");
+        let dest = root.join("set");
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("Oni.osu", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"archive").unwrap();
+        zip.finish().unwrap();
+
+        let chart = dest.join("Oni.osu");
+        std::fs::write(&chart, b"first edit").unwrap();
+        extract(&archive, &dest).unwrap();
+        std::fs::write(&chart, b"second edit").unwrap();
+        extract(&archive, &dest).unwrap();
+        let current = std::fs::read(&chart);
+        let first = std::fs::read(dest.join("Oni.osu.replaced"));
+        let second = std::fs::read(dest.join("Oni.osu.replaced.2"));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(current.unwrap(), b"archive");
+        assert_eq!(first.unwrap(), b"first edit");
+        assert_eq!(second.unwrap(), b"second edit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_stops_if_it_cannot_back_up_the_chart() {
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("taiko-import-backup-error-{}", std::process::id()));
+        let archive = root.join("set.osz");
+        let dest = root.join("set");
+        std::fs::create_dir_all(&dest).unwrap();
+        let name = format!("{}.osu", "a".repeat(251));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"archive").unwrap();
+        zip.finish().unwrap();
+
+        let chart = dest.join(name);
+        std::fs::write(&chart, b"local edit").unwrap();
+        let result = extract(&archive, &dest);
+        let current = std::fs::read(&chart);
+        let partial = partial_of(&dest).exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(current.unwrap(), b"local edit");
+        assert!(!partial);
     }
 
     #[test]
