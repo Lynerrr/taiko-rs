@@ -729,6 +729,43 @@ fn calibration_does_not_autoplay_with_autoplay_enabled() {
 }
 
 #[test]
+fn the_mod_header_leaves_room_for_the_score_and_shows_basic_hotkeys() {
+    let (mut s, _songs, now) = client("mod-header-hint", vec![maps::basics()]);
+    press(&mut s, KeyCode::F1, now);
+    let c = frame_on(&mut s, now + FRAME, 640.0);
+    assert!(shows(&c, "Arrows move"));
+    assert!(shows(&c, "Space toggles"));
+    assert!(shows(&c, "Esc closes"));
+    assert!(shows(&c, "score x"));
+}
+
+#[test]
+fn od_override_default_button_resets_the_value() {
+    let (mut s, _songs, now) = client("od-override-default-button", vec![maps::basics()]);
+    s.cfg.mods = Mods::parse("OV");
+    s.cfg.od_override = 3.0;
+    press(&mut s, KeyCode::F1, now);
+    press(&mut s, KeyCode::KeyC, now);
+    assert_eq!(s.customization_tab(), Some(mods::Mod::OdOverride));
+    let c = frame(&mut s, now + FRAME);
+    assert!(shows(&c, "Default"));
+    let [x, y, w, h] = s
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::Key(KeyCode::KeyD))
+        .expect("the Default action")
+        .rect;
+    let scale = f64::from(s.window_h / render::VIRTUAL_HEIGHT);
+    s.mouse_moved(
+        f64::from(x + w / 2.0) * scale,
+        f64::from(y + h / 2.0) * scale,
+    );
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
+    assert_eq!(s.cfg.od_override, od_override::DEFAULT);
+}
+
+#[test]
 fn f12_takes_a_screenshot_over_the_mod_select_and_its_panels() {
     let (mut s, _songs, now) = client("shot-over-mods", vec![maps::rolls_and_swells()]);
     press(&mut s, KeyCode::F1, now);

@@ -4318,7 +4318,11 @@ pub fn draw_mod_select(
     };
     let score = format!("score x{mult:.2}{rank}");
     c.text_right(px + pw - 16.0, py + 14.0, 8.0, rgba(0xc8c8d8, 1.0), &score);
-    let hint = "arrows + Space toggle   F / right-click favourite   S saves a preset, 1-9 apply   R shuffles   Backspace clears   C customize (Random, Multiverse, Shapeshift, Tact, OD Override)   F1 / Esc closes";
+    let hint = tr!(
+        "Arrows move   Space toggles   Esc closes",
+        "方向キーで移動   Space で切り替え   Esc で閉じる",
+        "Стрелки выбирают   Пробел включает   Esc закрывает"
+    );
     let room = pw - 70.0 - 16.0 - Canvas::text_width(8.0, &score) - 16.0;
     c.text(
         px + 70.0,

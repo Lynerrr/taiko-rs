@@ -242,7 +242,7 @@ impl Setup {
                     0 => {
                         let n = EVERY[col];
                         let bars_ru = crate::lang::ru_plural(n, ["такт", "такта", "тактов"]);
-                        tr!("{n} bars", "{n}小節", "{n} {bars_ru}"; [] [n])
+                        tr!("{n} bars", "{n}小節", "{n} {bars_ru}"; [] [n, bars_ru])
                     }
                     1 => morph_name(col).to_string(),
                     2 => [
