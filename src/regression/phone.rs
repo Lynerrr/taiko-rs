@@ -42,6 +42,24 @@ fn client(tag: &str) -> (State, Songs, Instant) {
 }
 
 #[test]
+fn the_phone_drum_divider_spans_the_enlarged_face() {
+    let (mut s, _songs, now) = client("phone-drum-divider");
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    let c = phone_frame(&mut s, now + Duration::from_millis(16));
+    let divider = c
+        .shapes
+        .iter()
+        .find(|shape| {
+            shape.half[0] == 0.5
+                && shape.fill == render::rgba(0xffffff, 0.2)
+                && shape.center[0] < 100.0
+        })
+        .expect("drum face divider");
+    assert!((divider.half[1] - 28.0 * 1.45).abs() < 0.001);
+}
+
+#[test]
 fn phone_song_select_and_mods() {
     let (mut s, _songs, mut now) = client("phone-select");
     assert_snapshot("phone-song-select", &shot(&mut s, &mut now));

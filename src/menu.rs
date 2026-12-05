@@ -1226,7 +1226,7 @@ impl Menu {
             x - 0.5,
             lane_mid() - 28.0 * k,
             1.0,
-            56.0,
+            56.0 * k,
             rgba(0xffffff, 0.2),
         );
     }
