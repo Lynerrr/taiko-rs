@@ -106,6 +106,7 @@ impl Screen for Watch {
                 g.view.hidden = frame.hidden;
                 g.view.hud = state.cfg.hud;
                 g.view.hud_area = state.cfg.playfield_area;
+                g.set_visual_offset(frame.visual_offset);
                 g.update(frame.now, sound(&state.audio), state.play_offset);
                 let area_backdrop = state.area_backdrop(state.bg_brightness > 0.0);
                 draw_game_area(

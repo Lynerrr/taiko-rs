@@ -756,6 +756,64 @@ fn a_watched_play_is_watched_to_its_end_before_the_view_waits_for_the_next() {
     assert!(v.game.is_none() && v.play.is_some() && v.next.is_none() && v.ending.is_none());
 }
 
+/// The visual offset makes up for the viewer's own screen, so it moves the notes of a friend
+/// being watched or a player spectated just as it does those of their own play.
+#[test]
+fn a_watched_or_spectated_play_is_drawn_with_the_viewers_visual_offset() {
+    let mut s = layout_tests::state();
+    s.cfg.visual_offset_ms = 40.0;
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let game = || {
+        let map = beatmap::calibration_map(500.0, 0, 64);
+        let track = Arc::new(Track {
+            samples: Vec::new(),
+            rate: 1.0,
+            stream: None,
+        });
+        Box::new(Play::new(Game::new(map, track, None)))
+    };
+    let mut v = WatchView::new("bob".into());
+    v.play = Some(watched_play());
+    v.game = Some(game());
+    v.clock = (1_000.0, Instant::now(), false);
+    s.scene = crate::screens::watch::Watch::scene(Box::new(v));
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let watched = s
+        .scene
+        .screen_as::<crate::screens::watch::Watch>()
+        .and_then(|w| w.view.game.as_ref())
+        .map(|g| g.view.visual_offset);
+    assert_eq!(watched, Some(s.visual_offset()), "watching a friend");
+    assert_ne!(watched, Some(0.0));
+
+    s.mp = Some(layout_tests::session(false));
+    s.scene = screens::spectate::Spectate::scene(Box::new(SpectateView {
+        rx: Job::idle(),
+        loaded: None,
+        start: Instant::now(),
+        from: None,
+        rate: 1.0,
+        mods: Mods::NONE,
+        map: watched_play().map,
+        players: vec![(1, "a".into())],
+        games: vec![(1, game())],
+        focus: Some(0),
+        pending: std::collections::HashMap::new(),
+        skipped: std::collections::HashSet::new(),
+        skip_done: false,
+        zones: Vec::new(),
+        zones_at: None,
+        ended: None,
+    }));
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let spectated = s
+        .scene
+        .screen_as::<screens::spectate::Spectate>()
+        .and_then(|sp| sp.view.games.first())
+        .map(|(_, g)| g.view.visual_offset);
+    assert_eq!(spectated, Some(s.visual_offset()), "spectating a room");
+}
+
 #[test]
 fn a_spectator_sees_the_last_seconds_before_the_results() {
     let mut s = layout_tests::state();
