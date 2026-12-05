@@ -2058,7 +2058,10 @@ impl State {
         let rx = match test {
             Some(text) => {
                 label = format!("TEST  {label}");
-                self.load_text(entry, text)
+                match text {
+                    Ok(text) => self.load_text(entry, text),
+                    Err(e) => Job::spawn(move || Err(e)),
+                }
             }
             None => {
                 let rate = if self.journey.in_play {

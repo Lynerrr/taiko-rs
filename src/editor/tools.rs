@@ -449,24 +449,24 @@ mod tests {
                 } else {
                     Target::Playhead(false)
                 };
-                let before = e.chart.to_text();
+                let before = e.chart.to_text().unwrap();
                 let Ok(said) = e.apply_gimmick(tool, target) else {
                     continue;
                 };
                 ran += 1;
                 let name = path.display();
                 assert!(e.chart.validate().is_ok(), "{name} {tool:?} {said}");
-                let out = e.chart.to_text();
+                let out = e.chart.to_text().unwrap();
                 assert!(
                     crate::beatmap::from_text(&out).is_ok(),
                     "{name} {tool:?}: the game can't read it"
                 );
                 assert!(e.undo());
-                assert_eq!(e.chart.to_text(), before, "{name} {tool:?}: undo");
+                assert_eq!(e.chart.to_text().unwrap(), before, "{name} {tool:?}: undo");
             }
             let mut e = Editor::new(chart.clone(), path.clone());
             e.time = mid;
-            let before = e.chart.to_text();
+            let before = e.chart.to_text().unwrap();
             let notes: Vec<f64> = e.chart.objects.iter().map(|o| o.time).collect();
             let beat = timing::beat_length_at(&e.chart.timing, mid);
             let segment = svt::segment_between(&e.chart.timing, mid, mid + 4.0 * beat);
@@ -485,9 +485,9 @@ mod tests {
             {
                 e.commit_plan(plan);
                 ran += 1;
-                assert!(crate::beatmap::from_text(&e.chart.to_text()).is_ok());
+                assert!(crate::beatmap::from_text(&e.chart.to_text().unwrap()).is_ok());
                 assert!(e.undo());
-                assert_eq!(e.chart.to_text(), before);
+                assert_eq!(e.chart.to_text().unwrap(), before);
             }
         }
         println!("{maps} maps, {ran} tool runs");

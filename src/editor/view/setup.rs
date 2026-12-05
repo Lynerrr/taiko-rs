@@ -104,7 +104,12 @@ impl View {
     fn setup_stars(&mut self) -> Option<f64> {
         let rev = self.ed.history.rev();
         if self.setup_stars.is_none_or(|(at, _)| at != rev) {
-            let stars = crate::stars::star_rating_text(&self.ed.chart.to_text());
+            let stars = self
+                .ed
+                .chart
+                .to_text()
+                .ok()
+                .and_then(|text| crate::stars::star_rating_text(&text));
             self.setup_stars = Some((rev, stars));
         }
         self.setup_stars.and_then(|(_, s)| s)

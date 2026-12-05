@@ -525,7 +525,7 @@ fn object_key(o: &HitObject) -> ObjectKey {
 
 /// `c` as a snapshot: its text, and its ids in the order a parse of that text holds them.
 fn doc_snapshot(diff: u32, name: &str, c: &Chart) -> Result<DocSnapshot, String> {
-    let text = c.to_text();
+    let text = c.to_text()?;
     let read = Chart::parse_file(&text)?;
     let mut timing: HashMap<String, VecDeque<u64>> = HashMap::new();
     for p in &c.timing {
@@ -684,12 +684,15 @@ impl Sync {
         out
     }
 
-    /// Every difficulty's confirmed chart and name, but the open one.
-    pub fn others(&self) -> impl Iterator<Item = (u32, &str, &Chart)> {
+    /// The other difficulties as they'd look in the editor, including pending edits.
+    pub fn others(&self) -> impl Iterator<Item = (u32, &str, Chart)> {
         self.docs
             .iter()
-            .filter(|(d, _)| **d != self.open)
-            .map(|(d, c)| (*d, self.names.get(d).map_or("", String::as_str), c))
+            .filter(|(diff, _)| **diff != self.open)
+            .map(|(&diff, chart)| {
+                let name = self.names.get(&diff).map_or("", String::as_str);
+                (diff, name, self.with_pending(diff, chart))
+            })
     }
 
     /// Gives a difficulty's confirmed chart a gimmick, as if it were a `.tko`.
@@ -887,16 +890,25 @@ impl Sync {
         self.rebuild(ed);
     }
 
+    fn with_pending(&self, diff: u32, chart: &Chart) -> Chart {
+        let mut chart = chart.clone();
+        for op in self
+            .pending
+            .iter()
+            .filter(|op| op.diff.is_none_or(|d| d == diff))
+        {
+            apply_tolerant(&op.cmd, &mut chart);
+        }
+        chart
+    }
+
     /// The editor's chart made again: the confirmed one with our pending ops on top.
     fn rebuild(&self, ed: &mut Editor) {
         let Some(base) = self.docs.get(&self.open) else {
             return;
         };
         let next = ed.chart.next_id();
-        let mut c = base.clone();
-        for p in self.pending.iter().filter(|p| self.touches_open(p.diff)) {
-            apply_tolerant(&p.cmd, &mut c);
-        }
+        let mut c = self.with_pending(self.open, base);
         // Our own range of ids, not the confirmed chart's (which holds everyone's).
         c.set_next_id(next);
         ed.chart = c;
@@ -921,11 +933,8 @@ impl Sync {
         if diff == self.open {
             return None;
         }
-        let mut c = self.docs.get(&diff)?.clone();
+        let mut c = self.with_pending(diff, self.docs.get(&diff)?);
         self.open = diff;
-        for p in self.pending.iter().filter(|p| self.touches_open(p.diff)) {
-            apply_tolerant(&p.cmd, &mut c);
-        }
         c.set_next_id(next_id);
         Some(c)
     }

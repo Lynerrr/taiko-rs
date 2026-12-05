@@ -77,11 +77,8 @@ pub fn is_tko_text(text: &str) -> bool {
     crate::tko::format::version_of(text).is_some()
 }
 
-/// The chart files in a folder: (path, text), one per difficulty. A `.tko` made from an `.osu`
-/// keeps that `.osu` next to it under the same difficulty name; the `.tko` is the one mapped
-/// on, so it stands for the difficulty.
-pub fn charts_in(dir: &Path) -> Vec<(PathBuf, String)> {
-    let mut out: Vec<(PathBuf, String)> = std::fs::read_dir(dir)
+pub(in crate::editor) fn chart_files(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -89,16 +86,40 @@ pub fn charts_in(dir: &Path) -> Vec<(PathBuf, String)> {
         .filter(|p| p.is_file() && is_chart(p))
         .filter_map(|p| Some((p.clone(), std::fs::read_to_string(&p).ok()?)))
         .collect();
-    out.sort();
-    let tko_names: Vec<String> = out
+    files.sort();
+    files
+}
+
+/// A solo conversion leaves the original `.osu` beside it. Only include that original if
+/// the host is explicitly starting the session from it.
+fn charts_in(dir: &Path, prefer: Option<&Path>) -> Vec<(PathBuf, String)> {
+    let mut files = chart_files(dir);
+    let tko: Vec<_> = files
         .iter()
         .filter(|(_, text)| is_tko_text(text))
-        .filter_map(|(_, text)| version(text))
+        .filter_map(|(path, text)| Some((path.clone(), version(text)?)))
         .collect();
-    out.retain(|(_, text)| {
-        is_tko_text(text) || version(text).is_none_or(|v| !tko_names.contains(&v))
+    files.retain(|(path, text)| {
+        Some(path.as_path()) == prefer
+            || is_tko_text(text)
+            || crate::beatmap::is_tko(path)
+            || version(text).is_none_or(|name| {
+                !tko.iter().any(|(converted, tko_name)| {
+                    *tko_name == name
+                        || (converted.file_stem() == path.file_stem()
+                            && tko_name.strip_suffix(" (tko)") == Some(&name))
+                })
+            })
     });
-    out
+    files
+}
+
+fn is_chart_backup(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bak"))
+        && path
+            .file_stem()
+            .is_some_and(|stem| is_chart(Path::new(stem)))
 }
 
 /// A set on the host's disk, as a session is opened for it.
@@ -106,24 +127,41 @@ pub struct HostSet {
     pub dir: PathBuf,
     /// (difficulty name, text) of each chart, in the session's order.
     pub charts: Vec<(String, String)>,
+    chart_paths: Vec<PathBuf>,
     /// Every other file, by its path in the folder.
     pub assets: Vec<(AssetRef, PathBuf)>,
 }
 
 impl HostSet {
-    /// Reads the set in `dir`: its `.osu` charts and its other files (in folders too, but none
-    /// hidden), within the size limits.
-    pub fn read(dir: &Path) -> Result<HostSet, String> {
-        let charts: Vec<(String, String)> = charts_in(dir)
+    /// `prefer` is the open chart, which must be readable and included in the set.
+    pub fn read(dir: &Path, prefer: Option<&Path>) -> Result<HostSet, String> {
+        let (chart_paths, charts): (Vec<_>, Vec<_>) = charts_in(dir, prefer)
             .into_iter()
-            .map(|(p, text)| {
+            .map(|(path, text)| {
+                if crate::beatmap::is_tko(&path) && !is_tko_text(&text) {
+                    return Err(format!(
+                        "{}: {}",
+                        path.display(),
+                        crate::tko::format::Error::MissingVersion
+                    ));
+                }
                 let name = version(&text).unwrap_or_else(|| {
-                    p.file_stem()
+                    path.file_stem()
                         .map_or("?".into(), |s| s.to_string_lossy().into_owned())
                 });
-                (name, text)
+                Ok((path, (name, text)))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?
+            .into_iter()
+            .unzip();
+        if let Some(path) = prefer
+            && !chart_paths.iter().any(|p| p == path)
+        {
+            return Err(format!(
+                "cannot read the open difficulty: {}",
+                path.display()
+            ));
+        }
         if charts.is_empty() {
             return Err("the set has no .osu or .tko difficulty".into());
         }
@@ -149,7 +187,7 @@ impl HostSet {
                     dirs.push((p.clone(), format!("{rel}/")));
                     continue;
                 }
-                if prefix.is_empty() && is_chart(&p) {
+                if (prefix.is_empty() && is_chart(&p)) || is_chart_backup(&p) {
                     continue;
                 }
                 let bytes = std::fs::read(&p).map_err(|e| format!("{rel}: {e}"))?;
@@ -172,6 +210,7 @@ impl HostSet {
         Ok(HostSet {
             dir: dir.to_path_buf(),
             charts,
+            chart_paths,
             assets,
         })
     }
@@ -248,7 +287,7 @@ pub struct Connecting {
     legacy: Option<PathBuf>,
     host: Option<HostSet>,
     dir: Option<PathBuf>,
-    /// The difficulty to open if the session has it: the one we were on when we left.
+    /// The host set index at startup, or the session difficulty ID when rejoining.
     prefer: Option<u32>,
     joined: Option<(u64, u32, u32)>,
     state: Option<SessionState>,
@@ -269,9 +308,12 @@ pub struct Connecting {
 
 impl Connecting {
     /// The host, opening a session for its set.
-    pub fn host(set: HostSet) -> Connecting {
+    pub fn host(set: HostSet, prefer: Option<&Path>) -> Connecting {
         let mut c = Connecting::guest(PathBuf::new());
         c.dir = Some(set.dir.clone());
+        c.prefer = prefer
+            .and_then(|p| set.chart_paths.iter().position(|path| path == p))
+            .map(|index| index as u32);
         c.host = Some(set);
         c
     }
@@ -403,6 +445,9 @@ impl Connecting {
                     for a in assets {
                         let path = local_path(&dir, &a.name)
                             .ok_or_else(|| format!("a file name outside the set: {}", a.name))?;
+                        if is_chart_backup(&path) {
+                            continue;
+                        }
                         let have = std::fs::read(&path).is_ok_and(|b| sha256_hex(&b) == a.sha256);
                         if !have {
                             self.to_fetch += a.size;
@@ -534,10 +579,27 @@ impl Connecting {
         let dir = self.dir.clone()?;
         let state = self.state.take()?;
         let (seq, data) = self.snapshot.take()?;
-        // Back where we left, else on our own work, else the first difficulty.
-        let open = self
-            .prefer
-            .filter(|p| state.documents.iter().any(|d| d.diff == *p))
+        let host_open = self
+            .host
+            .as_ref()
+            .zip(self.prefer)
+            .and_then(|(set, index)| {
+                let (name, text) = &set.charts[index as usize];
+                let tko = is_tko_text(text);
+                let doc = data
+                    .docs
+                    .iter()
+                    .filter(|doc| doc.name == *name && is_tko_text(&doc.text) == tko)
+                    .min_by_key(|doc| doc.diff != index)?;
+                Some((doc.diff, &set.chart_paths[index as usize]))
+            });
+        let preferred_doc = if self.host.is_some() {
+            host_open.map(|(diff, _)| diff)
+        } else {
+            self.prefer
+                .filter(|p| state.documents.iter().any(|d| d.diff == *p))
+        };
+        let open = preferred_doc
             .or_else(|| {
                 state
                     .documents
@@ -556,27 +618,32 @@ impl Connecting {
             return Some(Err("the session has no difficulty".into()));
         };
         let open = doc.diff;
-        // The file of that difficulty, of its kind: a .tko's, not the .osu it was made from.
         let tko = is_tko_text(&doc.text);
-        let named: Vec<(PathBuf, String)> = charts_in(&dir)
-            .into_iter()
-            .filter(|(_, text)| version(text).as_deref() == Some(doc.name.as_str()))
-            .collect();
-        let existing = named
-            .iter()
-            .find(|(_, text)| is_tko_text(text) == tko)
-            .or(named.first())
-            .cloned();
-        let path = match existing {
-            Some((p, _)) => p,
+        let exact_path = host_open
+            .filter(|(diff, _)| *diff == open)
+            .map(|(_, path)| path.clone());
+        let path = match exact_path.or_else(|| {
+            chart_files(&dir).into_iter().find_map(|(path, text)| {
+                (version(&text).as_deref() == Some(doc.name.as_str())
+                    && is_tko_text(&text) == tko
+                    && crate::beatmap::is_tko(&path) == tko)
+                    .then_some(path)
+            })
+        }) {
+            Some(path) => path,
             None => {
-                let ext = if is_tko_text(&doc.text) { "tko" } else { "osu" };
+                let ext = if tko { "tko" } else { "osu" };
                 let name = format!("{} [{}].{ext}", state.title, doc.name);
-                let p = dir.join(crate::download::safe_folder_name(&name));
-                if let Err(e) = std::fs::write(&p, &doc.text) {
-                    return Some(Err(e.to_string()));
+                let path = dir.join(crate::download::safe_folder_name(&name));
+                match path.try_exists() {
+                    Ok(false) => {}
+                    Ok(true) => return Some(Err(format!("{} already exists", path.display()))),
+                    Err(e) => return Some(Err(format!("{}: {e}", path.display()))),
                 }
-                p
+                if let Err(e) = super::super::chart::write_atomic(&path, doc.text.as_bytes()) {
+                    return Some(Err(e));
+                }
+                path
             }
         };
         Some(Ok(Ready {
@@ -700,7 +767,7 @@ mod tests {
     #[test]
     fn a_host_sends_what_the_server_needs_and_starts_the_session_with_its_charts() {
         let (dir, music) = host_dir();
-        let set = HostSet::read(&dir).unwrap();
+        let set = HostSet::read(&dir, None).unwrap();
         let d = set.descriptor();
         assert_eq!(d.title, "Artist - Song");
         assert_eq!(d.folder, "1 Artist - Song");
@@ -712,7 +779,7 @@ mod tests {
             "no charts, nothing hidden"
         );
         let sha = sha256_hex(&music);
-        let mut c = Connecting::host(set);
+        let mut c = Connecting::host(set, None);
         let ups = c.take(joined(1, 1, vec![sha.clone()])).unwrap();
         assert_eq!(
             ups.len(),
@@ -743,7 +810,7 @@ mod tests {
     fn a_guest_copy_goes_to_the_custom_folder_unless_an_older_one_is_in_songs() {
         use crate::custom::{Manifest, Origin, SIDECAR};
         let (dir, _music) = host_dir();
-        let d = HostSet::read(&dir).unwrap().descriptor();
+        let d = HostSet::read(&dir, None).unwrap().descriptor();
         let (custom, songs) = (temp("guest-custom"), temp("guest-songs"));
         let mut c = Connecting::guest(custom.clone()).found_in(songs.clone());
         c.take(joined(2, 2, Vec::new())).unwrap();
@@ -768,7 +835,7 @@ mod tests {
     #[test]
     fn a_guest_fetches_the_set_and_opens_its_own_difficulty() {
         let (dir, music) = host_dir();
-        let set = HostSet::read(&dir).unwrap();
+        let set = HostSet::read(&dir, None).unwrap();
         let d = set.descriptor();
         let uploads = set.uploads(&[d.assets[0].sha256.clone(), d.assets[1].sha256.clone()]);
         let uploads = uploads.unwrap();
@@ -856,7 +923,7 @@ mod tests {
     #[test]
     fn going_back_into_a_session_uses_the_set_where_it_was_left() {
         let (dir, _) = host_dir();
-        let set = HostSet::read(&dir).unwrap();
+        let set = HostSet::read(&dir, None).unwrap();
         let d = set.descriptor();
         let snapshot = host_snapshot(&set.charts).unwrap();
         let mut c = Connecting::rejoin(dir.clone(), 0);
@@ -900,7 +967,7 @@ mod tests {
         std::fs::write(dir.join("Artist - Song (host) [Anna's Inner].osu"), &inner).unwrap();
         // Anna (2) owns Anna's Inner; the documents in the set's order.
         let open = |c: &mut Connecting| {
-            let set = HostSet::read(&dir).unwrap();
+            let set = HostSet::read(&dir, None).unwrap();
             let mut s = state(&set.descriptor());
             s.documents = set
                 .charts
@@ -941,7 +1008,7 @@ mod tests {
             (name, r.path)
         };
         let diff = |name: &str| {
-            let set = HostSet::read(&dir).unwrap();
+            let set = HostSet::read(&dir, None).unwrap();
             set.charts.iter().position(|(n, _)| n == name).unwrap() as u32
         };
         let (name, path) = open(&mut Connecting::rejoin(dir.clone(), diff("Oni")));
@@ -965,7 +1032,7 @@ mod tests {
     #[test]
     fn a_file_named_outside_the_set_or_arriving_broken_ends_the_join() {
         let (dir, _) = host_dir();
-        let d = HostSet::read(&dir).unwrap().descriptor();
+        let d = HostSet::read(&dir, None).unwrap().descriptor();
         let mut s = state(&d);
         s.assets[0].name = "../../evil.dll".into();
         let mut c = Connecting::guest(temp("evil"));
@@ -992,7 +1059,7 @@ mod tests {
     #[test]
     fn a_piece_that_doesnt_come_is_asked_for_again() {
         let (dir, _) = host_dir();
-        let d = HostSet::read(&dir).unwrap().descriptor();
+        let d = HostSet::read(&dir, None).unwrap().descriptor();
         let mut c = Connecting::guest(temp("again"));
         c.take(joined(2, 2, Vec::new())).unwrap();
         let first = c.take(down(MapDown::State(state(&d)))).unwrap();
@@ -1034,12 +1101,12 @@ mod tests {
     #[test]
     fn a_tko_only_set_opens_a_session_and_reaches_the_guest_as_a_tko() {
         let dir = tko_dir();
-        let set = HostSet::read(&dir).expect("a .tko is a difficulty");
+        let set = HostSet::read(&dir, None).expect("a .tko is a difficulty");
         let d = set.descriptor();
         assert_eq!(d.diffs, vec!["Oni".to_string()]);
         assert_eq!(d.assets.len(), 1, "the chart is not sent as a file");
         let snapshot = host_snapshot(&set.charts).unwrap();
-        let mut host = Connecting::host(set);
+        let mut host = Connecting::host(set, None);
         host.take(joined(1, 1, Vec::new())).unwrap();
         let mut s = state(&d);
         s.documents.truncate(1);
@@ -1080,6 +1147,89 @@ mod tests {
     }
 
     #[test]
+    fn rejoining_a_plain_difficulty_does_not_open_the_local_tko_of_the_same_name() {
+        let dir = tko_dir();
+        let tko = dir.join("Artist - Song (host) [Oni].tko");
+        let before = std::fs::read(&tko).unwrap();
+        let set = HostSet::read(&dir, None).unwrap();
+        let mut state = state(&set.descriptor());
+        state.documents.truncate(1);
+        let backup = "Artist - Song (host) [Oni].tko.bak";
+        state.assets.push(AssetRef {
+            name: backup.into(),
+            sha256: sha256_hex(b"stale backup"),
+            size: b"stale backup".len() as u64,
+        });
+        std::fs::write(dir.join(backup), &before).unwrap();
+        let mut c = Connecting::rejoin(dir.clone(), 0);
+        c.take(joined(1, 1, Vec::new())).unwrap();
+        assert!(c.take(down(MapDown::State(state))).unwrap().is_empty());
+        assert_eq!(std::fs::read(dir.join(backup)).unwrap(), before);
+        let snap = host_snapshot(&[("Oni".into(), MAP.into())]).unwrap();
+        for line in snapshot_lines(0, &snap) {
+            if let MapUp::Snapshot {
+                seq,
+                part,
+                parts,
+                data,
+            } = line
+            {
+                c.take(down(MapDown::Snapshot {
+                    seq,
+                    part,
+                    parts,
+                    data,
+                }))
+                .unwrap();
+            }
+        }
+        let ready = c.ready().unwrap().unwrap();
+        assert_eq!(ready.path, dir.join("Artist - Song [Oni].osu"));
+        assert_eq!(std::fs::read(tko).unwrap(), before);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn collab_prefers_the_exact_solo_tko_and_does_not_upload_backups() {
+        use crate::editor::state::Editor;
+        let (dir, _) = host_dir();
+        let original = dir.join("Artist - Song (host) [Oni].osu");
+        let mut ed = Editor::open(original.clone()).unwrap();
+        let tko = ed.make_tko().unwrap();
+        std::fs::write(
+            dir.join("A.osu"),
+            MAP.replace("Version:Oni", "Version:Easy"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("private.tko.bak"), b"local").unwrap();
+        assert_eq!(charts_in(&dir, None).len(), 2);
+        assert_eq!(charts_in(&dir, Some(&original)).len(), 3);
+        let set = HostSet::read(&dir, Some(&tko)).unwrap();
+        let descriptor = set.descriptor();
+        assert_eq!(descriptor.diffs, ["Easy", "Oni (tko)"]);
+        assert_eq!(
+            descriptor
+                .assets
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["audio.mp3", "sb/star.png"]
+        );
+        let mut state = state(&descriptor);
+        for (doc, name) in state.documents.iter_mut().zip(&descriptor.diffs) {
+            doc.name.clone_from(name);
+        }
+        let mut c = Connecting::host(set, Some(&tko));
+        c.take(joined(1, 1, Vec::new())).unwrap();
+        c.take(down(MapDown::State(state))).unwrap();
+        c.take(down(MapDown::SnapshotWanted { seq: 0 })).unwrap();
+        let ready = c.ready().unwrap().unwrap();
+        assert_eq!(ready.open, 1);
+        assert_eq!(ready.path, tko);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_tko_made_from_an_osu_stands_for_that_difficulty() {
         let dir = tko_dir();
         let map = MAP.replace("Title:Test", "Artist:Artist\r\nTitle:Song");
@@ -1089,7 +1239,7 @@ mod tests {
             map.replace("Version:Oni", "Version:Kantan"),
         )
         .unwrap();
-        let charts = charts_in(&dir);
+        let charts = charts_in(&dir, None);
         let names: Vec<String> = charts
             .iter()
             .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())

@@ -433,19 +433,41 @@ impl Session {
     pub fn save_with_credits(&self, ed: &mut Editor) -> Result<usize, String> {
         self.credit(self.sync.open(), &mut ed.chart);
         let dir = ed.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let files = super::connect::charts_in(&dir);
+        let files = super::connect::chart_files(&dir);
+        self.backup_chart(&dir, &ed.path)?;
         let mut written = 0;
-        for (diff, name, chart) in self.sync.others() {
-            let mut chart = chart.clone();
+        for (diff, name, mut chart) in self.sync.others() {
             self.credit(diff, &mut chart);
             let path = self.diff_path(&dir, &files, name, &chart);
             if path == ed.path {
                 continue;
             }
+            self.backup_chart(&dir, &path)?;
             chart.save(&path, true)?;
             written += 1;
         }
         Ok(written)
+    }
+
+    fn backup_chart(&self, dir: &Path, path: &Path) -> Result<(), String> {
+        let Some(name) = path.file_name() else {
+            return Ok(());
+        };
+        let backup_dir = dir
+            .join(".collab-backup")
+            .join(self.state.session.to_string());
+        let backup = backup_dir.join(name);
+        if backup.is_file() {
+            return Ok(());
+        }
+        let previous = match std::fs::read(path) {
+            Ok(previous) => previous,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        std::fs::create_dir_all(&backup_dir)
+            .map_err(|e| format!("{}: {e}", backup_dir.display()))?;
+        super::super::chart::write_atomic(&backup, &previous)
     }
 
     /// Where a difficulty of the session (`name`, its chart `chart`) is kept in the set's

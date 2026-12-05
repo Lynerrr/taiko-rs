@@ -184,7 +184,7 @@ mod tests {
         let g = e.gimmick().unwrap();
         assert!(g.is_above(first));
         // Saved with the map and read back.
-        let text = e.chart.to_text();
+        let text = e.chart.to_text().unwrap();
         let back = Chart::parse_tko(&text).unwrap();
         assert!(back.gimmick.as_ref().unwrap().is_above(first));
         // Moved, they stay over the effects where they went.
@@ -205,10 +205,10 @@ mod tests {
     fn fakes_leave_the_chart_for_the_gimmick_and_come_back() {
         let mut e = tko();
         let hits = |text: &str| crate::beatmap::from_text(text).unwrap().notes.len();
-        let real = hits(&e.chart.to_text());
+        let real = hits(&e.chart.to_text().unwrap());
         pick(&mut e, 2);
         assert_eq!(e.toggle_fake().unwrap(), (2, true));
-        let text = e.chart.to_text();
+        let text = e.chart.to_text().unwrap();
         // Out of the hit objects, into the gimmick, and drawn by the game as fakes.
         let map = crate::beatmap::from_text(&text).unwrap();
         assert_eq!(map.notes.len(), real - 2);
@@ -220,12 +220,12 @@ mod tests {
         let back = Chart::parse_tko(&text).unwrap();
         assert_eq!(back.objects.iter().filter(|o| o.fake).count(), 2);
         assert!(back.gimmick.as_ref().unwrap().fakes.is_empty());
-        assert_eq!(back.to_text(), text, "read and written unchanged");
+        assert_eq!(back.to_text().unwrap(), text, "read and written unchanged");
         // Toggled again they are real, and undo brings the fakes back.
         assert_eq!(e.toggle_fake().unwrap(), (2, false));
-        assert_eq!(hits(&e.chart.to_text()), real);
+        assert_eq!(hits(&e.chart.to_text().unwrap()), real);
         assert!(e.undo());
-        assert_eq!(hits(&e.chart.to_text()), real - 2);
+        assert_eq!(hits(&e.chart.to_text().unwrap()), real - 2);
     }
 
     #[test]
@@ -235,7 +235,7 @@ mod tests {
         let n = e.add_fake_copies(0.5).unwrap();
         assert!(n >= 1);
         assert!(e.selected().iter().all(|o| o.fake));
-        let map = crate::beatmap::from_text(&e.chart.to_text()).unwrap();
+        let map = crate::beatmap::from_text(&e.chart.to_text().unwrap()).unwrap();
         assert_eq!(map.fakes.len(), n);
         // A plain .osu has nowhere to keep them.
         let mut plain = Editor::new(Chart::parse(MAP), std::path::PathBuf::from("a.osu"));
@@ -278,7 +278,7 @@ mod tests {
         );
         assert!(e.selection.is_empty());
         // Half a beat after each note is another note here, so no fake fits.
-        let map = crate::beatmap::from_text(&e.chart.to_text()).unwrap();
+        let map = crate::beatmap::from_text(&e.chart.to_text().unwrap()).unwrap();
         assert_eq!(map.notes.len(), 32);
         // Without notes there is nothing to show it on.
         let mut empty = tko();
@@ -297,7 +297,7 @@ mod tests {
         let on_it = |e: &Editor| e.chart.objects.iter().filter(|o| o.time == note).count();
         assert_eq!(on_it(&e), 6);
         // Saved and read back, every one of them is still there.
-        let back = Chart::parse_tko(&e.chart.to_text()).unwrap();
+        let back = Chart::parse_tko(&e.chart.to_text().unwrap()).unwrap();
         assert_eq!(back.objects.iter().filter(|o| o.time == note).count(), 6);
         // Fakes dragged elsewhere and back onto the stack go; the note never onto another note.
         let fakes: Vec<u64> = e

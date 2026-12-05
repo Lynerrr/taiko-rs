@@ -228,7 +228,9 @@ impl Cmd {
     /// One line on what it does, for the tooltip.
     pub fn about(self) -> &'static str {
         match self {
-            Cmd::Save => "Writes the map. The first save keeps a .bak of the original.",
+            Cmd::Save => {
+                "Writes the map and keeps a .bak (original for .osu, previous version for .tko)."
+            }
             Cmd::Revert => "Throws away every change since the last save.",
             Cmd::SongSetup => {
                 "Artist, title, mapper, difficulty name, source and tags, and HP drain, accuracy (OD) and base SV."
