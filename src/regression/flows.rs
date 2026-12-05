@@ -109,6 +109,43 @@ fn tapping_intro_skip_jumps_without_hitting_the_drum() {
     );
 }
 
+/// Space holds a replay or autoplay instead of skipping its intro, so neither says it skips;
+/// a live play of the same map does.
+#[test]
+fn a_replay_or_autoplay_never_says_space_skips_its_intro() {
+    let mut chart = maps::basics();
+    chart.objects = vec![maps::Obj::Don(8_000), maps::Obj::Kat(9_000)];
+    let (mut s, songs, mut now) = client("replay-intro-prompt", vec![chart]);
+    const PROMPT: &str = "SPACE to skip intro";
+    start_selected(&mut s, &mut now);
+    now += FRAME;
+    assert!(shows(&frame(&mut s, now), PROMPT), "a live play offers it");
+
+    let (file, _) = saved_replay(&songs, scores::new_version());
+    s.scene = SongSelect::scene();
+    s.play = None;
+    s.watch_replay(&file);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    now += FRAME;
+    let c = frame(&mut s, now);
+    assert!(harness::game(&s).unwrap().can_skip(), "still in its intro");
+    assert!(!shows(&c, PROMPT), "a replay doesn't offer it");
+    press(&mut s, KeyCode::Space, now);
+    assert!(
+        harness::game(&s).unwrap().can_skip(),
+        "Space held the replay, it didn't skip"
+    );
+
+    s.scene = SongSelect::scene();
+    s.play = None;
+    s.cfg.mods = Mods::parse("AT");
+    start_selected(&mut s, &mut now);
+    now += FRAME;
+    let c = frame(&mut s, now);
+    assert!(harness::game(&s).unwrap().can_skip());
+    assert!(!shows(&c, PROMPT), "autoplay doesn't offer it");
+}
+
 #[test]
 fn picture_copies_made_ahead_wait_while_a_map_is_played() {
     // Song select's cards make copies of every set's picture in the background, and its hasher

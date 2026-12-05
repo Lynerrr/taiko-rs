@@ -538,6 +538,7 @@ impl Screen for PlayScreen {
         // Offset advice is for live play (and its line would sit on the replay timeline).
         game.view.show_offset_hint =
             state.cfg.show_offset_hint && state.cfg.show_map_info && !watching;
+        game.view.replaying = watching;
         game.view.offset_key = state
             .cfg
             .hotkeys
