@@ -247,6 +247,76 @@ fn failed_download_play_advances_without_sending_skip() {
 }
 
 #[test]
+fn online_journey_uses_the_recommended_file_instead_of_an_old_local_difficulty() {
+    let songs = Songs::new("journey-current-file", &maps::all()[..1]);
+    let current = std::fs::read_to_string(&songs.paths[0])
+        .unwrap()
+        .replace("BeatmapSetID:-1", "BeatmapSetID:991130");
+    std::fs::write(&songs.paths[0], format!("{current}\n// older file\n")).unwrap();
+    let mut recommended = item("Verified Journey", maps::all()[0].name, 991130);
+    recommended.md5 = download::md5_hex(current.as_bytes());
+    recommended.map_hash = Some(net::map_hash(current.as_bytes()));
+    let folder = config::journey_cache_dir().join("991130 Artist - Verified Journey");
+    std::fs::create_dir_all(&folder).unwrap();
+    let current_path = folder.join("current.osu");
+    std::fs::write(&current_path, &current).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let reply = online::Reply::Journey(online::JourneyBatch {
+        needs_level: false,
+        comfort_stars: 5.0,
+        items: vec![recommended.clone()],
+        ..Default::default()
+    });
+    let server = std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = String::new();
+            if BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut request)
+                .is_ok()
+                && request.contains("JourneyNext")
+            {
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+                break;
+            }
+        }
+    });
+
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    s.cfg.online_server = address.to_string();
+    s.cfg.online_token = "tok".into();
+    s.journey_supported = true;
+    s.click(hit::Hit::JourneyButton, None);
+    frames_until(&mut s, &mut now, |s| {
+        s.journey.current().is_some_and(|q| q.source.is_ready())
+    });
+    server.join().unwrap();
+    assert!(s.journey.current().unwrap().source.is_ready());
+    press(&mut s, KeyCode::Enter, now);
+    let playing = s.scene.screen().unwrap().map_entry().unwrap();
+    assert_eq!(
+        s.library[playing].path, current_path,
+        "the same set and difficulty name cannot substitute an older file"
+    );
+    assert_eq!(
+        download::md5_hex(&std::fs::read(&s.library[playing].path).unwrap()),
+        recommended.md5
+    );
+    assert!(
+        songs.paths[0].is_file(),
+        "the player's old copy is preserved"
+    );
+    s.journey.stop();
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn journey_config_defaults_to_own_folder_and_round_trips() {
     let mut cfg = Config::default();
     assert_eq!(cfg.journey_save_to, JourneySaveTo::Own);
@@ -343,11 +413,14 @@ fn cached_set(
     for (file, v) in maps {
         std::fs::write(folder.join(file), chart_as(src, title, v)).unwrap();
     }
-    let entry = crate::journey::pick_difficulty(
-        crate::journey::scan_single_folder(&folder),
-        &item(title, version, 1),
-    )
-    .expect("the difficulty asked for");
+    let target = maps.iter().find(|(_, v)| *v == version).unwrap().0;
+    let bytes = std::fs::read(folder.join(target)).unwrap();
+    let mut requested = item(title, version, 1);
+    requested.md5 = download::md5_hex(&bytes);
+    requested.map_hash = Some(net::map_hash(&bytes));
+    let entry =
+        crate::journey::pick_difficulty(crate::journey::scan_single_folder(&folder), &requested)
+            .expect("the difficulty asked for");
     (folder, entry)
 }
 
@@ -1098,6 +1171,7 @@ fn journey_level_picker_offers_auto_and_esc_returns_to_active_card() {
     let local_hash = beatmap::map_hash(&std::fs::read(&songs.paths[0]).unwrap());
     let mut local_item = item("Auto Test", "Oni", 8400);
     local_item.map_hash = Some(local_hash);
+    local_item.md5 = download::md5_hex(&std::fs::read(&songs.paths[0]).unwrap());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1417,6 +1491,7 @@ fn journey_settings_ask_the_server_for_a_focus_and_a_chill_session() {
     let local_hash = beatmap::map_hash(&std::fs::read(&songs.paths[0]).unwrap());
     let mut local_item = item("Settings Test", "Oni", 8500);
     local_item.map_hash = Some(local_hash);
+    local_item.md5 = download::md5_hex(&std::fs::read(&songs.paths[0]).unwrap());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
