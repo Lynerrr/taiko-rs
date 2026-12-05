@@ -144,6 +144,7 @@ impl Screen for MarathonScreen {
             KeyCode::Tab => {
                 self.drop_load(state);
                 if state.journey_skip_quiet(0.0) {
+                    self.go_now = false;
                     self.entered = None;
                 }
             }
@@ -1534,9 +1535,9 @@ impl State {
             return;
         };
         m.end(MarathonEnd::Quit, Instant::now());
+        self.stop_audio();
         if self.journey.in_play {
             self.report_smoothness();
-            self.stop_audio();
             self.journey.in_play = false;
             self.journey.playing_cached = None;
         }

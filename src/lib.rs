@@ -858,6 +858,7 @@ struct State {
     touch_used: bool,
     /// The key being handled is a touch column's hit, not a keyboard's.
     touch_drum_key: bool,
+    pad_drum: Option<usize>,
     /// The finger acting as the mouse (menus).
     touch_mouse: Option<u64>,
     /// When each touch column was last hit (for its flash).
@@ -1551,6 +1552,14 @@ impl State {
             let _ = tx.send(result);
         });
         (rx, rate.map_or(48000.0, |r| r as f64))
+    }
+
+    fn drum_slot(&self, code: KeyCode) -> Option<usize> {
+        if code == config::NO_KEY {
+            self.pad_drum
+        } else {
+            self.cfg.keys.iter().position(|&key| key == code)
+        }
     }
 
     fn chord(&self, key: KeyCode) -> keys::Chord {
@@ -6716,8 +6725,8 @@ impl State {
 
     pub(crate) fn key_released_at(&mut self, code: KeyCode, now: Instant) {
         if self.scene.is_play()
+            && let Some(k) = self.drum_slot(code)
             && let Some(game) = self.play.as_deref_mut()
-            && let Some(k) = self.cfg.keys.iter().position(|&k| k == code)
         {
             game.release(k, now, self.play_offset);
         }
@@ -13722,7 +13731,7 @@ impl State {
         if !self.cfg.drum_menus || self.chord(code).modified() {
             return None;
         }
-        let drum = self.cfg.keys.iter().position(|&k| k == code)?;
+        let drum = self.drum_slot(code)?;
         let paused = self.scene.is_play()
             && self
                 .game()
@@ -13943,16 +13952,16 @@ impl State {
                 .cfg
                 .preset_keys
                 .iter()
-                .position(|&k| k == self.chord(code))
+                .position(|&k| k.key != config::NO_KEY && k == self.chord(code))
         {
             self.cycle_preset(if i == 0 { -1 } else { 1 });
             return;
         }
         // A drum hit goes straight to the game, the busiest key there is: no screen in between.
         if self.scene.is_play()
+            && let Some(k) = self.drum_slot(code)
             && let Some(game) = self.play.as_deref_mut()
             && game.paused().is_none()
-            && let Some(k) = self.cfg.keys.iter().position(|&k| k == code)
         {
             if !repeat && game.replay().is_none() {
                 game.note_device(if self.touch_drum_key {

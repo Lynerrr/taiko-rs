@@ -1516,6 +1516,7 @@ impl State {
             want_size: None,
             touch_used: false,
             touch_drum_key: false,
+            pad_drum: None,
             touch_mouse: None,
             touch_flash: [None; 4],
             surface_swap: None,
