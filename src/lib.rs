@@ -12072,7 +12072,10 @@ impl State {
                 self.admin_command(text.trim());
             }
             KeyCode::Enter | KeyCode::NumpadEnter if row == Row::AdminInput => {
-                if !self.social.input.trim().is_empty() {
+                let text = self.social.input.trim().to_string();
+                if text.starts_with('/') {
+                    self.admin_command(&text);
+                } else if !text.is_empty() {
                     self.toast("admin commands start with / (/help lists them)".into());
                 }
             }
@@ -12096,6 +12099,28 @@ impl State {
                             return;
                         }
                     }
+                }
+                let sends =
+                    row == Row::Global || (talking && matches!(row, Row::Friend(_) | Row::Lobby));
+                // A mistyped command stays in the box instead of going out as a message.
+                if sends && let Some(word) = admin::command_word(&text) {
+                    let hint = if self.admin {
+                        tr!(
+                            "no such command: {word} (/help lists them)",
+                            "そのコマンドはありません: {word} (/help で一覧)",
+                            "нет такой команды: {word} (список: /help)";
+                            [] [word]
+                        )
+                    } else {
+                        tr!(
+                            "no such command: {word} (the chat has /np and /shot)",
+                            "そのコマンドはありません: {word} (チャットでは /np と /shot が使えます)",
+                            "нет такой команды: {word} (в чате есть /np и /shot)";
+                            [] [word]
+                        )
+                    };
+                    self.toast(hint);
+                    return;
                 }
                 match row {
                     Row::Friend(_) | Row::Lobby if !talking => self.social.open_conversation(),
@@ -12388,16 +12413,13 @@ impl State {
                 self.social.set_tab(social::Tab::Admin);
                 self.social.info = Some((
                     "admin commands".into(),
-                    admin::HELP
-                        .split(" /")
-                        .map(|c| {
-                            if c.starts_with('/') {
-                                c.to_string()
-                            } else {
-                                format!("/{c}")
-                            }
-                        })
-                        .collect(),
+                    social::pack(admin::HELP.split(" /").map(|c| {
+                        if c.starts_with('/') {
+                            c.to_string()
+                        } else {
+                            format!("/{c}")
+                        }
+                    })),
                 ));
             }
             Err(e) => self.toast(e),

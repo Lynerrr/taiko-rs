@@ -14,6 +14,7 @@ use std::sync::mpsc;
 /// requests it made.
 struct AdminServer {
     address: String,
+    admin: bool,
     ups: mpsc::Receiver<Up>,
     requests: mpsc::Receiver<Request>,
 }
@@ -21,6 +22,11 @@ struct AdminServer {
 /// A server that answers every account check and social link as the admin "mod", the loved and
 /// EPIC lists as empty, and every other request with an error, keeping it.
 fn admin_server() -> AdminServer {
+    scripted_server(true)
+}
+
+/// `admin_server`, its account an admin's or not.
+fn scripted_server(admin: bool) -> AdminServer {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (tx, ups) = mpsc::channel::<Up>();
@@ -44,7 +50,7 @@ fn admin_server() -> AdminServer {
                         name: "mod".into(),
                         token: "t".into(),
                         nominator: false,
-                        admin: true,
+                        admin,
                         email: Some(true),
                         features: Vec::new(),
                         terms: crate::terms::VERSION,
@@ -79,12 +85,13 @@ fn admin_server() -> AdminServer {
     });
     AdminServer {
         address,
+        admin,
         ups,
         requests,
     }
 }
 
-/// A game logged in as the admin on `server`, its F9 panel open on `tab`.
+/// A game logged in on `server` (as an admin when it says so), its F9 panel open on `tab`.
 fn admin_game(server: &AdminServer, tab: Tab) -> (State, Instant) {
     admin_game_on(server, tab, Vec::new())
 }
@@ -99,9 +106,10 @@ fn admin_game_on(server: &AdminServer, tab: Tab, library: Vec<Entry>) -> (State,
     let mut s = state_with(cfg, library);
     let mut now = Instant::now();
     ready(&mut s, &mut now);
+    let admin = server.admin;
     assert!(
-        wait_for(&mut s, &mut now, |s| s.admin && s.social.connected),
-        "the game logs in as an admin"
+        wait_for(&mut s, &mut now, |s| s.admin == admin && s.social.connected),
+        "the game logs in"
     );
     s.open_social();
     s.social.set_tab(tab);
@@ -591,4 +599,63 @@ fn loving_a_map_from_the_song_menu_asks_first() {
         }) => assert_eq!(version, Some(s.library[i].meta.version.clone())),
         other => panic!("the server heard {other:?}"),
     }
+}
+/// The next line the game sends to the global chat, drawing frames meanwhile.
+fn next_chat(server: &AdminServer, s: &mut State, now: &mut Instant) -> Option<String> {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        while let Ok(up) = server.ups.try_recv() {
+            if let Up::GlobalChat(text) = up {
+                return Some(text);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        *now += Duration::from_millis(16);
+        frame(s, *now);
+    }
+    None
+}
+
+/// A mistyped /command in the global chat isn't sent as a message, for an admin or anyone: it
+/// stays in the box with a hint, and the next real line is the first the chat gets.
+#[test]
+fn a_mistyped_command_stays_out_of_the_chat() {
+    for admin in [true, false] {
+        let server = scripted_server(admin);
+        let (mut s, mut now) = admin_game(&server, Tab::Chat);
+        s.social.cursor = 0;
+        type_text(&mut s, "/bna troll", now);
+        press(&mut s, KeyCode::Enter, now);
+        let hint = s.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        assert!(hint.contains("no such command: /bna"), "{hint}");
+        assert_eq!(s.social.input, "/bna troll", "kept to be put right");
+        s.social.input.clear();
+        type_text(&mut s, "hello", now);
+        press(&mut s, KeyCode::Enter, now);
+        assert_eq!(
+            next_chat(&server, &mut s, &mut now).as_deref(),
+            Some("hello"),
+            "admin {admin}: the typo never reached the chat"
+        );
+    }
+}
+
+/// /help shows every admin command, /overview included, none cut off.
+#[test]
+fn help_shows_every_admin_command() {
+    let server = admin_server();
+    let (mut s, now) = admin_game(&server, Tab::Admin);
+    run_command(&mut s, "/help", now);
+    let c = frame(&mut s, now);
+    let shown: String = c.texts.iter().map(|(_, t)| format!("{t} ")).collect();
+    for command in admin::HELP
+        .split_whitespace()
+        .filter(|w| w.starts_with('/'))
+    {
+        assert!(
+            shown.split_whitespace().any(|w| w == command),
+            "/help leaves out {command}"
+        );
+    }
+    assert!(shown.contains("/overview"));
 }

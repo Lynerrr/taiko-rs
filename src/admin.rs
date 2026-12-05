@@ -15,33 +15,43 @@ pub enum Command {
 }
 
 /// The commands, for /help.
-pub const HELP: &str = "/ban /unban /kick /mute name 30m|2h|1d /unmute /rename old new /nominator name on|off /rmpfp /purge /lookup /watch /announce text /delplay id /delboard [map hash] /pp id value|reset /roomkick room name /closeroom room";
+pub const HELP: &str = "/ban /unban /kick /mute name 30m|2h|1d /unmute /rename old new /nominator name on|off /rmpfp /purge /lookup /watch /announce text /delplay id /delboard [map hash] /pp id value|reset /roomkick room name /closeroom room /overview";
+
+/// Every command `parse` knows.
+const COMMANDS: [&str; 19] = [
+    "/ban",
+    "/unban",
+    "/kick",
+    "/mute",
+    "/unmute",
+    "/rename",
+    "/nominator",
+    "/rmpfp",
+    "/purge",
+    "/lookup",
+    "/watch",
+    "/announce",
+    "/delplay",
+    "/delboard",
+    "/pp",
+    "/roomkick",
+    "/closeroom",
+    "/overview",
+    "/help",
+];
 
 /// Whether `text` is meant as an admin command (else it's a chat line, `/np` included).
 pub fn is_command(text: &str) -> bool {
     let word = text.split_whitespace().next().unwrap_or("");
-    matches!(
-        word.to_ascii_lowercase().as_str(),
-        "/ban"
-            | "/unban"
-            | "/kick"
-            | "/mute"
-            | "/unmute"
-            | "/rename"
-            | "/nominator"
-            | "/rmpfp"
-            | "/purge"
-            | "/lookup"
-            | "/watch"
-            | "/announce"
-            | "/delplay"
-            | "/delboard"
-            | "/pp"
-            | "/roomkick"
-            | "/closeroom"
-            | "/overview"
-            | "/help"
-    )
+    COMMANDS.contains(&word.to_ascii_lowercase().as_str())
+}
+
+/// The command a chat line starts with ("/bna troll": "/bna"), known or not; None for text
+/// that only starts with a slash ("/o\", "/ hi", "/5").
+pub fn command_word(text: &str) -> Option<&str> {
+    let word = text.split_whitespace().next()?;
+    let name = word.strip_prefix('/')?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())).then_some(word)
 }
 
 /// A switch's word: on/off, true/false, yes/no or 1/0 (None: none of them).
@@ -373,6 +383,30 @@ mod tests {
     fn only_admin_commands_are_taken_from_chat() {
         assert!(is_command("/ban troll") && is_command("  /help"));
         assert!(!is_command("/np") && !is_command("hello /ban") && !is_command(""));
+    }
+
+    #[test]
+    fn help_lists_every_command() {
+        let listed: Vec<&str> = HELP
+            .split_whitespace()
+            .filter(|w| w.starts_with('/'))
+            .collect();
+        for command in COMMANDS.iter().filter(|&&c| c != "/help") {
+            assert!(listed.contains(command), "/help leaves out {command}");
+            assert!(
+                !matches!(parse(command), Err(e) if e.starts_with("no such command")),
+                "{command} parses"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slash_word_is_a_command_but_a_slash_face_is_not() {
+        assert_eq!(command_word("/bna troll"), Some("/bna"));
+        assert_eq!(command_word("  /Hello"), Some("/Hello"));
+        for text in ["/o\\", "/ hi", "/5", "hi /ban", "", "/"] {
+            assert_eq!(command_word(text), None, "{text}");
+        }
     }
 
     #[test]

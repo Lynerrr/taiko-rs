@@ -339,6 +339,24 @@ pub fn key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
+/// `items` side by side, as many to a line as fit in the admin tab's box over its list.
+pub fn pack(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    const GAP: &str = "   ";
+    let px = |s: &str| s.chars().map(crate::font::advance).sum::<usize>();
+    let width = banner_width() * crate::font::advance(' ');
+    let mut lines: Vec<String> = Vec::new();
+    for item in items {
+        match lines.last_mut() {
+            Some(line) if px(line) + px(GAP) + px(&item) <= width => {
+                line.push_str(GAP);
+                line.push_str(&item);
+            }
+            _ => lines.push(item),
+        }
+    }
+    lines
+}
+
 /// Splits `text` into lines at most `width` Latin characters wide (a Japanese one is 4/3 of
 /// one), at spaces where possible.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -1710,11 +1728,22 @@ pub fn draw(
             // A lookup, or the commands, over the list.
             if let Some((title, lines)) = &s.info {
                 let lh = Canvas::text_height(6.5) + 3.0;
-                let shown: Vec<String> = lines
-                    .iter()
-                    .flat_map(|l| wrap(l, banner_width()))
-                    .take(10)
-                    .collect();
+                let mut shown: Vec<String> =
+                    lines.iter().flat_map(|l| wrap(l, banner_width())).collect();
+                // As many as leave a few rows of the list showing under it.
+                let room = ((bottom - top - Canvas::text_height(7.0) - 9.0 - 80.0) / lh)
+                    .floor()
+                    .max(1.0) as usize;
+                if shown.len() > room {
+                    let more = shown.len() + 1 - room;
+                    shown.truncate(room - 1);
+                    shown.push(tr!(
+                        "... and {more} more",
+                        "…ほか {more} 行",
+                        "… и ещё {more}";
+                        [] [more]
+                    ));
+                }
                 let h = Canvas::text_height(7.0) + 9.0 + shown.len() as f32 * lh;
                 c.round_rect(
                     [inner, top],
