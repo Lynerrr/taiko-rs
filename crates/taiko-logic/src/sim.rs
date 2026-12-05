@@ -2923,14 +2923,16 @@ impl Game {
             }
         }
 
-        // An active swell (the earliest, one at a time) takes every hit alternated centre/rim and
-        // swallows the rest, except one that hits a note under it: that one goes on to the note,
-        // and counts for the swell too if it swaps colour (owner, 2026-10-28).
+        // An active swell (the earliest, one at a time) takes every hit alternated centre/rim
+        // (Tatsujin: any hit) and swallows the rest, except one that hits a note under it: that
+        // one goes on to the note, and counts for the swell too if it swaps colour (owner,
+        // 2026-10-28).
         if let Some(i) = self.find_active(t, Kind::Swell) {
             let to_note = self.note_under_swell(t, Some(kat)).is_some();
             let required = self.map.notes[i].required_hits;
+            let any_hit = self.mods.has(Mod::Tatsujin);
             let st = &mut self.state[i];
-            if st.last_was_kat != Some(kat) {
+            if any_hit || st.last_was_kat != Some(kat) {
                 st.last_was_kat = Some(kat);
                 st.hits += 1;
                 let done = st.hits >= required;
@@ -2996,14 +2998,27 @@ impl Game {
 
         if let Some(i) = self.find_active(t, Kind::Roll) {
             let n = &self.map.notes[i];
-            let k = ((t - n.time) / n.tick_spacing).round().max(0.0) as usize;
-            if let Some(tick) = self.state[i].ticks.get_mut(k)
-                && !*tick
-            {
-                *tick = true;
+            let (big, spacing) = (n.big, n.tick_spacing);
+            // Tatsujin: Taiko no Tatsujin's renbu counts every hit, however fast they come. The
+            // bar fills with them from its head, so a quick mash doesn't leave ticks behind.
+            let tatsujin = self.mods.has(Mod::Tatsujin) && !n.tiny && spacing > 0.0;
+            let tick = if tatsujin {
+                self.state[i].ticks.iter().position(|&hit| !hit)
+            } else {
+                let k = ((t - n.time) / spacing).round().max(0.0) as usize;
+                self.state[i]
+                    .ticks
+                    .get(k)
+                    .is_some_and(|hit| !hit)
+                    .then_some(k)
+            };
+            if let Some(k) = tick {
+                self.state[i].ticks[k] = true;
+            }
+            if tick.is_some() || tatsujin {
                 self.stats.roll_ticks += 1;
-                let points = if n.big { 200.0 } else { 100.0 };
-                let bonus = if n.big {
+                let points = if big { 200.0 } else { 100.0 };
+                let bonus = if big {
                     LAZER_BIG_ROLL_TICK
                 } else {
                     LAZER_ROLL_TICK

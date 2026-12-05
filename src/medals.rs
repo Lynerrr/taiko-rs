@@ -663,8 +663,8 @@ fn overview(c: &mut Canvas, v: &MedalsView, x: f32, top: f32, w: f32, bottom: f3
 }
 
 /// Whether a mod has a tile in the collection: the server's list (`medal_list::GROUPS`), which
-/// leaves out the ones that play for you, Maze, Tact (newer than its medals) and OD Override
-/// (its plays aren't saved).
+/// leaves out the ones that play for you, Maze, Tact and Tatsujin (newer than its medals) and
+/// OD Override (its plays aren't saved).
 fn in_collection(m: &crate::mods::Mod) -> bool {
     !matches!(
         m,
@@ -672,6 +672,7 @@ fn in_collection(m: &crate::mods::Mod) -> bool {
             | crate::mods::Mod::Relax
             | crate::mods::Mod::Maze
             | crate::mods::Mod::Tact
+            | crate::mods::Mod::Tatsujin
             | crate::mods::Mod::OdOverride
     )
 }
@@ -696,7 +697,7 @@ fn tiles(c: &mut Canvas, v: &MedalsView, x: f32, top: f32, w: f32) {
             ),
         ),
     );
-    // Autoplay and Relax never count; Tact isn't in the server's collection (yet).
+    // Autoplay and Relax never count; Tact and Tatsujin aren't in the server's collection yet.
     for (row, (_, colour, mods)) in crate::mods::GROUPS.iter().enumerate() {
         for (col, m) in mods.iter().filter(|m| in_collection(m)).enumerate() {
             let (tx, ty) = (

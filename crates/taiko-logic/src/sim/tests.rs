@@ -264,6 +264,67 @@ fn alternate_lets_either_hand_follow_finishers_drumrolls_and_swells() {
 }
 
 #[test]
+fn tatsujin_mashes_drumrolls_and_dendens_like_taiko_no_tatsujin() {
+    // A roll with nine 1/4 ticks from 500, then a denden of five hits from 2500.
+    let mut map = beatmap::calibration_map(500.0, 0, 4);
+    let base = map.notes[0].clone();
+    let at = |t: f64| beatmap::Note {
+        time: t,
+        end_time: t,
+        ..base.clone()
+    };
+    map.notes = vec![
+        at(0.0),
+        beatmap::Note {
+            kind: Kind::Roll,
+            end_time: 1500.0,
+            tick_spacing: 125.0,
+            ..at(500.0)
+        },
+        at(2000.0),
+        beatmap::Note {
+            kind: Kind::Swell,
+            end_time: 4500.0,
+            required_hits: 5,
+            ..at(2500.0)
+        },
+        at(5000.0),
+    ];
+    let mash = |g: &mut Game| {
+        g.press_time(1, 0.0, None);
+        // Four hits a tick: more than the roll has ticks.
+        for k in 0..34 {
+            g.press_time(1, 500.0 + 30.0 * k as f64, None);
+        }
+        g.press_time(1, 2000.0, None);
+        // The denden with one hand only.
+        for k in 0..5 {
+            g.press_time(1, 2600.0 + 100.0 * k as f64, None);
+        }
+        g.press_time(1, 5000.0, None);
+        g.set_time(7000.0);
+    };
+
+    let mut tatsujin = Game::with_mods(map.clone(), Arc::new(Silence), None, Mods::parse("TJ"));
+    mash(&mut tatsujin);
+    assert_eq!(tatsujin.stats.roll_ticks, 34);
+    assert!(tatsujin.state[1].ticks.iter().all(|&hit| hit));
+    assert_eq!(tatsujin.stats.swells, 1);
+    assert_eq!(
+        (tatsujin.stats.great, tatsujin.stats.miss),
+        (3, 0),
+        "the notes around them"
+    );
+
+    let mut plain = Game::with_mods(map, Arc::new(Silence), None, Mods::NONE);
+    mash(&mut plain);
+    // Without the mod: one hit per 1/4 tick, and a denden wants the other colour.
+    assert_eq!(plain.stats.roll_ticks, 9);
+    assert_eq!(plain.stats.swells, 0);
+    assert!(tatsujin.stats.score > plain.stats.score);
+}
+
+#[test]
 fn hp_passes_a_clean_play_and_fails_an_empty_one() {
     let mut g = modded("");
     play_all(&mut g, 0.0);

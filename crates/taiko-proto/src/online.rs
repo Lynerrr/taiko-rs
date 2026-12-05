@@ -583,9 +583,9 @@ pub const PP_VERSION: u32 = 4;
 /// From this one on, `NOTE_MODS` were worked out right.
 pub const NOTE_MODS_VERSION: u32 = 2;
 /// Mods that add nothing to pp by their multiplier: osu!'s the formula knows, and those that only
-/// change the speed or the notes.
-pub const NO_FACTOR_MODS: [&str; 12] = [
-    "EZ", "HD", "HR", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "HA",
+/// change the speed, the notes or how rolls and dendens score.
+pub const NO_FACTOR_MODS: [&str; 13] = [
+    "EZ", "HD", "HR", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "HA", "TJ",
 ];
 /// How many other mods can't reach the ceiling whatever they are.
 pub const MODS_BELOW_CAP: usize = 3;

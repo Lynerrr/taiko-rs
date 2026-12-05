@@ -107,6 +107,7 @@ pub enum Mod {
     Random,
     ConstantSpeed,
     Alternate,
+    Tatsujin,
     WindUp,
     WindDown,
     AllBig,
@@ -174,7 +175,7 @@ pub enum Mod {
 
 use Mod::*;
 
-pub const ALL: [Mod; 79] = [
+pub const ALL: [Mod; 80] = [
     Easy,
     NoFail,
     HalfTime,
@@ -255,6 +256,7 @@ pub const ALL: [Mod; 79] = [
     // Added later: a mod's place in this list is its bit (`Mod::bit`), so new ones go last.
     Tact,
     OdOverride,
+    Tatsujin,
 ];
 
 /// Each mod's place in `ALL`, by the mod's discriminant: `Mod::bit` without a search.
@@ -313,6 +315,7 @@ pub const GROUPS: [(&str, u32, &[Mod]); 8] = [
             Random,
             ConstantSpeed,
             Alternate,
+            Tatsujin,
             WindUp,
             WindDown,
             OdOverride,
@@ -416,6 +419,7 @@ impl Mod {
             Random => "RD",
             ConstantSpeed => "CS",
             Alternate => "AL",
+            Tatsujin => "TJ",
             WindUp => "WU",
             WindDown => "WD",
             AllBig => "AB",
@@ -500,6 +504,7 @@ impl Mod {
             Random => "Random",
             ConstantSpeed => "Constant Speed",
             Alternate => "Alternate",
+            Tatsujin => "Tatsujin",
             WindUp => "Wind Up",
             WindDown => "Wind Down",
             AllBig => "All Big",
@@ -586,6 +591,9 @@ impl Mod {
             Random => "Every note gets a random colour.",
             ConstantSpeed => "All notes scroll at one speed: no SV changes.",
             Alternate => "Hands must alternate; either may follow a finisher, drumroll or swell.",
+            Tatsujin => {
+                "Drumrolls count every hit and dendens take any hit, as in Taiko no Tatsujin."
+            }
             WindUp => "The song speeds up from 1.0x to 1.5x of your speed.",
             WindDown => "The song slows down from 1.0x to 0.75x of your speed.",
             AllBig => "Every don and kat is a big note.",
@@ -1665,7 +1673,8 @@ mod tests {
         assert!((0..5000).all(|seed| !Mods::shuffle(seed).has(Mod::OdOverride)));
         assert!(customizable(m).contains(&Mod::OdOverride));
         // Last in the list: every other mod keeps its bit.
-        assert_eq!(ALL[ALL.len() - 1], Mod::OdOverride);
-        assert_eq!(ALL[ALL.len() - 2], Mod::Tact);
+        assert_eq!(ALL[ALL.len() - 1], Mod::Tatsujin);
+        assert_eq!(ALL[ALL.len() - 2], Mod::OdOverride);
+        assert_eq!(ALL[ALL.len() - 3], Mod::Tact);
     }
 }

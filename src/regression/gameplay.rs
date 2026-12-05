@@ -144,6 +144,51 @@ fn every_mod_on_its_own() {
     assert_snapshot("gameplay-mods", &out);
 }
 
+/// Tatsujin: a masher's rolls count every hit and one hand clears a denden, as in Taiko no
+/// Tatsujin.
+#[test]
+fn tatsujin_makes_rolls_and_dendens_count_every_hit() {
+    use crate::beatmap::Kind;
+
+    let map = maps::rolls_and_swells().beatmap();
+    let mut presses = Vec::new();
+    for n in &map.notes {
+        match n.kind {
+            Kind::Don => presses.push((n.time, 1)),
+            Kind::Kat => presses.push((n.time, 0)),
+            Kind::Roll => {
+                let mut t = n.time;
+                while t <= n.end_time {
+                    presses.push((t, 1));
+                    t += 30.0;
+                }
+            }
+            Kind::Swell => {
+                let hits = n.required_hits.max(1);
+                for k in 0..hits {
+                    let t = n.time + (n.end_time - n.time) * (k as f64 + 0.5) / hits as f64;
+                    presses.push((t, 1));
+                }
+            }
+        }
+    }
+    presses.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let played = |mods: &[&str]| {
+        let r = replay(presses.clone(), mods, scores::new_version());
+        play_replay(&map, &r, 8.0)
+    };
+    let tatsujin = played(&["TJ"]);
+    let plain = played(&[]);
+    assert_eq!(tatsujin.stats().swells, 2);
+    assert_eq!(plain.stats().swells, 0);
+    assert!(tatsujin.stats().roll_ticks > plain.stats().roll_ticks);
+    assert!(tatsujin.stats().score > plain.stats().score);
+    let mut out = String::new();
+    let _ = writeln!(out, "tatsujin {}", summary(&tatsujin));
+    let _ = writeln!(out, "plain    {}", summary(&plain));
+    assert_snapshot("gameplay-tatsujin", &out);
+}
+
 #[test]
 fn mod_combinations() {
     let combos: [&[&str]; 14] = [

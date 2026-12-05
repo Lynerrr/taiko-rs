@@ -1,9 +1,9 @@
 shuffle(1) = HRAC
 shuffle(2) = WDBRSP
 shuffle(3) = WDBRSP
-shuffle(4) = HTALBRMC
-shuffle(5) = HTALBRMC
-shuffle(6) = NFDCHRRDSSTL
+shuffle(4) = HTRDBRMC
+shuffle(5) = HTRDBRMC
+shuffle(6) = DCHRSSTLTJ
 label HD,HR,DT,FL = HRDTHDFL
 config HD,HR,DT,FL = HR,DT,HD,FL
 replay HD,AB,BO,SH,CK,DR,AC = HDABACDRBOSHCK
