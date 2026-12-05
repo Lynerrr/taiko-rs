@@ -153,6 +153,116 @@ fn the_guide_over_the_preview_takes_the_pointer() {
 }
 
 #[test]
+fn modal_dialogs_block_clicks_and_wheel_turns_behind_them() {
+    let (mut s, _songs, mut now) = client("pointer-dialogs");
+    type ShowDialog = fn(&mut State, Instant);
+    let dialogs: [(&str, ShowDialog); 3] = [
+        ("quit", |s, _| s.quit_asked = true),
+        ("crash", |s, _| s.crash = Some("test report".into())),
+        ("support", |s, now| {
+            s.support = Some(support::Note::open_from(
+                "http://127.0.0.1:9/supporters".into(),
+                "http://127.0.0.1:9/goal".into(),
+                now,
+            ));
+        }),
+    ];
+    for (name, show) in dialogs {
+        let hits = next_frame(&mut s, &mut now);
+        let (bx, _) = box_and_graph(hits);
+        let outside_buttons = (bx[0] + 4.0, bx[1] + 4.0);
+        assert_eq!(
+            top(hits, outside_buttons.0, outside_buttons.1),
+            Some(Hit::Preview)
+        );
+        show(&mut s, now);
+        let hits = next_frame(&mut s, &mut now);
+        assert_eq!(
+            top(hits, outside_buttons.0, outside_buttons.1),
+            Some(Hit::Overlay),
+            "{name}: the dialog covers the preview",
+        );
+        point(&mut s, outside_buttons);
+        click(&mut s);
+        assert_eq!(scene_name(&s), "Select", "{name}: no fullscreen preview");
+        s.modifiers_alt = true;
+        s.wheel(1);
+        assert_eq!(s.cfg.master_volume, 0.0, "{name}: the wheel is blocked");
+        s.modifiers_alt = false;
+        press(&mut s, KeyCode::Escape, now);
+        assert!(!s.quit_asked && s.crash.is_none() && s.support.is_none());
+    }
+}
+
+#[test]
+fn the_top_overlay_takes_the_buttons_wheel_and_keys_first() {
+    let (mut s, _songs, mut now) = client("pointer-layer-order");
+    s.cfg.guide_seen = true;
+    s.open_social();
+    s.social.typing = true;
+    s.guide.page = Some(0);
+    let hits = next_frame(&mut s, &mut now);
+    let [x, y, w, _] = social::panel_rect(WIDTH);
+    let under_guide = (x + w - 1.0, y + 1.0);
+    assert_eq!(top(hits, under_guide.0, under_guide.1), Some(Hit::Overlay));
+    point(&mut s, under_guide);
+    click(&mut s);
+    assert!(
+        s.social.open && s.social.typing,
+        "the friends panel is covered"
+    );
+    s.modifiers_alt = true;
+    s.wheel(1);
+    assert_eq!(s.cfg.master_volume, 0.0, "the guide takes the wheel");
+    s.modifiers_alt = false;
+
+    s.terms = Some(terms::View::new(terms::Purpose::Register));
+    let hits = next_frame(&mut s, &mut now);
+    assert!(hits.iter().rev().any(|h| {
+        h.hit == Hit::Key(KeyCode::Escape)
+            && top(hits, middle(h.rect).0, middle(h.rect).1) == Some(h.hit)
+    }));
+    press(&mut s, KeyCode::Escape, now);
+    assert!(s.terms.is_none(), "the terms are drawn over the guide");
+    assert_eq!(s.guide.page, Some(0));
+    assert!(s.social.open);
+}
+
+#[test]
+fn mods_and_their_setup_panels_drop_the_hits_they_cover() {
+    let (mut s, _songs, mut now) = client("pointer-mod-panels");
+    assert!(
+        next_frame(&mut s, &mut now)
+            .iter()
+            .any(|h| h.hit == Hit::Preview)
+    );
+    press(&mut s, KeyCode::F1, now);
+    let hits = next_frame(&mut s, &mut now);
+    assert!(hits.iter().any(|h| matches!(h.hit, Hit::ModToggle(_))));
+    assert!(
+        hits.iter()
+            .all(|h| !matches!(h.hit, Hit::Preview | Hit::Tab(_)))
+    );
+    for setup in [
+        mods::Mod::Multiverse,
+        mods::Mod::Shapeshift,
+        mods::Mod::Tact,
+        mods::Mod::OdOverride,
+    ] {
+        s.open_customization(setup);
+        let hits = next_frame(&mut s, &mut now);
+        assert!(
+            hits.iter().all(|h| !matches!(h.hit, Hit::ModToggle(_))),
+            "{setup:?}: the covered mod chips must be inert"
+        );
+        assert!(
+            hits.iter().any(|h| matches!(h.hit, Hit::Key(_))),
+            "{setup:?}"
+        );
+    }
+}
+
+#[test]
 fn the_friends_panel_over_the_preview_takes_the_pointer() {
     let (mut s, _songs, mut now) = client("pointer-friends");
     s.social.open = true;

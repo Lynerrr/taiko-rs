@@ -1,6 +1,4 @@
-//! What is over the screen and takes the keyboard before it: the layers a key walks top-down
-//! until one takes it. Each layer says whether it took the key; the first that does ends the
-//! key's way, so a layer never has to ask whether one above it is open.
+//! Overlays draw back to front and take input front to back.
 
 use crate::*;
 
@@ -49,22 +47,20 @@ pub(crate) enum Layer {
     ModSelect,
 }
 
-/// Over everything: before a key counts for the play (its offset is brought up to date after
-/// these).
-pub(crate) const OVER_EVERYTHING: [Layer; 4] =
-    [Layer::Shot, Layer::Quit, Layer::Crash, Layer::Support];
-
-/// Over the screens, top first.
-pub(crate) const OVER_SCREENS: [Layer; 15] = [
+const LAYERS: [Layer; 19] = [
+    Layer::Shot,
     Layer::Splash,
-    Layer::GuideBinding,
-    Layer::Guide,
-    Layer::WindowKeys,
+    Layer::Quit,
+    Layer::Crash,
+    Layer::Support,
     Layer::Terms,
     Layer::Changelog,
     Layer::Unlock,
     Layer::Medals,
     Layer::Profile,
+    Layer::GuideBinding,
+    Layer::Guide,
+    Layer::WindowKeys,
     Layer::Clipboard,
     Layer::Social,
     Layer::Customization,
@@ -73,53 +69,185 @@ pub(crate) const OVER_SCREENS: [Layer; 15] = [
     Layer::ModSelect,
 ];
 
-/// The layers the wheel walks, top first, on every screen but the editor's (which take it
-/// before them, unless the friends overlay is open).
-pub(crate) const WHEEL_LAYERS: [Layer; 6] = [
-    Layer::WindowKeys,
-    Layer::Terms,
-    Layer::Changelog,
-    Layer::Medals,
-    Layer::Social,
-    Layer::ModSelect,
-];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrawPass {
+    Mods,
+    Overlays,
+    Top,
+}
 
-/// The layers the left button walks, top first, after the screenshot (over everything) and
-/// what the editors' own drags and the editor take before them.
-pub(crate) const BUTTON_LAYERS: [Layer; 6] = [
-    Layer::Social,
-    Layer::Splash,
-    Layer::Unlock,
-    Layer::Medals,
-    Layer::Profile,
-    Layer::ModSelect,
-];
-
-/// The layers drawn under the toasts, bottom first.
-pub(crate) const DRAW_UNDER_TOASTS: [Layer; 8] = [
-    Layer::WindowKeys,
-    Layer::Social,
-    Layer::Guide,
-    Layer::Profile,
-    Layer::Medals,
-    Layer::Unlock,
-    Layer::Changelog,
-    Layer::Terms,
-];
-
-/// The layers drawn over everything but the splash, bottom first.
-pub(crate) const DRAW_ON_TOP: [Layer; 3] = [Layer::Support, Layer::Crash, Layer::Quit];
+impl Layer {
+    fn draw_pass(self) -> DrawPass {
+        match self {
+            Self::Shot | Self::Splash | Self::Quit | Self::Crash | Self::Support => DrawPass::Top,
+            Self::Customization | Self::PresetDeleting | Self::PresetNaming | Self::ModSelect => {
+                DrawPass::Mods
+            }
+            _ => DrawPass::Overlays,
+        }
+    }
+}
 
 impl State {
-    /// Draws `layers`, bottom first.
-    pub(crate) fn draw_layers(&mut self, layers: &[Layer], canvas: &mut Canvas, now: Instant) {
-        for &layer in layers {
+    pub(crate) fn draw_layers(&mut self, pass: DrawPass, canvas: &mut Canvas, now: Instant) {
+        for layer in LAYERS.into_iter().rev().filter(|l| l.draw_pass() == pass) {
             self.draw_layer(layer, canvas, now);
+        }
+    }
+
+    fn draw_mod_layer(&mut self, canvas: &mut Canvas, cur: usize) {
+        canvas.hits.clear();
+        let seed = if self.in_lobby() {
+            self.mp
+                .as_ref()
+                .and_then(|s| s.map.as_ref())
+                .and_then(|m| m.seed)
+                .unwrap_or(self.cfg.random_seed)
+        } else {
+            self.cfg.random_seed
+        };
+        if mobile::active() {
+            self.draw_mobile_mods(canvas, self.shown_mods());
+        } else {
+            ui::draw_mod_select(
+                canvas,
+                self.shown_mods(),
+                self.cfg.favourite_mods,
+                &self.cfg.mod_presets,
+                self.cfg.rate,
+                cur,
+                seed,
+            );
+        }
+    }
+
+    fn draw_mod_customization(&self, canvas: &mut Canvas) {
+        if self.customization_tab().is_none() {
+            return;
+        }
+        canvas.hits.clear();
+        if let Some(input) = &self.random_setup {
+            let w = canvas.width;
+            canvas.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
+            let phone = mobile::active();
+            canvas.text_centered(w / 2.0, 160.0, 14.0, rgba(0xffffff, 1.0), "Random seed");
+            canvas.input(
+                text_input::Field::Random,
+                [w / 2.0 - 180.0, 200.0, 360.0, 14.0],
+                12.0,
+                input,
+                "",
+                rgba(0xffffff, 1.0),
+                false,
+                true,
+            );
+            canvas.text_centered(
+                w / 2.0,
+                234.0,
+                7.0,
+                rgba(0x9a9ab0, 1.0),
+                "Same map + same seed = same colours. Retries keep the seed.",
+            );
+            if phone {
+                // Tapping the number brings up the keyboard.
+                canvas.hit(w / 2.0 - 220.0, 188.0, 440.0, 36.0, hit::Hit::TextField);
+                let (bw, bh, by) = (150.0, 46.0, 280.0);
+                let key = hit::Hit::Key;
+                canvas.button(
+                    w / 2.0 - 235.0,
+                    by,
+                    bw,
+                    bh,
+                    "Apply",
+                    12.0,
+                    key(KeyCode::Enter),
+                    true,
+                );
+                canvas.button(
+                    w / 2.0 - 75.0,
+                    by,
+                    bw,
+                    bh,
+                    "New seed",
+                    12.0,
+                    key(KeyCode::KeyR),
+                    false,
+                );
+                canvas.button(
+                    w / 2.0 + 85.0,
+                    by,
+                    bw,
+                    bh,
+                    "Cancel",
+                    12.0,
+                    key(KeyCode::Escape),
+                    false,
+                );
+            } else {
+                canvas.text_centered(
+                    w / 2.0,
+                    250.0,
+                    7.0,
+                    rgba(0x9a9ab0, 1.0),
+                    "Delete clears   R new seed   Ctrl+C / Ctrl+V copy / paste",
+                );
+                canvas.button(
+                    w / 2.0 - 100.0,
+                    280.0,
+                    90.0,
+                    24.0,
+                    "Apply",
+                    9.0,
+                    hit::Hit::Key(KeyCode::Enter),
+                    true,
+                );
+                canvas.button(
+                    w / 2.0 + 10.0,
+                    280.0,
+                    90.0,
+                    24.0,
+                    "Cancel",
+                    9.0,
+                    hit::Hit::Key(KeyCode::Escape),
+                    false,
+                );
+            }
+        }
+        if let Some(setup) = &self.universe_setup {
+            setup.draw(
+                canvas,
+                &self.cfg.universes,
+                &self.cfg.universe_presets,
+                game::FIRST_FOCUS,
+            );
+        }
+        if let Some(setup) = &self.shapeshift_setup {
+            setup.draw_panel(canvas, &self.cfg.shapeshift, game::rail_outline);
+        }
+        if let Some(setup) = &self.tact_setup {
+            setup.draw_panel(canvas, self.cfg.tact);
+        }
+        if let Some(setup) = &self.od_setup {
+            setup.draw_panel(canvas, self.cfg.od_override);
+        }
+        if let Some(tab) = self.customization_tab() {
+            ui::draw_customization_tabs(canvas, &mods::customizable(self.cfg.mods), tab);
         }
     }
 
     fn draw_layer(&mut self, layer: Layer, canvas: &mut Canvas, now: Instant) {
         match layer {
+            Layer::Shot => self.draw_shot_view(canvas),
+            Layer::Splash if self.splash.is_some() => {
+                let boot = self.boot_log();
+                // Some window managers never report focus.
+                let ready = self.focus_seen || self.started.elapsed() > Duration::from_secs(5);
+                if let Some(s) = &mut self.splash
+                    && !s.draw(canvas, now, self.audio.as_ref(), &boot, ready)
+                {
+                    self.splash = None;
+                }
+            }
             Layer::WindowKeys => {
                 if !self.in_song() {
                     self.volume.hold(now);
@@ -220,23 +348,40 @@ impl State {
                 self.draw_support(canvas, now);
             }
             Layer::Quit => self.draw_quit(canvas, now),
+            Layer::Customization if self.mod_select.is_some() => {
+                self.draw_mod_customization(canvas);
+            }
+            Layer::PresetDeleting if self.mod_select.is_some() => {
+                if let Some(k) = self.preset_deleting
+                    && let Some(preset) = self.cfg.mod_presets.get(k)
+                {
+                    draw_preset_deleting(canvas, k, &preset.name);
+                }
+            }
+            Layer::PresetNaming if self.mod_select.is_some() => {
+                if let Some(name) = &self.preset_naming {
+                    draw_preset_naming(canvas, name);
+                }
+            }
+            Layer::ModSelect => {
+                if let Some(cur) = self.mod_select {
+                    self.draw_mod_layer(canvas, cur);
+                }
+            }
             _ => {}
         }
     }
 }
 
 impl State {
-    /// Walks `layers` top-down with the left button going down (`pressed`) or up; true when
-    /// one took it.
-    pub(crate) fn layers_button(
-        &mut self,
-        layers: &[Layer],
-        pressed: bool,
-        window: Option<&Window>,
-    ) -> bool {
-        layers
-            .iter()
-            .any(|&layer| self.layer_button(layer, pressed, window))
+    pub(crate) fn layers_button(&mut self, pressed: bool, window: Option<&Window>) -> bool {
+        LAYERS
+            .into_iter()
+            .any(|layer| self.layer_button(layer, pressed, window))
+    }
+
+    pub(crate) fn pointer_dialog_open(&self) -> bool {
+        self.quit_asked || self.crash_shown() || self.support_shown()
     }
 
     /// Gives the left button to `layer`; true when it took it.
@@ -248,6 +393,36 @@ impl State {
                 }
                 if pressed {
                     self.close_shot();
+                }
+            }
+            Layer::Quit | Layer::Crash | Layer::Support | Layer::Terms | Layer::Changelog => {
+                use KeyCode::*;
+                let (visible, keys): (bool, &[KeyCode]) = match layer {
+                    Layer::Quit => (self.quit_asked, &[KeyY, KeyN]),
+                    Layer::Crash => (self.crash_shown(), &[KeyC, Escape]),
+                    Layer::Support => (self.support_shown(), &[Enter, Escape]),
+                    Layer::Terms => (self.terms_showing(), &[Enter, Escape]),
+                    Layer::Changelog => (self.changelog.is_some(), &[Escape]),
+                    _ => unreachable!(),
+                };
+                if !visible {
+                    return false;
+                }
+                let (x, y) = self.mouse_virtual();
+                if pressed
+                    && let Some(hit::Hit::Key(code)) = self.hit_at(x, y)
+                    && keys.contains(&code)
+                {
+                    self.button_key(code, window);
+                }
+            }
+            Layer::Guide => {
+                if self.guide.page.is_none() {
+                    return false;
+                }
+                let (x, y) = self.mouse_virtual();
+                if pressed && let Some(hit::Hit::Guide(action)) = self.hit_at(x, y) {
+                    self.click(hit::Hit::Guide(action), window);
                 }
             }
             Layer::Social => {
@@ -373,18 +548,33 @@ impl State {
 }
 
 impl State {
-    /// Walks `layers` top-down with the wheel turned `notches`; true when one took it.
-    pub(crate) fn layers_wheel(&mut self, layers: &[Layer], notches: i32) -> bool {
-        layers.iter().any(|&layer| self.layer_wheel(layer, notches))
+    pub(crate) fn layers_wheel(&mut self, notches: i32) -> bool {
+        LAYERS
+            .into_iter()
+            .any(|layer| self.layer_wheel(layer, notches))
     }
 
     /// Gives the wheel to `layer`; true when it took it.
     fn layer_wheel(&mut self, layer: Layer, notches: i32) -> bool {
         match layer {
+            Layer::Shot => return self.shot_view.is_some(),
+            Layer::Splash => return self.splash.is_some(),
+            Layer::Quit => return self.quit_asked,
+            Layer::Crash => return self.crash_shown(),
+            Layer::Support => return self.support_shown(),
+            Layer::Guide => return self.guide.page.is_some(),
+            Layer::Profile => return self.profile.is_some(),
+            Layer::Unlock => return self.unlock.showing() && !self.in_song(),
+            Layer::Customization => return self.customization_tab().is_some(),
+            Layer::PresetDeleting => return self.preset_deleting.is_some(),
+            Layer::PresetNaming => return self.preset_naming.is_some(),
             // Alt anywhere; with the pointer moved onto one of the volume's notes, also
             // without Alt.
             Layer::WindowKeys => {
-                if !(self.volume.hovering(Instant::now()) || self.modifiers_alt) {
+                let in_editor = !self.social.open
+                    && (self.scene.screen_is::<MapEditor>()
+                        || self.scene.screen_is::<EditorHome>());
+                if !(self.volume.hovering(Instant::now()) || self.modifiers_alt && !in_editor) {
                     return false;
                 }
                 self.turn_volume(notches);
@@ -432,19 +622,32 @@ impl State {
         true
     }
 
-    /// Walks `layers` top-down with a key; true when one took it.
-    pub(crate) fn layers_key(
+    pub(crate) fn top_layer_key(
         &mut self,
-        layers: &[Layer],
         code: KeyCode,
         repeat: bool,
         text: Option<&str>,
         at: Instant,
         window: Option<&Window>,
     ) -> bool {
-        layers
-            .iter()
-            .any(|&layer| self.layer_key(layer, code, repeat, text, at, window))
+        LAYERS
+            .into_iter()
+            .take_while(|l| l.draw_pass() == DrawPass::Top)
+            .any(|layer| self.layer_key(layer, code, repeat, text, at, window))
+    }
+
+    pub(crate) fn layers_key(
+        &mut self,
+        code: KeyCode,
+        repeat: bool,
+        text: Option<&str>,
+        at: Instant,
+        window: Option<&Window>,
+    ) -> bool {
+        LAYERS
+            .into_iter()
+            .skip_while(|l| l.draw_pass() == DrawPass::Top)
+            .any(|layer| self.layer_key(layer, code, repeat, text, at, window))
     }
 
     /// Gives a key to `layer`; true when it took it.
@@ -903,6 +1106,7 @@ impl State {
             return;
         }
         let w = c.width;
+        c.hit(0.0, 0.0, w, render::VIRTUAL_HEIGHT, hit::Hit::Overlay);
         c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
         let (bw, bh) = (380.0f32.min(w - 32.0), 132.0);
         let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
@@ -1016,6 +1220,7 @@ impl State {
             return;
         };
         let w = c.width;
+        c.hit(0.0, 0.0, w, render::VIRTUAL_HEIGHT, hit::Hit::Overlay);
         c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
         let bw = 400.0f32.min(w - 32.0);
         let room = bw - 32.0;
@@ -1110,6 +1315,7 @@ impl State {
         // The main menu's look: one panel, the two answers as notes on it (Exit a don, Stay a kat),
         // the selector on the one Enter picks, or on the one under the pointer.
         let w = c.width;
+        c.hit(0.0, 0.0, w, render::VIRTUAL_HEIGHT, hit::Hit::Overlay);
         let slide = self.quit_slide(now);
         c.rect(
             0.0,
@@ -1226,7 +1432,7 @@ mod tests {
     /// left out of both lists.
     #[test]
     fn every_layer_is_walked_once() {
-        let all = [OVER_EVERYTHING.as_slice(), OVER_SCREENS.as_slice()].concat();
+        let all = LAYERS;
         for (i, layer) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(layer), "{layer:?} is walked twice");
         }

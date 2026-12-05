@@ -7325,6 +7325,9 @@ impl State {
         if notches == 0 {
             return;
         }
+        if self.layers_wheel(notches) {
+            return;
+        }
         if self.scene.screen_is::<MapEditor>() && !self.social.open {
             let keys = self.editor_keys();
             // The volume's own notes, once it is up, take the wheel there as they do elsewhere.
@@ -7344,9 +7347,6 @@ impl State {
             if let Some(h) = self.scene.screen_mut::<EditorHome>() {
                 h.home.wheel(notches, x, keys.ctrl || keys.alt);
             }
-            return;
-        }
-        if self.layers_wheel(&app::overlays::WHEEL_LAYERS, notches) {
             return;
         }
         if let Some(dd) = &mut self.settings_ui.dropdown {
@@ -7874,6 +7874,9 @@ impl State {
 
     /// The middle button: pans the map editor's timeline.
     fn middle_button(&mut self, pressed: bool) {
+        if self.pointer_dialog_open() {
+            return;
+        }
         if self.scene.screen_is::<MapEditor>() && !self.social.open {
             let (vx, vy) = self.mouse_virtual();
             if let Some(MapEditor { view, .. }) = self.scene.screen_mut::<MapEditor>() {
@@ -7886,6 +7889,10 @@ impl State {
     /// osu!'s right-click scrolling. The selection stays. Released without moving, it opens the
     /// row's menu; on the scrollbar, it goes there.
     fn right_button(&mut self, pressed: bool) {
+        if self.pointer_dialog_open() {
+            self.right_press = None;
+            return;
+        }
         if self.scene.is_select() && self.select.clears_open {
             return;
         }
@@ -8035,9 +8042,6 @@ impl State {
         if self.text_input_mouse(pressed) {
             return;
         }
-        if self.layers_button(&[app::overlays::Layer::Shot], pressed, window) {
-            return;
-        }
         if pressed {
             if self.idle.input(Instant::now()) {
                 self.idle.swallow_left = true;
@@ -8066,6 +8070,9 @@ impl State {
             }
             return;
         }
+        if self.layers_button(pressed, window) {
+            return;
+        }
         if self.scene.screen_is::<MapEditor>() && !self.social.open && self.splash.is_none() {
             let (vx, vy) = self.mouse_virtual();
             // The game's own buttons drawn over the editor (the friends chip in its menu bar,
@@ -8086,9 +8093,6 @@ impl State {
                     view.mouse_up(vx, vy, keys);
                 }
             }
-            return;
-        }
-        if self.layers_button(&app::overlays::BUTTON_LAYERS, pressed, window) {
             return;
         }
         // A replay's buttons: nothing else in a song is clicked.
@@ -13545,22 +13549,7 @@ impl State {
         if self.idle.input(at) {
             return;
         }
-        if self.quit_asked {
-            if !repeat {
-                self.quit_key(code);
-            }
-            return;
-        }
-        if self.crash_shown() {
-            if !repeat {
-                self.crash_key(code);
-            }
-            return;
-        }
-        if self.support_shown() {
-            if !repeat {
-                self.support_key(code);
-            }
+        if self.top_layer_key(code, repeat, text, at, window) {
             return;
         }
         if self
@@ -13817,18 +13806,11 @@ impl State {
         at: Instant,
         window: Option<&Window>,
     ) {
-        if self.layers_key(
-            &app::overlays::OVER_EVERYTHING,
-            code,
-            repeat,
-            text,
-            at,
-            window,
-        ) {
+        if self.top_layer_key(code, repeat, text, at, window) {
             return;
         }
         self.refresh_play_offset();
-        if self.layers_key(&app::overlays::OVER_SCREENS, code, repeat, text, at, window) {
+        if self.layers_key(code, repeat, text, at, window) {
             return;
         }
         // A collection's name being typed takes every key.
@@ -14660,146 +14642,7 @@ impl State {
             self.readout_rect = None;
         }
         self.draw_mobile_rate(canvas);
-        if let Some(cur) = self.mod_select {
-            let seed = if self.in_lobby() {
-                self.mp
-                    .as_ref()
-                    .and_then(|s| s.map.as_ref())
-                    .and_then(|m| m.seed)
-                    .unwrap_or(self.cfg.random_seed)
-            } else {
-                self.cfg.random_seed
-            };
-            if mobile::active() {
-                self.draw_mobile_mods(canvas, self.shown_mods());
-            } else {
-                ui::draw_mod_select(
-                    canvas,
-                    self.shown_mods(),
-                    self.cfg.favourite_mods,
-                    &self.cfg.mod_presets,
-                    self.cfg.rate,
-                    cur,
-                    seed,
-                );
-            }
-            if let Some(name) = &self.preset_naming {
-                draw_preset_naming(canvas, name);
-            }
-            if let Some(k) = self.preset_deleting
-                && let Some(p) = self.cfg.mod_presets.get(k)
-            {
-                draw_preset_deleting(canvas, k, &p.name);
-            }
-            if let Some(input) = &self.random_setup {
-                canvas.hits.clear();
-                let w = canvas.width;
-                canvas.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
-                let phone = mobile::active();
-                canvas.text_centered(w / 2.0, 160.0, 14.0, rgba(0xffffff, 1.0), "Random seed");
-                canvas.input(
-                    text_input::Field::Random,
-                    [w / 2.0 - 180.0, 200.0, 360.0, 14.0],
-                    12.0,
-                    input,
-                    "",
-                    rgba(0xffffff, 1.0),
-                    false,
-                    true,
-                );
-                canvas.text_centered(
-                    w / 2.0,
-                    234.0,
-                    7.0,
-                    rgba(0x9a9ab0, 1.0),
-                    "Same map + same seed = same colours. Retries keep the seed.",
-                );
-                if phone {
-                    // Tapping the number brings up the keyboard.
-                    canvas.hit(w / 2.0 - 220.0, 188.0, 440.0, 36.0, hit::Hit::TextField);
-                    let (bw, bh, by) = (150.0, 46.0, 280.0);
-                    let key = hit::Hit::Key;
-                    canvas.button(
-                        w / 2.0 - 235.0,
-                        by,
-                        bw,
-                        bh,
-                        "Apply",
-                        12.0,
-                        key(KeyCode::Enter),
-                        true,
-                    );
-                    canvas.button(
-                        w / 2.0 - 75.0,
-                        by,
-                        bw,
-                        bh,
-                        "New seed",
-                        12.0,
-                        key(KeyCode::KeyR),
-                        false,
-                    );
-                    canvas.button(
-                        w / 2.0 + 85.0,
-                        by,
-                        bw,
-                        bh,
-                        "Cancel",
-                        12.0,
-                        key(KeyCode::Escape),
-                        false,
-                    );
-                } else {
-                    canvas.text_centered(
-                        w / 2.0,
-                        250.0,
-                        7.0,
-                        rgba(0x9a9ab0, 1.0),
-                        "Delete clears   R new seed   Ctrl+C / Ctrl+V copy / paste",
-                    );
-                    canvas.button(
-                        w / 2.0 - 100.0,
-                        280.0,
-                        90.0,
-                        24.0,
-                        "Apply",
-                        9.0,
-                        hit::Hit::Key(KeyCode::Enter),
-                        true,
-                    );
-                    canvas.button(
-                        w / 2.0 + 10.0,
-                        280.0,
-                        90.0,
-                        24.0,
-                        "Cancel",
-                        9.0,
-                        hit::Hit::Key(KeyCode::Escape),
-                        false,
-                    );
-                }
-            }
-            if let Some(setup) = &self.universe_setup {
-                setup.draw(
-                    canvas,
-                    &self.cfg.universes,
-                    &self.cfg.universe_presets,
-                    game::FIRST_FOCUS,
-                );
-            }
-            if let Some(setup) = &self.shapeshift_setup {
-                setup.draw_panel(canvas, &self.cfg.shapeshift, game::rail_outline);
-            }
-            if let Some(setup) = &self.tact_setup {
-                setup.draw_panel(canvas, self.cfg.tact);
-            }
-            if let Some(setup) = &self.od_setup {
-                setup.draw_panel(canvas, self.cfg.od_override);
-            }
-            if let Some(tab) = self.customization_tab() {
-                ui::draw_customization_tabs(canvas, &mods::customizable(self.cfg.mods), tab);
-            }
-        }
+        self.draw_layers(app::overlays::DrawPass::Mods, canvas, now);
         if self.settings_ui.dropdown.is_some() {
             let (groups, current, screen) = (
                 self.preset_groups(),
@@ -14995,7 +14838,7 @@ impl State {
         }) {
             canvas.rect(0.0, 0.0, canvas.width, 480.0, rgba(0x000000, t * 0.95));
         }
-        self.draw_layers(&app::overlays::DRAW_UNDER_TOASTS, canvas, now);
+        self.draw_layers(app::overlays::DrawPass::Overlays, canvas, now);
         #[cfg(target_os = "android")]
         if self.keyboard.up {
             self.draw_typing(canvas);
@@ -15064,18 +14907,7 @@ impl State {
             epic,
         );
         self.draw_drag_hover(canvas, now);
-        self.draw_layers(&app::overlays::DRAW_ON_TOP, canvas, now);
-        if self.splash.is_some() {
-            let boot = self.boot_log();
-            // Some window managers never report focus: don't wait forever.
-            let ready = self.focus_seen || self.started.elapsed() > Duration::from_secs(5);
-            if let Some(s) = &mut self.splash
-                && !s.draw(canvas, now, self.audio.as_ref(), &boot, ready)
-            {
-                self.splash = None;
-            }
-        }
-        self.draw_shot_view(canvas);
+        self.draw_layers(app::overlays::DrawPass::Top, canvas, now);
         self.input_regions.clone_from(&canvas.input_regions);
         std::mem::swap(&mut self.hits, &mut canvas.hits);
         capture
