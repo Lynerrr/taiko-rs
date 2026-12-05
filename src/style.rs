@@ -306,6 +306,18 @@ pub mod role {
         crate::render::accent()
     }
 
+    /// A play's letter in its colour, as on the website: SS and S gold, A green, B blue, C
+    /// purple, D and a failed play's F red. Song select's lists and the results both use it.
+    pub fn grade(letter: &str) -> u32 {
+        match letter {
+            "SS" | "S" => 0xFFD34D,
+            "A" => 0x86E05A,
+            "B" => 0x4fb4ff,
+            "C" => 0xc77dff,
+            _ => 0xEB452C,
+        }
+    }
+
     /// A difficulty's rating colour: its TJA `level` or its `stars`, neutral without either.
     pub fn rating(level: Option<f32>, stars: Option<f32>) -> u32 {
         level.or(stars).map_or(NEUTRAL, crate::stars::color)

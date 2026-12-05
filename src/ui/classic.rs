@@ -811,7 +811,13 @@ impl Select {
                             c.text_right(right - 1.0, y + 5.0, 9.0, rgba(0xEB452C, a), g);
                             c.text_right(right + 1.0, y + 5.0, 9.0, rgba(0x4fb4ff, a), g);
                         }
-                        c.text_right(right, y + 5.0, 9.0, rgba(grade_colour(g), a), g);
+                        c.text_right(
+                            right,
+                            y + 5.0,
+                            9.0,
+                            rgba(crate::style::role::grade(g), a),
+                            g,
+                        );
                     }
                     if self.clear_lamps {
                         let lamp = e.known_hash().and_then(|hash| self.clears.get(hash));

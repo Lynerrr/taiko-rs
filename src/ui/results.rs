@@ -229,7 +229,7 @@ impl Results {
         let pop = progress(self.shown + std::time::Duration::from_millis(450), 300.0);
         if pop > 0.0 {
             let size = 70.0 * (1.6 - 0.6 * pop);
-            let col = if self.failed { 0xEB452C } else { 0xFFD34D };
+            let col = crate::style::role::grade(grade);
             c.text_centered(cx, 80.0 + (70.0 - size) / 2.0, size, rgba(col, pop), grade);
         }
         self.draw_mods(c, cx, 44.0);

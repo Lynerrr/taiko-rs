@@ -451,17 +451,6 @@ pub struct Select {
     pub list_shapes: [usize; 2],
 }
 
-/// A play's letter in its colour, the same as on the website.
-pub(crate) fn grade_colour(grade: &str) -> u32 {
-    match grade {
-        "SS" | "S" => 0xFFD34D,
-        "A" => 0x86E05A,
-        "B" => 0x4fb4ff,
-        "C" => 0xc77dff,
-        _ => 0xEB452C,
-    }
-}
-
 /// The filters on the song list: the search, the collection, whether converts show, the source
 /// and the lens's filters.
 type View = (String, Option<usize>, bool, Source, Filters);
@@ -3856,7 +3845,7 @@ impl Select {
                             c.text_right(right - 1.0, gy, 9.0, rgba(0xEB452C, a), g);
                             c.text_right(right + 1.0, gy, 9.0, rgba(0x4fb4ff, a), g);
                         }
-                        c.text_right(right, gy, 9.0, rgba(grade_colour(g), a), g);
+                        c.text_right(right, gy, 9.0, rgba(crate::style::role::grade(g), a), g);
                     }
                     c.text(
                         dl + 12.0,

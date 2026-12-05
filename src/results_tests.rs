@@ -764,3 +764,56 @@ fn the_results_show_the_profile_but_never_restart_to_update() {
     assert!(shown(&s, crate::hit::Hit::Changelog));
     assert!(s.can_restart(), "song select still restarts to update");
 }
+
+/// The results draw a play's letter in the colour song select's lists give it
+/// (`style::role::grade`): an A green, not the gold of an S; a failed play's F red.
+#[test]
+fn the_results_letter_has_song_selects_colour() {
+    let letter_colour = |r: &ui::Results, letter: &str| -> u32 {
+        let mut c = Canvas {
+            width: 853.3,
+            audit: true,
+            ..Default::default()
+        };
+        r.draw(&mut c);
+        // The letter itself, over any copies of it drawn under it.
+        let (range, _) = c
+            .texts
+            .iter()
+            .rev()
+            .find(|(_, text)| text == letter)
+            .unwrap_or_else(|| panic!("no {letter} drawn"));
+        let [red, green, blue, _] = c.shapes[range.start]
+            .fill
+            .map(|v| (v * 255.0).round() as u32);
+        red << 16 | green << 8 | blue
+    };
+    for (great, ok, miss, failed, letter) in [
+        (100, 0, 0, false, "SS"),
+        (95, 5, 0, false, "S"),
+        (90, 8, 2, false, "A"),
+        (80, 10, 10, false, "B"),
+        (70, 10, 20, false, "C"),
+        (50, 0, 50, false, "D"),
+        (90, 8, 2, true, "F"),
+    ] {
+        let stats = game::Stats {
+            great,
+            ok,
+            miss,
+            ..Default::default()
+        };
+        let mut r = ui::Results::new(
+            "Artist - Title [Oni]".into(),
+            stats,
+            game::Windows::new(5.0),
+        );
+        r.shown = Instant::now() - Duration::from_secs(10);
+        r.failed = failed;
+        assert_eq!(
+            letter_colour(&r, letter),
+            crate::style::role::grade(letter),
+            "{letter}"
+        );
+    }
+}
