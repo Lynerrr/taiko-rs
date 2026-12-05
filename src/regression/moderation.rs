@@ -176,6 +176,69 @@ fn overview(names: &[&str]) -> online::AdminOverview {
     }
 }
 
+#[test]
+fn the_moderation_log_scrolls_without_moving_the_selected_player() {
+    let server = admin_server();
+    let (mut s, mut now) = admin_game(&server, Tab::Admin);
+    let mut report = overview(&["player"]);
+    report.log = (0..100).map(|i| format!("audit row #{i:03}")).collect();
+    s.social_down(online::Down::AdminOverview(Box::new(report)));
+    press(&mut s, KeyCode::ArrowDown, now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let newest = "audit row #099";
+    let (text_shapes, _) = c
+        .texts
+        .iter()
+        .find(|(_, text)| text == newest)
+        .expect("latest entry");
+    let [x, y] = c.shapes[text_shapes.start].center;
+    let scale = f64::from(s.window_h / render::VIRTUAL_HEIGHT);
+    s.mouse_moved(f64::from(x) * scale, f64::from(y) * scale);
+    s.wheel(-3);
+    let c = frame(&mut s, now);
+    assert_eq!(s.social.row(false), Row::AdminPlayer(0));
+    assert!(!shows(&c, newest));
+    for _ in 0..25 {
+        press(&mut s, KeyCode::PageDown, now);
+    }
+    let c = frame(&mut s, now);
+    assert_eq!(s.social.row(false), Row::AdminPlayer(0));
+    assert!(shows(&c, "audit row #000"));
+}
+
+#[test]
+fn the_moderation_command_uses_the_shared_input_and_sends_the_edited_text() {
+    let server = admin_server();
+    let (mut s, mut now) = admin_game(&server, Tab::Admin);
+    type_text(&mut s, "/unban alce", now);
+    now += Duration::from_millis(16);
+    let c = frame(&mut s, now);
+    let input = c
+        .input_regions
+        .iter()
+        .find(|region| region.field == crate::text_input::Field::Social);
+    let input = input.expect("the command has a shared input region");
+    let x = input
+        .stops
+        .iter()
+        .find(|(i, _)| *i == "/unban al".len())
+        .unwrap()
+        .1;
+    let y = input.rect[1] + input.rect[3] / 2.0;
+    let scale = f64::from(s.window_h / render::VIRTUAL_HEIGHT);
+    s.mouse_moved(f64::from(x) * scale, f64::from(y) * scale);
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
+    type_text(&mut s, "i", now);
+    assert_eq!(s.social.input, "/unban alice");
+    press(&mut s, KeyCode::Enter, now);
+    assert!(matches!(
+        next_action(&server, &mut s, &mut now),
+        Some(AdminOp::Ban { name, on: false }) if name == "alice"
+    ));
+}
+
 /// Puts the admin tab's cursor on `name`'s row.
 fn select_player(s: &mut State, name: &str) {
     let rows = s.social.rows(false);

@@ -636,7 +636,9 @@ impl State {
                 if !(vx >= px && vx <= px + pw && vy >= py && vy <= py + ph) {
                     return false;
                 }
-                self.social.wheel(notches, self.mp.is_some());
+                if !self.social.scroll_admin_log(notches, Some((vx, vy))) {
+                    self.social.wheel(notches, self.mp.is_some());
+                }
             }
             Layer::ModSelect => {
                 let Some(cur) = self.mod_select.filter(|_| !self.modifiers_alt) else {

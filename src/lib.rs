@@ -11180,7 +11180,7 @@ impl State {
             }
             Hit::SocialRow(i) => matches!(
                 self.social.rows(self.mp.is_some()).get(i),
-                Some(social::Row::AddFriend | social::Row::Search)
+                Some(social::Row::AddFriend | social::Row::Search | social::Row::AdminInput)
             ),
             _ => false,
         }
@@ -12092,8 +12092,12 @@ impl State {
             }
             KeyCode::Escape => self.social.close(),
             KeyCode::Tab => self.social.cycle_tab(self.modifiers_shift),
-            KeyCode::PageUp => self.social.wheel(5, in_lobby),
-            KeyCode::PageDown => self.social.wheel(-5, in_lobby),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let notches = if code == KeyCode::PageUp { 5 } else { -5 };
+                if !self.social.scroll_admin_log(notches, None) {
+                    self.social.wheel(notches, in_lobby);
+                }
+            }
             KeyCode::ArrowUp if talking => self.social.wheel(1, in_lobby),
             KeyCode::ArrowDown if talking => self.social.wheel(-1, in_lobby),
             KeyCode::ArrowUp => {
