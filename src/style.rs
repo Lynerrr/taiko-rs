@@ -1280,6 +1280,71 @@ pub fn lane_end_button_in(
     c.hit(x, y, w, h, hit);
 }
 
+/// Parts of one whole side by side across `[x, y, w, h]`, each as wide as its share and in its
+/// colour, at `alpha` (song select's Don and Kat, the results' judgements and hands). With nothing
+/// to share out, the bar is the lifted surface's fill.
+pub fn ratio_bar(c: &mut Canvas, [x, y, w, h]: [f32; 4], parts: &[(f32, u32)], alpha: f32) {
+    let total: f32 = parts.iter().map(|&(v, _)| v.max(0.0)).sum();
+    if total <= 0.0 {
+        c.rect(x, y, w, h, surface_fill(Surface::Lifted));
+        return;
+    }
+    let mut done = 0.0;
+    for (k, &(v, col)) in parts.iter().enumerate() {
+        // The last part takes what's left, so the parts end exactly at the bar's end.
+        let pw = if k + 1 == parts.len() {
+            w - done
+        } else {
+            w * v.max(0.0) / total
+        };
+        c.rect(x + done, y, pw, h, rgba(col, alpha));
+        done += pw;
+    }
+}
+
+/// A row of tabs as words from `x` along a band `h` tall from `y`: the one shown (`lit`) bright
+/// with a bar of the accent under it, the others muted (brighter under the pointer), `gap` apart.
+/// Hands back where the next would start.
+pub fn tab_row(
+    c: &mut Canvas,
+    [x, y, h]: [f32; 3],
+    gap: f32,
+    tabs: &[(&str, bool, crate::hit::Hit)],
+) -> f32 {
+    let (ty, th) = (y + (h - 18.0) / 2.0, 18.0);
+    let mut tx = x;
+    for &(label, lit, hit) in tabs {
+        let tw = Canvas::text_width(7.0, label) + 20.0;
+        let hover = c.hovered(tx, ty, tw, th);
+        if lit {
+            c.rect(
+                tx + radius::SMALL,
+                ty + th - 3.0,
+                tw - 2.0 * radius::SMALL,
+                2.0,
+                rgba(render::accent(), 1.0),
+            );
+        }
+        let col = if lit {
+            ink::PRIMARY
+        } else if hover {
+            ink::SECONDARY
+        } else {
+            ink::CAPTION
+        };
+        c.text_centered(
+            tx + tw / 2.0,
+            Canvas::text_y_mid(ty + th / 2.0, 7.0),
+            7.0,
+            rgba(col, 1.0),
+            label,
+        );
+        c.hit(tx, ty, tw, th, hit);
+        tx += tw + gap;
+    }
+    tx
+}
+
 /// A pill behind a label that's on: `col`'s fill, a faint white edge.
 pub fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, col: u32) {
     c.round_rect(

@@ -1956,9 +1956,8 @@ impl Preview {
         match d.filter(|d| d.dons + d.kats > 0 && bar_shown) {
             Some(d) => {
                 let a = shown.fade;
-                let dw = iw * d.dons as f32 / (d.dons + d.kats) as f32;
-                c.rect(lx, bar_y, dw, bar_h, rgba(notes.don(), a));
-                c.rect(lx + dw, bar_y, iw - dw, bar_h, rgba(notes.kat(), a));
+                let parts = [(d.dons as f32, notes.don()), (d.kats as f32, notes.kat())];
+                crate::style::ratio_bar(c, [lx, bar_y, iw, bar_h], &parts, a);
                 let quiet = rgba(ink::CAPTION, a);
                 let dons = format!("{} {}", d.dons, tr!("DON", "ドン", "ДОН"));
                 let kats = format!("{} {}", d.kats, tr!("KAT", "カッ", "КАТ"));
@@ -2319,32 +2318,7 @@ impl Preview {
             None if crate::render::animations() => 0.0,
             None => 1.0,
         };
-        let [x, y, w, h] = rect;
-        let dim = BANNER_BRIGHT;
-        // At the top of the details' panel, its top corners as round as the panel's, fading out
-        // downwards in the shader (one quad instead of stacked clipped layers).
-        let drawn = c.picture_cover_round_top(
-            &bg,
-            rect,
-            rect,
-            [dim, dim, dim, a],
-            crate::style::radius::CARD,
-            Some(whole),
-        );
-        // A plate of the panel's tone over the banner, dark under the title and artist at its
-        // left and lighter to its right end in an eased sweep, fading out downwards with the
-        // picture so no edge shows where the picture has gone.
-        if drawn {
-            let tone = crate::style::SURFACE_1;
-            c.shade_eased_fade_down(
-                [x, y],
-                [w, h],
-                crate::style::radius::CARD,
-                rgba(tone, plate.0 * a),
-                rgba(tone, plate.1 * a),
-                whole,
-            );
-        }
+        let drawn = banner(c, &bg, rect, (whole, plate), a);
         if drawn && since.is_none() {
             self.banner_seen = Some((bg, crate::render::frame_now()));
         }
@@ -3247,6 +3221,46 @@ const SPLIT_BANNER: (f32, (f32, f32)) = (0.58, (0.55, 0.0));
 const SPLIT_BANNER_FOOT: f32 = 8.0;
 /// How bright the banner's picture is drawn: near its own, the plate under the text does the rest.
 const BANNER_BRIGHT: f32 = 0.85;
+
+/// The map's picture `bg` as a banner over `rect` (cover-cropped) at the top of a panel, whole
+/// down to `whole` of it and fading out downwards, under a plate of the panel's tone (`plate`:
+/// how dark at its left and at its right), `alpha` of the way in. False while the picture isn't
+/// read yet: nothing is drawn.
+pub(crate) fn banner(
+    c: &mut Canvas,
+    bg: &Path,
+    rect: [f32; 4],
+    (whole, plate): (f32, (f32, f32)),
+    alpha: f32,
+) -> bool {
+    let [x, y, w, h] = rect;
+    let dim = BANNER_BRIGHT;
+    // Its top corners as round as the panel's, fading out downwards in the shader (one quad
+    // instead of stacked clipped layers).
+    let drawn = c.picture_cover_round_top(
+        bg,
+        rect,
+        rect,
+        [dim, dim, dim, alpha],
+        crate::style::radius::CARD,
+        Some(whole),
+    );
+    // A plate of the panel's tone over the banner, dark under the title and artist at its left
+    // and lighter to its right end in an eased sweep, fading out downwards with the picture so
+    // no edge shows where the picture has gone.
+    if drawn {
+        let tone = crate::style::SURFACE_1;
+        c.shade_eased_fade_down(
+            [x, y],
+            [w, h],
+            crate::style::radius::CARD,
+            rgba(tone, plate.0 * alpha),
+            rgba(tone, plate.1 * alpha),
+            whole,
+        );
+    }
+    drawn
+}
 
 /// The banner text's shadow: how far down it is, and how strong.
 const TEXT_SHADOW: (f32, f32) = (1.0, 0.6);

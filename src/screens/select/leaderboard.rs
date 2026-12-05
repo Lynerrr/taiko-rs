@@ -282,55 +282,26 @@ pub(crate) fn draw_column_tabs(
     tab: ColumnTab,
     relax: bool,
 ) {
-    use crate::style::{ink, radius};
+    use crate::style::ink;
     let (ty, th) = (y + (h - 18.0) / 2.0, 18.0);
-    let mut tx = x + SECTION_INSET;
-    for (label, which, hit) in [
+    let tabs = [
         (
             tr!("Preview", "プレビュー", "Превью"),
-            ColumnTab::Preview,
+            tab == ColumnTab::Preview,
             hit::Hit::PreviewTab,
         ),
         (
             tr!("Local", "ローカル", "Локально"),
-            ColumnTab::Local,
+            tab == ColumnTab::Local,
             hit::Hit::BoardTab(false),
         ),
         (
             tr!("Online", "オンライン", "Онлайн"),
-            ColumnTab::Online,
+            tab == ColumnTab::Online,
             hit::Hit::BoardTab(true),
         ),
-    ] {
-        let tw = Canvas::text_width(7.0, label) + 20.0;
-        let lit = which == tab;
-        let hover = c.hovered(tx, ty, tw, th);
-        if lit {
-            c.rect(
-                tx + radius::SMALL,
-                ty + th - 3.0,
-                tw - 2.0 * radius::SMALL,
-                2.0,
-                rgba(accent(), 1.0),
-            );
-        }
-        let col = if lit {
-            ink::PRIMARY
-        } else if hover {
-            ink::SECONDARY
-        } else {
-            ink::CAPTION
-        };
-        c.text_centered(
-            tx + tw / 2.0,
-            Canvas::text_y_mid(ty + th / 2.0, 7.0),
-            7.0,
-            rgba(col, 1.0),
-            label,
-        );
-        c.hit(tx, ty, tw, th, hit);
-        tx += tw + SECTION_TAB_GAP;
-    }
+    ];
+    let tx = crate::style::tab_row(c, [x + SECTION_INSET, y, h], SECTION_TAB_GAP, &tabs);
     // With Relax on, the boards are its scores, which count apart.
     if relax && tab != ColumnTab::Preview {
         let label = "RELAX";
