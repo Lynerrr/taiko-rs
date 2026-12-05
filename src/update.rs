@@ -34,6 +34,9 @@ pub const BUILD_CHANNEL: Channel = match option_env!("TAIKO_CHANNEL") {
     Some(c) if matches!(c.as_bytes(), [b'd', b'e', b'v']) => Channel::Dev,
     _ => Channel::Stable,
 };
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+#[cfg(not(windows))]
+const MAX_TAR_BYTES: u64 = 512 << 20;
 const USER_AGENT: &str = concat!("taiko-rs/", env!("CARGO_PKG_VERSION"), " (updater)");
 #[cfg(windows)]
 const ASSET: &str = "taiko-rs-windows-x64.zip";
@@ -322,9 +325,10 @@ pub fn restart() -> Result<(), String> {
     Ok(())
 }
 
-fn agent() -> ureq::Agent {
+fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
         .build()
         .into()
 }
@@ -447,7 +451,7 @@ fn install(
         first_working(urls, |url| {
             // A failed attempt may have counted some bytes already.
             done.store(0, Ordering::Relaxed);
-            fetch(url, &download, done, total)
+            fetch(url, &download, done, total, DOWNLOAD_TIMEOUT)
         })?;
         let binary = unpack(&download)?;
         if binary.len() < 1 << 20 {
@@ -470,8 +474,15 @@ fn install(
     result
 }
 
-fn fetch(url: &str, path: &Path, done: &AtomicU64, total: &AtomicU64) -> Result<(), String> {
-    let mut response = agent()
+fn fetch(
+    url: &str,
+    path: &Path,
+    done: &AtomicU64,
+    total: &AtomicU64,
+    timeout: Duration,
+) -> Result<(), String> {
+    crate::offline::url(url)?;
+    let mut response = agent(timeout)
         .get(url)
         .header("User-Agent", USER_AGENT)
         // The API's link answers with JSON about the file without this; the download link
@@ -514,19 +525,37 @@ fn unpack(archive: &Path) -> Result<Vec<u8>, String> {
 #[cfg(not(windows))]
 fn unpack(archive: &Path) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let mut tar = Vec::new();
-    flate2::read::GzDecoder::new(file)
-        .read_to_end(&mut tar)
-        .map_err(|e| format!("gzip: {e}"))?;
+    let tar = gunzip(file, MAX_TAR_BYTES)?;
     tar_file(&tar, ARCHIVED_BINARY).ok_or_else(|| format!("{ARCHIVED_BINARY} not in the archive"))
+}
+
+#[cfg(any(test, not(windows)))]
+fn gunzip(input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(input)
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("gzip: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err("gzip: archive exceeds the unpacked size limit".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn tar_body(body: usize, size: usize) -> Option<(std::ops::Range<usize>, usize)> {
+    let end = body.checked_add(size)?;
+    let padded = size.checked_add(511)? & !511;
+    Some((body..end, body.checked_add(padded)?))
 }
 
 /// A regular file's contents out of an (uncompressed, ustar) tar.
 #[cfg_attr(windows, allow(dead_code))]
 fn tar_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
-    let mut at = 0;
-    while at + 512 <= tar.len() {
-        let header = &tar[at..at + 512];
+    let mut at = 0usize;
+    loop {
+        let body = at.checked_add(512)?;
+        let header = tar.get(at..body)?;
         if header.iter().all(|&b| b == 0) {
             return None;
         }
@@ -542,14 +571,13 @@ fn tar_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
         } else {
             format!("{prefix}/{name}")
         };
-        let size = u64::from_str_radix(field(124..136).trim(), 8).ok()? as usize;
-        let body = at + 512;
+        let size = usize::from_str_radix(field(124..136).trim(), 8).ok()?;
+        let (contents, next) = tar_body(body, size)?;
         if path.trim_start_matches("./") == wanted && matches!(header[156], b'0' | 0) {
-            return tar.get(body..body + size).map(<[u8]>::to_vec);
+            return tar.get(contents).map(<[u8]>::to_vec);
         }
-        at = body + size.div_ceil(512) * 512;
+        at = next;
     }
-    None
 }
 
 fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -587,10 +615,63 @@ fn built_from(binary: &[u8], commit: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BUILD_CHANNEL, Channel, Ordering, Status, Updater, built_from, first_working, release_name,
-        version_label,
-    };
+    use super::*;
+
+    #[test]
+    fn the_updater_times_out_when_the_response_body_stalls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset", listener.local_addr().unwrap());
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            use std::io::BufRead as _;
+            loop {
+                line.clear();
+                if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na")
+                .unwrap();
+            let _ = waiting.recv_timeout(Duration::from_secs(2));
+        });
+        let file = std::env::temp_dir().join(format!("taiko-update-stall-{}", std::process::id()));
+        let done = AtomicU64::new(0);
+        let total = AtomicU64::new(0);
+        let result = fetch(&url, &file, &done, &total, Duration::from_millis(150));
+        let _ = release.send(());
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(total.load(Ordering::Relaxed), 4);
+        let error = result.unwrap_err().to_lowercase();
+        assert!(
+            error.contains("timeout") || error.contains("timed out"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn tar_entry_offsets_reject_overflow() {
+        assert_eq!(tar_body(512, 600), Some((512..1112, 1536)));
+        assert_eq!(tar_body(usize::MAX - 10, 11), None);
+        assert_eq!(tar_body(512, usize::MAX - 513), None);
+    }
+
+    #[test]
+    fn gzip_stops_at_the_unpacked_limit_before_reading_a_bad_tail() {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&[42; 8192]).unwrap();
+        let mut archive = encoder.finish().unwrap();
+        assert_eq!(gunzip(archive.as_slice(), 8192).unwrap(), [42; 8192]);
+        archive.pop();
+        assert_eq!(
+            gunzip(archive.as_slice(), 1024).unwrap_err(),
+            "gzip: archive exceeds the unpacked size limit",
+        );
+    }
 
     #[test]
     fn a_download_counts_only_when_it_carries_the_release_commit() {
