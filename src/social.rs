@@ -393,6 +393,12 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                 w += crate::font::advance(word[fits]);
                 fits += 1;
             }
+            while fits > 1
+                && ("、。，．）」』！？：］】〉》〕".contains(word[fits])
+                    || "「『（［【〈《〔".contains(word[fits - 1]))
+            {
+                fits -= 1;
+            }
             let rest = word.split_off(fits.max(1));
             lines.push(word.iter().collect());
             word = rest;
@@ -3635,6 +3641,11 @@ mod tests {
         s.cursor = 3;
         s.set_players(3, vec![player("x"), player("c"), player("a")], false);
         assert_eq!(s.row(false), Row::Player(1));
+    }
+
+    #[test]
+    fn wrapping_keeps_chinese_punctuation_attached_to_its_text() {
+        assert_eq!(wrap("你好世界你好。世界", 8), ["你好世界你", "好。世界"]);
     }
 
     #[test]
