@@ -1645,6 +1645,9 @@ fn draw_shift(
         let to = [to[0] + (1.0 - ph.cam) * w, to[1]];
         menu_shift::draw_flight(canvas, item, from, (to, size), flight);
     }
+    if let Some(m) = state.menu_shift.as_ref().and_then(|s| s.menu.as_deref()) {
+        m.draw_hat_fall(canvas);
+    }
 }
 
 /// Active mod badges (clicking opens mod select; hovering lists names) and the speed stepper
