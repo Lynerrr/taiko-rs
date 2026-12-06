@@ -14678,7 +14678,12 @@ impl State {
                 m.cancel_leaving();
             }
             self.close_player();
-            if self.music_paused {
+            if self.music_paused
+                && self.scene.is_select()
+                && self.main_menu.is_none()
+                && self.mp.is_none()
+                && !self.picking_lobby_map
+            {
                 self.set_music_paused(false);
             }
         }
