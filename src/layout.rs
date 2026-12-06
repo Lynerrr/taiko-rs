@@ -417,8 +417,8 @@ pub fn preset_area(w: u32, h: u32, screen_w: f32, screen_h: f32) -> Area {
 /// How `begin` prepares the backdrop behind the playfield area and around it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AreaBackdrop {
-    /// A background shows behind the playfield (`bg_brightness > 0`); dim outside a framed area,
-    /// leave the area itself open.
+    /// A background shows behind the playfield (`bg_brightness > 0`); dim the whole screen evenly
+    /// when framed so the playfield area does not stand out as a bright box.
     SeeThrough,
     /// The render pass already cleared the whole target to the inside colour (`dims_background`
     /// with `bg_brightness == 0`); skip the inside rect and any outside bars that match it.
@@ -464,7 +464,7 @@ pub fn begin(c: &mut Canvas, area: Area, backdrop: AreaBackdrop, black: bool) ->
     match backdrop {
         AreaBackdrop::SeeThrough => {
             if !area.is_full() {
-                draw_outside_bars(c, area, full, rgba(outside, 0.85));
+                c.rect(0.0, 0.0, full, VIRTUAL_HEIGHT, rgba(outside, 0.85));
             }
             let start = c.shapes.len();
             c.width = full * area.w / area.h;
