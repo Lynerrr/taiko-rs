@@ -290,3 +290,58 @@ fn pressing_play_detaches_santa_hat_and_drops_it_downward() {
         "expected falling Santa hat to drop downward (early={max_y_early}, late={max_y_late})"
     );
 }
+
+#[test]
+fn menu_santa_hat_draws_over_kiai_panel_frame() {
+    use crate::hit::Canvas;
+    use crate::menu::{Frame, Menu};
+    use crate::render::{self, Theme};
+    use crate::season::Season;
+
+    render::set_frame_theme(Some(Theme {
+        animations: true,
+        season: Season::NewYear,
+        ..Theme::default()
+    }));
+
+    let mut menu = Menu::new();
+    let mut eggs = crate::eggs::MenuEggs::new(1);
+    let f = Frame {
+        maps: 10,
+        song: None,
+        paused: false,
+        beat: Some((100.0, 500.0)),
+        kiai: true,
+        ghosts: None,
+        lane_dim: 1.0,
+        glitch: false,
+        shifting: false,
+        away: None,
+    };
+
+    let mut c = Canvas::default();
+    c.clear(853.3);
+    c.dt_ms = 120.0;
+    menu.draw(&mut c, &f, &mut eggs);
+    render::set_frame_theme(None);
+
+    // Kiai draws a full-width gold-bordered panel frame (`params[1] == 2.0`, half-width > 300).
+    let kiai_frame_idx = c
+        .shapes
+        .iter()
+        .rposition(|s| s.half[0] > 300.0 && (s.params[1] - 2.0).abs() < 0.01 && s.border[0] > 0.9)
+        .expect("expected kiai gold panel frame to be drawn");
+
+    // The selected menu note's Santa hat sits around `lane_top()` (y > 100), well below the brand
+    // logo hat (y < 60). Every rotated pixel of it must appear after the kiai frame.
+    let first_menu_hat_idx = c
+        .shapes
+        .iter()
+        .position(|s| s.angle.abs() > 0.01 && s.center[1] > 100.0)
+        .expect("expected menu note Santa hat shapes to be drawn");
+
+    assert!(
+        first_menu_hat_idx > kiai_frame_idx,
+        "menu note Santa hat (first shape {first_menu_hat_idx}) must draw after kiai panel frame ({kiai_frame_idx})"
+    );
+}

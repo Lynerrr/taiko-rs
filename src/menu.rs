@@ -529,6 +529,16 @@ struct HatFall {
     width: f32,
 }
 
+/// Santa hat queued while drawing the menu lane so it renders over the kiai panel border.
+#[derive(Clone, Copy)]
+struct PendingHat {
+    x: f32,
+    y: f32,
+    width: f32,
+    tilt: f32,
+    alpha: f32,
+}
+
 const HAT_FALL_MS: f32 = 850.0;
 
 impl Menu {
@@ -694,14 +704,19 @@ impl Menu {
             f.ghosts.map(|g| g.dimmed(f.lane_dim)).as_ref(),
             f.beat.map(|b| b.1),
         );
-        self.draw_lane(c, f.away);
+        let hats = self.draw_lane(c, f.away);
         self.draw_drum(c);
         self.draw_burst(c);
+        self.draw_kiai(c, !f.shifting);
+        // Over the panel's edge and the kiai's frame, which would cut through them.
+        for hat in hats.into_iter().flatten() {
+            crate::season::draw_santa_hat(
+                c, hat.x, hat.y, hat.width, hat.tilt, hat.alpha, self.kiai,
+            );
+        }
         if !f.shifting {
             self.draw_hat_fall(c);
         }
-        self.draw_kiai(c, !f.shifting);
-        // Over the panel's edge and the kiai's frame, which would cut through it.
         if let Some((x, y)) = self.chip.take() {
             self.new_chip(c, x, y, 11.0);
         }
@@ -1099,7 +1114,9 @@ impl Menu {
         );
     }
 
-    fn draw_lane(&mut self, c: &mut Canvas, away: Option<Item>) {
+    fn draw_lane(&mut self, c: &mut Canvas, away: Option<Item>) -> [Option<PendingHat>; 2] {
+        let mut hats = [None; 2];
+        let mut hat_count = 0;
         let (left, slot) = Self::slots(c.width);
         let r = note_max_r().min(slot * 0.36);
         // Names stay where they are whichever note is grown.
@@ -1174,7 +1191,21 @@ impl Menu {
                 if near > 0.5 {
                     self.last_hat = Some(([hx, hy], hw));
                 }
-                crate::season::draw_santa_hat(c, hx, hy, hw, tilt, near, self.kiai);
+                let alpha = if near < 0.99 {
+                    near * (0.55 + 0.45 * near)
+                } else {
+                    near
+                };
+                if hat_count < hats.len() {
+                    hats[hat_count] = Some(PendingHat {
+                        x: hx,
+                        y: hy,
+                        width: hw,
+                        tilt,
+                        alpha,
+                    });
+                    hat_count += 1;
+                }
             }
             if near < 0.99 {
                 c.fade_since(start, 1.0, 0.55 + 0.45 * near);
@@ -1218,6 +1249,7 @@ impl Menu {
         self.spot = [left + (self.index() as f32 + 0.5) * slot, note_y()];
         let w = Canvas::text_width(size, names[self.index()]);
         self.brackets(c, x, r * (1.0 + grow()), label_y + size, w, 1.0);
+        hats
     }
 
     /// Corner brackets around a note (`r`) and its name (`w` wide, ending at `bottom`).
