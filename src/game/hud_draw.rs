@@ -178,13 +178,14 @@ impl Play {
                     8.0,
                     fit,
                     &format!(
-                        "[{}]  OD {:.1}{rate}",
+                        "[{}]  OD {:.1}  HP {:.1}{rate}",
                         m.version,
                         // As it plays: with EZ / HR / PR and at this speed.
                         crate::beatmap::od_at_rate(
                             self.game.mods().od_with(m.od, self.game.od_override()),
                             self.game.rate(),
-                        )
+                        ),
+                        self.game.mods().hp(m.hp),
                     ),
                 ),
             );
@@ -768,7 +769,14 @@ impl Play {
                 rgba(0x3a3a4e, 1.0),
                 1.0,
             );
-            let fill = if hp >= 0.5 { 0xFFD34D } else { 0xEB452C };
+            let active = self.game.mods().has(Mod::ActiveHealth);
+            let fill = if active {
+                if hp >= 0.25 { 0x6FE0A0 } else { 0xEB452C }
+            } else if hp >= 0.5 {
+                0xFFD34D
+            } else {
+                0xEB452C
+            };
             if hp > 0.0 {
                 c.round_rect(
                     [1.0, 1.0],
@@ -779,7 +787,9 @@ impl Play {
                     0.0,
                 );
             }
-            c.rect(hw / 2.0 - 0.75, -2.0, 1.5, 12.0, rgba(WHITE, 0.8));
+            if !active {
+                c.rect(hw / 2.0 - 0.75, -2.0, 1.5, 12.0, rgba(WHITE, 0.8));
+            }
         }
     }
 

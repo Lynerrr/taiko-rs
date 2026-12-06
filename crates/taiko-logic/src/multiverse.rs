@@ -5,8 +5,53 @@
 
 use crate::mods::{Mod, Mods};
 
-/// How many universes (playfields) there are.
+/// How many universes (playfields) there are at most (the default).
 pub const COUNT: usize = 8;
+/// Minimum active playfields allowed in Multiverse customization.
+pub const MIN_COUNT: usize = 2;
+
+/// Clamps a requested playfield count to the supported `MIN_COUNT..=COUNT` range.
+#[inline]
+pub fn clamp_count(n: usize) -> usize {
+    n.clamp(MIN_COUNT, COUNT)
+}
+
+/// Gameplay pacing and motion balance for a Multiverse play with `count` active playfields.
+/// Fewer playfields are easier to track visually, so switches come faster, the call window
+/// tightens (staying >= 1.25 beats so every switch remains readable), and unfocused playfields
+/// orbit more briskly. At the default `COUNT` (8) every value matches the original behaviour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Balance {
+    pub count: usize,
+    /// Bars between focus switches outside kiai (2 for 6..=8 fields, 1 for 2..=5).
+    pub switch_bars: usize,
+    /// In kiai with 2..=3 fields, also switch mid-bar when half a bar is at least 1.5 beats.
+    pub kiai_half_bar: bool,
+    /// Telegraph lead time in beats before a switch (2.0 at 8 fields down to 1.25 at 2).
+    pub call_beats: f64,
+    /// Multiplier for unfocused playfield orbit radius and angular speed (1.0 at 8 fields).
+    pub orbit_scale: f32,
+}
+
+#[inline]
+pub fn balance(count: usize) -> Balance {
+    let count = clamp_count(count);
+    let reduced = (COUNT - count) as f64 / (COUNT - MIN_COUNT) as f64;
+    Balance {
+        count,
+        switch_bars: if count <= 5 { 1 } else { 2 },
+        kiai_half_bar: count <= 3,
+        call_beats: 2.0 - 0.75 * reduced,
+        orbit_scale: 1.0 + 0.12 * (COUNT - count) as f32,
+    }
+}
+
+/// Which active playfield (`0..count`) starts in focus. At 8 fields this is `4` (`FIRST_FOCUS`).
+#[inline]
+pub fn first_focus(count: usize) -> usize {
+    let count = clamp_count(count);
+    if count == COUNT { 4 } else { count / 2 }
+}
 
 /// Note colours: (name, don, kat). Dons are always the darker of the two, as in the classic
 /// colours, so they tell apart by brightness too.

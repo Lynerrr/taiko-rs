@@ -1577,14 +1577,15 @@ impl View {
         y + 19.0
     }
 
-    fn draw_preview(&mut self, c: &mut Canvas, scroll_speed: f64) {
+    fn draw_preview(&mut self, c: &mut Canvas, _scroll_speed: f64) {
         let [fx, fy, fw, fh] = self.layout.preview;
         c.rect(fx, fy, fw, fh, rgba(0x0c0c12, 0.7));
         if let Some(g) = &mut self.game {
             let start = c.shapes.len();
             let full = c.width;
             c.width = FRAME_VW;
-            g.draw_playfield(c, scroll_speed);
+            // Editor preview shows the chart's own SV without the player's scroll_speed setting.
+            g.draw_playfield(c, 1.0);
             c.width = full;
             // Clips the playfield made for itself (a glitch's slices) move with its shapes.
             c.transform_since(start, [0.0, 0.0], fw / FRAME_VW, fx, fy);
@@ -9523,5 +9524,29 @@ mod tests {
         assert_eq!(v.ed.chart.object(id).unwrap().time, 1000.0);
         assert!(v.ed.undo());
         assert_eq!(v.ed.chart.object(id).unwrap().time, 1002.0);
+    }
+
+    #[test]
+    fn preview_ignores_player_scroll_speed() {
+        let mut v = view();
+        v.ed.time = 500.0;
+        let mut c1 = Canvas::default();
+        c1.clear(853.0);
+        v.draw(&mut c1, 1.0, crate::autoplay::Settings::default());
+        let mut c2 = Canvas::default();
+        c2.clear(853.0);
+        v.draw(&mut c2, 2.5, crate::autoplay::Settings::default());
+        assert_eq!(
+            c1.shapes.len(),
+            c2.shapes.len(),
+            "preview shape count must not change with player scroll_speed"
+        );
+        for (a, b) in c1.shapes.iter().zip(&c2.shapes) {
+            assert_eq!(
+                bytemuck::bytes_of(a),
+                bytemuck::bytes_of(b),
+                "preview shapes must not shift with player scroll_speed"
+            );
+        }
     }
 }

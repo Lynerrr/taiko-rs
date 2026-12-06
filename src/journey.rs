@@ -1227,6 +1227,8 @@ fn item_to_set_info(item: &JourneyItem) -> Option<download::SetInfo> {
         favourite_count: 0,
         rating: 0.0,
         ranked_date: String::new(),
+        genre_id: None,
+        language_id: None,
         custom,
     })
 }

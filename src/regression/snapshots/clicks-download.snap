@@ -1,13 +1,15 @@
-screen download: Download, 12 areas
-Tab(0) @217,31 -> Select +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +"3.08" +30 more -"Has leaderboard" -"Relevance" -"SORT" -"STATUS" -"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" -"hide installed" -6 more
-Tab(1) @295,31 -> Settings +"1.00 s" +"1.00x" +"<  1.00x  >" +"AUDIO" +"GAMEPLAY" +"Hide GREAT splash" +25 more -"Has leaderboard" -"Relevance" -"SORT" -"STATUS" -"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" -"hide installed" -6 more
-Tab(2) @396,31 -> MpMenu +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +"FORGOT PASSWORD?" +10 more -"Has leaderboard" -"Relevance" -"SORT" -"STATUS" -"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" -"hide installed" -6 more
+screen download: Download, 14 areas
+Tab(0) @217,31 -> Select +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +"3.08" +31 more -"Any" -"GENRE" -"Has leaderboard" -"LANG" -"Relevance" -"SORT" -9 more
+Tab(1) @295,31 -> Settings +"1.00 s" +"1.00x" +"<  1.00x  >" +"AUDIO" +"GAMEPLAY" +"Hide GREAT splash" +25 more -"Any" -"GENRE" -"Has leaderboard" -"LANG" -"Relevance" -"SORT" -9 more
+Tab(2) @396,31 -> MpMenu +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +"FORGOT PASSWORD?" +10 more -"Any" -"GENRE" -"Has leaderboard" -"LANG" -"Relevance" -"SORT" -9 more
 Tab(3) @498,31 -> Download
 DlSource(0) @375,66 -> Download
-DlSource(1) @432,66 -> Download +"Custom approved" +"custom maps from the taiko.rs website" +"search failed: blocked in tests: no programs, no internet" +"search song, mapper, sender..." -"Has leaderboard" -"maps from public osu! mirrors" -"search artist, title, mapper..." -"search failed: blocked in tests: no programs, no inter..."
+DlSource(1) @432,66 -> Download +"Custom approved" +"custom maps from the taiko.rs website" +"search failed: blocked in tests: no programs, no internet" +"search song, mapper, sender..." -"Any" -"GENRE" -"Has leaderboard" -"LANG" -"maps from public osu! mirrors" -"search artist, title, mapper..." -1 more
 TextField @185,66 -> Download
 DlMenu(0) @107,94 -> Download +"Any" +"Graveyard" +"Has leaderboard" +"Loved" +"Pending" +"Qualified" +2 more
 DlMenu(1) @253,94 -> Download +"Artist" +"Difficulty" +"Favourites" +"Plays" +"Ranked" +"Rating" +2 more
 DlHideInstalled @374,94 -> Download
+DlMenu(2) @63,118 -> Download +"Anime" +"Any" +"Classical" +"Electronic" +"Folk" +"Hip Hop" +7 more
+DlMenu(3) @145,118 -> Download +"Any" +"Chinese" +"English" +"French" +"German" +"Instrumental" +8 more
 Changelog @808,9 -> Download +"Close" +"Up/Down, wheel: scroll   Esc: close" +"What's new" +"blocked in tests: no programs, no internet" -"log in" -"what's new"
-Account @740,9 -> MpMenu +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +"FORGOT PASSWORD?" +10 more -"Has leaderboard" -"Relevance" -"SORT" -"STATUS" -"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" -"hide installed" -6 more
+Account @740,9 -> MpMenu +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +"FORGOT PASSWORD?" +10 more -"Any" -"GENRE" -"Has leaderboard" -"LANG" -"Relevance" -"SORT" -9 more

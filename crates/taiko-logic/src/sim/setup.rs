@@ -32,33 +32,69 @@ pub fn roulette_sections(map: &Beatmap) -> Vec<(f64, f64)> {
     }
     out
 }
-/// Multiverse: where the focus moves to another playfield. Every 2 bars, every bar in kiai
-/// time, from the first note to the last, to one that parks well above or below the one that
-/// has it, so the one in focus never hides the one that's called.
+/// Multiverse: where the focus moves to another playfield for `FIELD_COUNT` (8) playfields.
 #[inline]
 pub fn focus_switches(map: &Beatmap) -> Vec<FocusSwitch> {
+    focus_switches_for(map, FIELD_COUNT)
+}
+
+/// Multiverse: focus switches balanced for `count` (`2..=8`) active playfields.
+/// At 8 fields, switches happen every 2 bars (every bar in kiai). With fewer fields,
+/// switches accelerate (every bar for <= 5 fields, and every half-bar in kiai for <= 3
+/// fields when the bar is long enough for the call window).
+pub fn focus_switches_for(map: &Beatmap, count: usize) -> Vec<FocusSwitch> {
+    let bal = crate::multiverse::balance(count);
     let first = map.notes.first().map_or(0.0, |n| n.time);
     let last = map
         .notes
         .iter()
         .map(|n| n.end_time)
         .fold(f64::NEG_INFINITY, f64::max);
-    let mut focus = FIRST_FOCUS;
+    let mut focus = crate::multiverse::first_focus(bal.count);
     let mut out = Vec::new();
+    let pick_next = |current: usize, at: f64| -> usize {
+        let away: Vec<usize> = (0..bal.count)
+            .filter(|&f| {
+                f != current
+                    && (parked_for(f, bal.count).1 - parked_for(current, bal.count).1).abs() >= 80.0
+            })
+            .collect();
+        let pool: Vec<usize> = if away.is_empty() {
+            (0..bal.count).filter(|&f| f != current).collect()
+        } else {
+            away
+        };
+        pool[(hash01(at + 0.83) * pool.len() as f64) as usize % pool.len()]
+    };
     for (i, b) in map.barlines.iter().enumerate().skip(1) {
         let cp = beatmap::control_point_at(&map.control_points, b.time);
-        if i % if cp.kiai { 1 } else { 2 } != 0 || b.time <= first + 1000.0 || b.time >= last {
+        let step = if cp.kiai { 1 } else { bal.switch_bars };
+        if i % step != 0 || b.time <= first + 1000.0 || b.time >= last {
             continue;
         }
-        let away: Vec<usize> = (0..FIELD_COUNT)
-            .filter(|&f| (parked(f).1 - parked(focus).1).abs() >= 80.0)
-            .collect();
-        focus = away[(hash01(b.time + 0.83) * away.len() as f64) as usize % away.len()];
+        focus = pick_next(focus, b.time);
         out.push(FocusSwitch {
             at: b.time,
             field: focus,
             beat: cp.beat_length,
         });
+        // For 2..=3 fields in kiai, insert a mid-bar switch when the next bar is far enough
+        // away that the call telegraph stays readable (>= 1.5 beats each half).
+        if bal.kiai_half_bar
+            && cp.kiai
+            && let Some(next_bar) = map.barlines.get(i + 1)
+        {
+            let span = next_bar.time - b.time;
+            let mid = b.time + span * 0.5;
+            if span >= 3.0 * cp.beat_length.max(100.0) && mid < last {
+                focus = pick_next(focus, mid);
+                out.push(FocusSwitch {
+                    at: mid,
+                    field: focus,
+                    beat: cp.beat_length,
+                });
+            }
+        }
     }
     out
 }

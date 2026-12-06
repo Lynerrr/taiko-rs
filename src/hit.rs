@@ -175,6 +175,8 @@ pub enum Hit {
     ChoiceSearch,
     /// Multiverse setup: a universe's (row) colours, shape, speed or a mod (column).
     UniverseCell(usize, usize),
+    /// Multiverse setup: step the active playfield count (`-1` / `+1`).
+    UniverseCount(i32),
     /// Shapeshift setup: a choice (row, column) / move the selected shape earlier or later.
     ShapeshiftCell(usize, usize),
     ShapeshiftMove(i32),
@@ -213,6 +215,8 @@ pub enum Hit {
     DlDismiss(usize),
     DlCategory(usize),
     DlSort(usize),
+    DlGenre(usize),
+    DlLanguage(usize),
     /// A row of the song select leaderboard (opens its results) / its video button, and a row
     /// of the online leaderboard.
     ScoreRow(usize),
@@ -229,6 +233,8 @@ pub enum Hit {
     Confirm(bool),
     /// The leaderboard's tabs: local (false) or online (true).
     BoardTab(bool),
+    /// Toggle filtering the map leaderboard to the currently selected mods.
+    BoardModFilter,
     /// Song select's right column: the tab with the preview.
     PreviewTab,
     /// Opens the selected map's page in the browser.

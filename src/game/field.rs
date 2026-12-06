@@ -107,6 +107,8 @@ pub struct View {
     pub(super) lies: Vec<f64>,
     /// Multiverse: where the focus moves to another playfield.
     pub(super) focus_switches: Vec<FocusSwitch>,
+    /// Multiverse: how many playfields are active (`2..=FIELD_COUNT`).
+    pub(super) universe_count: usize,
     /// Where the playfield in play was drawn last frame (x, y, w, h on the canvas): the lane,
     /// wherever the mods took it; with Multiverse, the playfield in focus.
     pub(super) zone: Option<[f32; 4]>,
@@ -115,6 +117,7 @@ pub struct View {
 impl View {
     /// A play's drawing state at its start: the default HUD, and what the visual mods worked out
     /// from the map (`for_play`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         min_velocity: f64,
         note_blocks: Vec<NoteBlock>,
@@ -123,6 +126,7 @@ impl View {
         decoy_flows: Vec<u8>,
         lies: Vec<f64>,
         focus_switches: Vec<FocusSwitch>,
+        universe_count: usize,
     ) -> View {
         View {
             min_velocity,
@@ -153,6 +157,7 @@ impl View {
             decoy_flows,
             lies,
             focus_switches,
+            universe_count,
             zone: None,
         }
     }
@@ -204,8 +209,9 @@ impl View {
             .iter()
             .map(|n| n.velocity.abs())
             .fold(min_velocity, f64::min);
+        let universe_count = g.universe_count().unwrap_or_else(multiverse::get_count);
         let focus_switches = if mods.has(Mod::Multiverse) {
-            focus_switches(map)
+            focus_switches_for(map, universe_count)
         } else {
             Vec::new()
         };
@@ -218,6 +224,7 @@ impl View {
             decoy_flows,
             lies,
             focus_switches,
+            universe_count,
         )
     }
 }
@@ -477,9 +484,11 @@ impl Play {
     /// beat. Over the last three quarters of a beat the focus slides across.
     pub(super) fn multiverse_at(&self, t: f64) -> [Focus; FIELD_COUNT] {
         let mut out = [Focus::default(); FIELD_COUNT];
+        let bal = multiverse::balance(self.view.universe_count);
+        let first = multiverse::first_focus(bal.count);
         let sw = &self.view.focus_switches;
         let i = sw.partition_point(|s| s.at <= t);
-        let now = i.checked_sub(1).map_or(FIRST_FOCUS, |i| sw[i].field);
+        let now = i.checked_sub(1).map_or(first, |i| sw[i].field);
         out[now].focus = 1.0;
         out[now].colour = 1.0;
         out[now].grow = 1.0;
@@ -508,11 +517,12 @@ impl Play {
             out[now].settle = 1.0 - p;
             out[next].focus = p;
             out[next].grow = overshoot(x as f32);
-            let called = at - 2.0 * beat;
+            let called = at - bal.call_beats * beat;
             out[next].settle = smooth(called, at - fade, t) as f32;
             // Its notes bloom into colour over the first beat of the call, a beat before the
             // focus lands; the one in focus keeps its colours till then.
-            out[next].colour = smooth(called, called + beat, t) as f32;
+            let bloom_end = (called + beat).min(at - fade * 0.25);
+            out[next].colour = smooth(called, bloom_end, t) as f32;
             out[next].aim = (smooth(called, called + 0.3 * beat, t)
                 * (1.0 - smooth(at - 0.5 * fade, at, t))) as f32;
             // Called, it's already a little bigger than the rest.
@@ -536,8 +546,10 @@ impl Play {
         let looks = self.multiverse_at(t);
         let cp = beatmap::control_point_at(&self.game.map().control_points, t);
         let pulse = breath(cp.beat_phase(t), cp.beat_length);
+        let bal = multiverse::balance(self.view.universe_count);
+        let count = bal.count;
         // Out of focus first, then the one it's heading for, then the one in focus on top.
-        let mut order: [usize; FIELD_COUNT] = std::array::from_fn(|f| f);
+        let mut order: Vec<usize> = (0..count).collect();
         let rank = |f: usize| 2.0 * looks[f].focus + looks[f].aim;
         order.sort_by(|&a, &b| rank(a).total_cmp(&rank(b)));
         // Where each drum ends up on screen, for the sparks.
@@ -553,7 +565,7 @@ impl Play {
         let mut zone = ([0.0f32; 4], 0.0f32);
         for i in order {
             let l = looks[i];
-            let (left, mid, lean) = HOMES[i];
+            let (left, mid, lean) = home_for(i, count);
             let start = c.shapes.len();
             // Drawn at its size in focus, so it reaches as far ahead in time whatever its zoom,
             // with its universe's mods on top of the play's for just as long.
@@ -572,10 +584,13 @@ impl Play {
             // still and breathes with the beat.
             let loose = 1.0 - l.settle;
             let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let turn = dir * TAU * (t / (7000.0 + 1300.0 * i as f64)).rem_euclid(1.0) as f32
-                + i as f32 * 1.7;
-            let parked = (parked(i).0 * w, parked(i).1);
-            let circling = (left * w + ORBIT.0 * turn.cos(), mid + ORBIT.1 * turn.sin());
+            let period = (7000.0 + 1300.0 * i as f64) / bal.orbit_scale as f64;
+            let turn = dir * TAU * (t / period).rem_euclid(1.0) as f32 + i as f32 * 1.7;
+            let parked = (parked_for(i, count).0 * w, parked_for(i, count).1);
+            let circling = (
+                left * w + ORBIT.0 * bal.orbit_scale * turn.cos(),
+                mid + ORBIT.1 * bal.orbit_scale * turn.sin(),
+            );
             let (x, y) = (
                 parked.0 + (circling.0 - parked.0) * loose,
                 parked.1 + (circling.1 - parked.1) * loose,
@@ -630,8 +645,8 @@ impl Play {
             self.ease_field_boxes(boxes, self.game.time());
         }
         // The sparks: from the drum in focus to the drum of the one it's heading for.
-        let to = (0..FIELD_COUNT).find(|&f| looks[f].aim > 0.0);
-        let from = (0..FIELD_COUNT)
+        let to = (0..count).find(|&f| looks[f].aim > 0.0);
+        let from = (0..count)
             .filter(|&f| looks[f].aim == 0.0)
             .max_by(|&a, &b| looks[a].focus.total_cmp(&looks[b].focus));
         if let (Some(from), Some(to)) = (from, to) {
@@ -3497,8 +3512,9 @@ pub(super) const SPIN_R: f32 = 50.0;
 /// Duration in milliseconds of a hit note animation for `style` (`0.0` when off).
 pub(super) fn hit_fly_duration_ms(style: crate::config::HitFlyStyle) -> f64 {
     match style {
-        crate::config::HitFlyStyle::Arc | crate::config::HitFlyStyle::Linear => 160.0,
+        crate::config::HitFlyStyle::Arc => 160.0,
         crate::config::HitFlyStyle::RightArc => 460.0,
+        crate::config::HitFlyStyle::Linear => 360.0,
         crate::config::HitFlyStyle::Drop => 600.0,
         crate::config::HitFlyStyle::Pop => 180.0,
         crate::config::HitFlyStyle::Off => 0.0,

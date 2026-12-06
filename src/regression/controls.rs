@@ -569,6 +569,7 @@ fn caret_at(t0: Instant, ms: u64, x: f32) -> Vec<render::Shape> {
         legacy_menu: false,
         pulse: 0.0,
         kiai: 0.0,
+        ..render::Theme::default()
     }));
     render::set_frame_time(Some(t0 + Duration::from_millis(ms)));
     let mut c = Canvas::default();

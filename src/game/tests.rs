@@ -1256,6 +1256,63 @@ fn multiverse_calls_the_next_playfield_and_moves_the_focus_on_bars() {
     assert!(at(3950.0)[next].grow > 1.0 && (done[next].grow - 1.0).abs() < 1e-6);
 }
 
+#[test]
+fn multiverse_fewer_fields_balances_switches_spacing_and_draw_count() {
+    let base = kiai_game("MV");
+
+    for count in multiverse::MIN_COUNT..=multiverse::COUNT {
+        let mut g = kiai_game("MV").game;
+        g.set_universe_count(Some(count));
+        let mut play = Play::new(g);
+        let sw = &play.view.focus_switches;
+        assert!(!sw.is_empty(), "count={count} must produce focus switches");
+        let mut cur = multiverse::first_focus(count);
+        for s in sw {
+            assert!(s.field < count, "switch field {} >= count {count}", s.field);
+            assert_ne!(
+                s.field, cur,
+                "consecutive switch must pick a different field"
+            );
+            assert!(
+                (parked_for(s.field, count).1 - parked_for(cur, count).1).abs() >= 80.0,
+                "count={count}: fields {cur} and {} too close",
+                s.field
+            );
+            cur = s.field;
+        }
+        // Fewer fields accelerate switches relative to the 8-field baseline.
+        if count <= 5 {
+            assert!(
+                sw.len() > base.view.focus_switches.len(),
+                "count={count} should switch more often than 8 fields ({} vs {})",
+                sw.len(),
+                base.view.focus_switches.len()
+            );
+        }
+        // Verify drawing works cleanly at every field count.
+        let mut c = Canvas::default();
+        c.clear(853.3);
+        play.draw_playfield(&mut c, 1.0);
+        assert!(!c.shapes.is_empty());
+    }
+
+    // 2 fields draws significantly fewer shapes than 8 fields.
+    let mut g2 = kiai_game("MV").game;
+    g2.set_universe_count(Some(2));
+    let mut p2 = Play::new(g2);
+    let mut c2 = Canvas::default();
+    c2.clear(853.3);
+    p2.draw_playfield(&mut c2, 1.0);
+
+    let mut g8 = kiai_game("MV").game;
+    g8.set_universe_count(Some(8));
+    let mut p8 = Play::new(g8);
+    let mut c8 = Canvas::default();
+    c8.clear(853.3);
+    p8.draw_playfield(&mut c8, 1.0);
+    assert!(c2.shapes.len() < c8.shapes.len());
+}
+
 /// `TAIKO_MOD_SHOTS=<dir>`: a few frames of every mod as PNGs (drawn on the CPU), to look at.
 #[test]
 fn mod_shots() {
@@ -2927,7 +2984,7 @@ fn hit_fly_pose_distinguishes_all_styles_and_durations() {
     );
     assert_eq!(
         super::field::hit_fly_duration_ms(HitFlyStyle::Linear),
-        160.0
+        360.0
     );
     assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Drop), 600.0);
     assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Pop), 180.0);
@@ -3073,9 +3130,9 @@ fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
         })
     };
 
-    // 80 ms after hit: halfway through 160 ms Arc/Linear, 4/9 through 180 ms Pop.
+    // 80 ms after hit: halfway through 160 ms Arc, 4/9 through 180 ms Pop, 2/9 through 360 ms Linear.
     let arc = draw_at(&mut play, 1080.0, HitFlyStyle::Arc, 853.3);
-    let linear = draw_at(&mut play, 1080.0, HitFlyStyle::Linear, 853.3);
+    let linear = draw_at(&mut play, 1180.0, HitFlyStyle::Linear, 853.3);
     let pop = draw_at(&mut play, 1080.0, HitFlyStyle::Pop, 853.3);
     let off = draw_at(&mut play, 1080.0, HitFlyStyle::Off, 853.3);
 
@@ -3085,7 +3142,7 @@ fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
     );
     assert!(
         has_circle_at(&linear, HIT_X * 0.5, LANE_Y * 0.5, NOTE_R),
-        "Linear should draw a flying note heading toward the top-left corner"
+        "Linear should draw a flying note halfway to the top-left corner at 180 ms"
     );
     let pop_r = NOTE_R * (1.0 + 0.55 * (80.0 / 180.0));
     assert!(
@@ -3099,17 +3156,20 @@ fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
         off.shapes.len() < arc.shapes.len()
             && off.shapes.len() < linear.shapes.len()
             && off.shapes.len() < pop.shapes.len(),
-        "Off should emit fewer shapes than active styles at 80 ms"
+        "Off should emit fewer shapes than active styles"
     );
 
-    // 230 ms after hit: Arc/Linear/Pop have finished, while RightArc (460 ms) is halfway across.
+    // 230 ms after hit: Arc/Pop have finished, Linear (360 ms) and RightArc (460 ms) are still active.
     let off_late = draw_at(&mut play, 1230.0, HitFlyStyle::Off, 853.3);
     let arc_late = draw_at(&mut play, 1230.0, HitFlyStyle::Arc, 853.3);
     let linear_late = draw_at(&mut play, 1230.0, HitFlyStyle::Linear, 853.3);
     let pop_late = draw_at(&mut play, 1230.0, HitFlyStyle::Pop, 853.3);
     assert_eq!(arc_late.shapes.len(), off_late.shapes.len());
-    assert_eq!(linear_late.shapes.len(), off_late.shapes.len());
+    assert!(linear_late.shapes.len() > off_late.shapes.len());
     assert_eq!(pop_late.shapes.len(), off_late.shapes.len());
+    let linear_done = draw_at(&mut play, 1380.0, HitFlyStyle::Linear, 853.3);
+    let off_done = draw_at(&mut play, 1380.0, HitFlyStyle::Off, 853.3);
+    assert_eq!(linear_done.shapes.len(), off_done.shapes.len());
 
     let right_16_9 = draw_at(&mut play, 1230.0, HitFlyStyle::RightArc, 853.3);
     let right_21_9 = draw_at(&mut play, 1230.0, HitFlyStyle::RightArc, 1120.0);

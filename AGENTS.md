@@ -22,6 +22,13 @@
   `Changelog: skip` explicitly hides the entire commit, even if it has other changelog lines.
 - Preserve the player-facing `Changelog:` lines in the final squash commit body. A PR
   description alone does not publish release notes.
+- For release PRs into stable (`release/X.Y.Z`), write the squash body as a concise net diff
+  against the previous stable release (see `docs/releasing.md`):
+  - Start with a versioned headline: `Changelog: taiko.rs X.Y.Z: <2-4 main highlights>`.
+  - Consolidate related PRs into ~8-18 one-sentence bullets, ordered from major features to UI/UX
+    improvements to bug fixes.
+  - Omit fixes for bugs introduced on `dev` during the same cycle and omit `Builds are now
+    version X.Y.Z` filler lines.
 - Preserve historical notes for non-Conventional subjects: their first line and bullet points
   remain visible. Recognize Conventional subjects only for the types listed above; a historical
   prefix such as `Windows:` is not a commit type. New commits must still follow the required format.

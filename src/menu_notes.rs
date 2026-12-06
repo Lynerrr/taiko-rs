@@ -339,13 +339,29 @@ pub fn draw(
     let (width, secs) = (c.width, clock / 1000.0);
     let swell = 1.0 + kiai * 0.35 + kick * 0.15;
     let bright = view.fade * (1.0 + kiai * 0.6);
+    let garland = crate::season::is_new_year();
     for (k, route) in ROUTES.iter().enumerate() {
         let universe = universes[(k + shift) % universes.len()];
-        // The route itself: a dotted line, barely there.
-        const DOTS: usize = 56;
-        for dot in 0..DOTS {
-            let [x, y] = route_point(route, dot as f32 / DOTS as f32, secs, width, swell);
-            c.rect(x, y, 2.0, 2.0, rgba(universe.idle(), 0.09 * bright));
+        if garland {
+            // Festive garland wire running edge-to-edge across the screen (`route_point` starts at
+            // `0.06 * width` when `along = 0`, so start slightly negative to reach the left edge).
+            const SEGS: usize = 38;
+            const START_ALONG: f32 = -0.08;
+            let wire_alpha = (0.34 * bright).min(0.6);
+            let mut prev = route_point(route, START_ALONG, secs, width, swell);
+            for s in 1..=SEGS {
+                let along = START_ALONG + (1.0 - START_ALONG) * (s as f32 / SEGS as f32);
+                let next = route_point(route, along, secs, width, swell);
+                crate::season::draw_garland_wire_segment(c, prev, next, wire_alpha);
+                prev = next;
+            }
+        } else {
+            // The route itself: a dotted line, barely there.
+            const DOTS: usize = 56;
+            for dot in 0..DOTS {
+                let [x, y] = route_point(route, dot as f32 / DOTS as f32, secs, width, swell);
+                c.rect(x, y, 2.0, 2.0, rgba(universe.idle(), 0.09 * bright));
+            }
         }
         let ms = route.ms / universe.speed();
         if gold.want == Some(k) {
@@ -375,13 +391,30 @@ pub fn draw(
             let ends = ((along + PAST) / PAST)
                 .min((1.0 - along) * 8.0)
                 .clamp(0.0, 1.0);
-            let col = if note.kat {
-                universe.kat()
-            } else {
-                universe.don()
-            };
+            let col = crate::season::garland_bulb_colour(universe.don(), universe.kat(), note.kat);
             let r = route.r * if note.big { 1.45 } else { 1.0 } + kick * 1.5;
-            crate::game::shaped_note(c, universe.shape, x, y, r, col, route.alpha * bright * ends);
+            if garland {
+                crate::season::draw_garland_bulb(
+                    c,
+                    x,
+                    y,
+                    r,
+                    col,
+                    route.alpha * 1.45 * bright * ends,
+                    kiai,
+                    kick,
+                );
+            } else {
+                crate::game::shaped_note(
+                    c,
+                    universe.shape,
+                    x,
+                    y,
+                    r,
+                    col,
+                    route.alpha * bright * ends,
+                );
+            }
         }
     }
 }
@@ -495,10 +528,26 @@ pub fn draw_more(c: &mut Canvas, view: &View, clock: f32, shift: usize, crowd: C
             None => (0.0, 1.0, f64::MIN, f64::MAX),
         };
         let bright = view.fade * shown * left * (1.0 + crowd.kiai * 0.6);
-        const DOTS: usize = 56;
-        for dot in 0..DOTS {
-            let [x, y] = route_point(route, dot as f32 / DOTS as f32, secs, width, swell);
-            c.rect(x + dx, y, 2.0, 2.0, rgba(universe.idle(), 0.09 * bright));
+        let garland = crate::season::is_new_year();
+        if garland {
+            const SEGS: usize = 38;
+            const START_ALONG: f32 = -0.08;
+            let wire_alpha = (0.18 * bright).min(0.35);
+            let [px, py] = route_point(route, START_ALONG, secs, width, swell);
+            let mut prev = [px + dx, py];
+            for s in 1..=SEGS {
+                let along = START_ALONG + (1.0 - START_ALONG) * (s as f32 / SEGS as f32);
+                let [nx, ny] = route_point(route, along, secs, width, swell);
+                let next = [nx + dx, ny];
+                crate::season::draw_garland_wire_segment(c, prev, next, wire_alpha);
+                prev = next;
+            }
+        } else {
+            const DOTS: usize = 56;
+            for dot in 0..DOTS {
+                let [x, y] = route_point(route, dot as f32 / DOTS as f32, secs, width, swell);
+                c.rect(x + dx, y, 2.0, 2.0, rgba(universe.idle(), 0.09 * bright));
+            }
         }
         if dx >= width * 1.1 {
             continue;
@@ -521,14 +570,14 @@ pub fn draw_more(c: &mut Canvas, view: &View, clock: f32, shift: usize, crowd: C
             let ends = ((along + PAST) / PAST)
                 .min((1.0 - along) * 8.0)
                 .clamp(0.0, 1.0);
-            let col = if note.kat {
-                universe.kat()
-            } else {
-                universe.don()
-            };
+            let col = crate::season::garland_bulb_colour(universe.don(), universe.kat(), note.kat);
             let r = route.r * if note.big { 1.45 } else { 1.0 } + crowd.kick * 1.5;
             let a = route.alpha * MORE_ALPHA * bright * ends;
-            crate::game::shaped_note(c, universe.shape, x, y, r, col, a);
+            if garland {
+                crate::season::draw_garland_bulb(c, x, y, r, col, a * 1.35, crowd.kiai, crowd.kick);
+            } else {
+                crate::game::shaped_note(c, universe.shape, x, y, r, col, a);
+            }
         }
     }
 }

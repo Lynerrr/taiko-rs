@@ -698,6 +698,8 @@ pub struct Config {
     pub touch_layout: TouchLayout,
     /// Where F12 screenshots go.
     pub screenshot_to: ScreenshotTo,
+    /// Seasonal visual decorations (Auto = Dec 15 - Jan 15, On, or Off).
+    pub seasonal_theme: crate::season::SeasonalTheme,
     /// Where maps saved from Journey go: taiko.rs's own Songs folder (default) or osu!'s.
     pub journey_save_to: JourneySaveTo,
     /// Liking a map in Journey automatically saves it from the temporary cache to the library.
@@ -987,6 +989,8 @@ pub struct Config {
     pub tja_folder: Option<PathBuf>,
     /// Multiverse's universes: each playfield's colours, note shape, speed and mods.
     pub universes: [crate::multiverse::Universe; crate::multiverse::COUNT],
+    /// Multiverse's active playfield count (`2..=8`, default 8).
+    pub multiverse_count: usize,
     /// The player's Multiverse presets.
     pub universe_presets: Vec<crate::multiverse::Preset>,
     /// Shapeshift: how often the lane changes shape, how long the morph takes, the order.
@@ -1053,6 +1057,7 @@ impl Default for Config {
             } else {
                 ScreenshotTo::Clipboard
             },
+            seasonal_theme: crate::season::SeasonalTheme::Auto,
             journey_save_to: JourneySaveTo::Own,
             journey_save_on_like: true,
             journey_focus: JourneyFocus::Any,
@@ -1200,6 +1205,7 @@ impl Default for Config {
             songs_folder: None,
             tja_folder: None,
             universes: crate::multiverse::defaults(),
+            multiverse_count: crate::multiverse::COUNT,
             universe_presets: Vec::new(),
             shapeshift: Default::default(),
             random_seed: fresh_seed(),
@@ -2038,6 +2044,10 @@ impl Config {
                 "screenshot_to" => {
                     cfg.screenshot_to = ScreenshotTo::parse(v).unwrap_or(cfg.screenshot_to)
                 }
+                "seasonal_theme" => {
+                    cfg.seasonal_theme =
+                        crate::season::SeasonalTheme::parse(v).unwrap_or(cfg.seasonal_theme)
+                }
                 "journey_save_to" => {
                     cfg.journey_save_to = JourneySaveTo::parse(v).unwrap_or(cfg.journey_save_to)
                 }
@@ -2109,6 +2119,11 @@ impl Config {
                 "songs_folder" => cfg.songs_folder = (!v.is_empty()).then(|| PathBuf::from(v)),
                 "tja_folder" => cfg.tja_folder = (!v.is_empty()).then(|| PathBuf::from(v)),
                 "multiverse" => cfg.universes = crate::multiverse::parse(v),
+                "multiverse_count" => {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        cfg.multiverse_count = crate::multiverse::clamp_count(n);
+                    }
+                }
                 "multiverse_preset" => cfg
                     .universe_presets
                     .extend(crate::multiverse::Preset::parse(v)),
@@ -2346,6 +2361,8 @@ impl Config {
              touch_layout = {}\n\
              # where F12 screenshots go: clipboard, folder (Screenshots) or both\n\
              screenshot_to = {}\n\
+             # seasonal decorations (New Year / Winter): auto (Dec 15 - Jan 15), on or off\n\
+             seasonal_theme = {}\n\
              # the interface's language: en, ja or ru\n\
              language = {}\n\
              # installed font family; empty uses the built-in pixel font\n\
@@ -2444,6 +2461,7 @@ impl Config {
                 .join(", "),
             self.touch_layout.name(),
             self.screenshot_to.key(),
+            self.seasonal_theme.key(),
             self.language.code(),
             self.ui_font.replace(['\r', '\n'], ""),
             self.show_playfield_size,
@@ -2657,6 +2675,12 @@ impl Config {
             "# Multiverse's universes, one per playfield, ; between: colours, note shape, speed and mods (C in the mod select)\nmultiverse = {}\n",
             crate::multiverse::format(&self.universes)
         ));
+        if self.multiverse_count != crate::multiverse::COUNT {
+            out.push_str(&format!(
+                "multiverse_count = {}\n",
+                crate::multiverse::clamp_count(self.multiverse_count)
+            ));
+        }
         out.push_str(&format!(
             "# where the interface's parts go (the interface editor), and your own layouts, one per line: name: layout\nhud_layout = {}\n",
             self.hud.format()

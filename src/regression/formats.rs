@@ -475,6 +475,7 @@ pad_keys = #305, none, Left, South
 preset_keys = F7, F8
 touch_layout = DKKD
 screenshot_to = both
+seasonal_theme = on
 language = ru
 ui_font = Abel
 show_playfield_size = false

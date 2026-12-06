@@ -318,7 +318,32 @@ impl Screen for ResultsScreen {
             let done = waited.as_secs_f32() / NONSTOP_RESULTS.as_secs_f32();
             results.nonstop = Some((done.min(1.0), left.as_secs_f32().ceil() as u32));
         }
+        if crate::season::is_new_year() {
+            let elapsed_ms = frame
+                .now
+                .saturating_duration_since(results.shown)
+                .as_secs_f32()
+                * 1000.0;
+            crate::season::draw_snow(canvas, elapsed_ms, 0.0, 0.65);
+        }
         results.draw(canvas);
+        if crate::season::is_new_year() && !results.failed && results.stats.miss == 0 {
+            let k = frame
+                .now
+                .saturating_duration_since(results.shown)
+                .as_secs_f32()
+                / 1.2;
+            if k < 1.0 && render::animations() {
+                crate::season::draw_festive_burst(
+                    canvas,
+                    canvas.width * 0.24,
+                    render::VIRTUAL_HEIGHT * 0.34,
+                    k,
+                    72.0,
+                    0.9,
+                );
+            }
+        }
         if next {
             let failed = results.failed;
             state.journey_next_from_results(failed);

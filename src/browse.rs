@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use crate::download::{self, Category, Diff, Job, SetInfo, SortKey};
+use crate::download::{
+    self, Category, Diff, Job, OsuGenre, OsuLanguage, SearchFilter, SetInfo, SortKey,
+};
 use crate::hit::{Canvas, Hit};
 use crate::library::Entry;
 use crate::render::{accent, approach, rgba};
@@ -24,12 +26,84 @@ const LIST_BOTTOM: f32 = 436.0;
 const COVER_FETCHES: usize = 4;
 /// Downloads the panel under the list shows at once.
 const PANEL_ROWS: usize = 3;
+/// How long a newly downloaded card holds its green "installed" state before sliding away.
+const EXIT_HOLD_MS: f32 = 420.0;
+/// How long the card slides right and fades out.
+const EXIT_SLIDE_MS: f32 = 260.0;
+const EXIT_SLIDE_END_MS: f32 = EXIT_HOLD_MS + EXIT_SLIDE_MS;
+/// How long the vacated slot smoothly collapses after the card has faded out.
+const EXIT_COLLAPSE_MS: f32 = 220.0;
+/// Cooldown after scrolling or clicking before vacated slots collapse, so rapid downloads never
+/// shift cards under the pointer.
+const COLLAPSE_SETTLE_MS: f32 = 550.0;
+
+/// Exit animation state for a map that finished downloading while `hide_installed` is on.
+#[derive(Clone, Copy, Debug, Default)]
+struct ExitAnim {
+    /// Elapsed ms through the hold and slide-out phases (`0..=EXIT_SLIDE_END_MS`).
+    slide_ms: f32,
+    /// Elapsed ms through the vertical collapse phase (`0..=EXIT_COLLAPSE_MS`).
+    collapse_ms: f32,
+}
+
+impl ExitAnim {
+    fn height_frac(self) -> f32 {
+        if self.collapse_ms <= 0.0 {
+            return 1.0;
+        }
+        let t = (self.collapse_ms / EXIT_COLLAPSE_MS).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    fn slide_progress(self) -> f32 {
+        ((self.slide_ms - EXIT_HOLD_MS) / EXIT_SLIDE_MS).clamp(0.0, 1.0)
+    }
+
+    fn alpha(self) -> f32 {
+        if self.slide_ms <= EXIT_HOLD_MS {
+            1.0
+        } else {
+            let t = self.slide_progress();
+            (1.0 - t * t).clamp(0.0, 1.0)
+        }
+    }
+
+    fn slide_offset(self, col: f32) -> f32 {
+        let t = self.slide_progress();
+        let ease = 1.0 - (1.0 - t).powi(3);
+        ease * (col * 0.16).clamp(48.0, 80.0)
+    }
+
+    fn flash(self) -> f32 {
+        let u = (self.slide_ms / EXIT_HOLD_MS).clamp(0.0, 1.0);
+        let rise = (u / 0.18).min(1.0);
+        rise * (1.0 - 0.3 * u)
+    }
+
+    fn is_sliding(self) -> bool {
+        self.slide_ms >= EXIT_HOLD_MS
+    }
+
+    fn is_collapsing(self) -> bool {
+        self.slide_ms >= EXIT_SLIDE_END_MS
+    }
+
+    fn is_done(self) -> bool {
+        self.collapse_ms >= EXIT_COLLAPSE_MS
+    }
+}
+
+fn set_key(set: &SetInfo) -> (u32, bool) {
+    (set.id, set.custom.is_some())
+}
 
 /// The filter row's drop-down lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Menu {
     Status,
     Sort,
+    Genre,
+    Language,
 }
 
 /// A result's cover in `download::covers_dir`.
@@ -77,6 +151,8 @@ pub struct Browse {
     other_category: Category,
     pub sort: SortKey,
     pub desc: bool,
+    pub genre: OsuGenre,
+    pub language: OsuLanguage,
     pub results: Vec<SetInfo>,
     pub cursor: usize,
     scroll: f32,
@@ -128,9 +204,13 @@ pub struct Browse {
     epic_custom: HashSet<u32>,
     /// Leave out the sets already installed (`Config::download_hide_installed`).
     pub hide_installed: bool,
-    /// The results looked at for that so far, by (set id, custom): a set downloaded after it
-    /// was listed stays in the list until the next search.
+    /// The results looked at for that so far, by (set id, custom): sets already installed when
+    /// first seen are removed immediately; sets installed later animate out if visible.
     checked: HashSet<(u32, bool)>,
+    /// Visible results currently animating out after finishing a download.
+    exiting: HashMap<(u32, bool), ExitAnim>,
+    /// Remaining ms to wait before collapsing faded-out slots after recent scrolling or clicks.
+    collapse_hold_ms: f32,
 }
 
 impl Default for Browse {
@@ -142,6 +222,8 @@ impl Default for Browse {
             other_category: Category::CustomApproved,
             sort: SortKey::Relevance,
             desc: true,
+            genre: OsuGenre::Any,
+            language: OsuLanguage::Any,
             results: Vec::new(),
             cursor: 0,
             scroll: 0.0,
@@ -175,6 +257,8 @@ impl Default for Browse {
             epic_custom: HashSet::new(),
             hide_installed: false,
             checked: HashSet::new(),
+            exiting: HashMap::new(),
+            collapse_hold_ms: 0.0,
         }
     }
 }
@@ -221,6 +305,10 @@ impl Browse {
     fn fetch(&mut self, query: String, page: usize) {
         let (tx, rx) = mpsc::channel();
         let (category, sort, desc) = (self.category, self.sort, self.desc);
+        let filter = SearchFilter {
+            genre: self.genre,
+            language: self.language,
+        };
         let loved: Option<Vec<u32>> = self
             .loved_here
             .as_ref()
@@ -251,7 +339,7 @@ impl Browse {
                     crate::custom::search(&query, c == Category::CustomApproved, sort, desc)
                         .map(|sets| (sets, false))
                 }
-                _ => download::search(&query, category, sort, desc, page),
+                _ => download::search(&query, category, sort, desc, filter, page),
             };
             let _ = tx.send(found);
         });
@@ -368,6 +456,8 @@ impl Browse {
             .get(self.cursor)
             .map(|s| (s.id, s.custom.is_some()));
         self.results = sets;
+        self.exiting
+            .retain(|k, _| self.results.iter().any(|s| set_key(s) == *k));
         self.cursor = selected
             .and_then(|key| {
                 self.results
@@ -381,6 +471,8 @@ impl Browse {
     /// (or if it fails).
     fn forget_results(&mut self) {
         self.checked.clear();
+        self.exiting.clear();
+        self.collapse_hold_ms = 0.0;
         self.results.clear();
         self.cursor = 0;
         (self.page, self.more) = (0, false);
@@ -421,21 +513,32 @@ impl Browse {
         }
         self.hide_installed = hide;
         self.checked.clear();
+        self.exiting.clear();
+        self.collapse_hold_ms = 0.0;
         if !hide {
             self.search_now();
         }
     }
 
-    /// Takes the installed sets out of the results when they're to be left out. Each result is
-    /// looked at once, so one downloaded from the list stays there.
-    pub fn drop_installed(&mut self, installed: &dyn Fn(&SetInfo) -> bool) {
+    /// Postpones vertical slot collapse briefly while the player is actively scrolling or clicking.
+    pub fn note_interaction(&mut self) {
+        if self.hide_installed {
+            self.collapse_hold_ms = COLLAPSE_SETTLE_MS;
+        }
+    }
+
+    /// Removes every installed set from the results immediately (used by layouts that don't run
+    /// the desktop card exit animation, such as phone download).
+    pub fn drop_installed_now(&mut self, installed: &dyn Fn(&SetInfo) -> bool) {
         if !self.hide_installed {
             return;
         }
+        self.exiting.clear();
         let mut i = 0;
         while i < self.results.len() {
-            let set = &self.results[i];
-            if !self.checked.insert((set.id, set.custom.is_some())) || !installed(set) {
+            let key = set_key(&self.results[i]);
+            self.checked.insert(key);
+            if !installed(&self.results[i]) {
                 i += 1;
                 continue;
             }
@@ -445,6 +548,107 @@ impl Browse {
             }
         }
         self.cursor = self.cursor.min(self.results.len().saturating_sub(1));
+    }
+
+    /// Synchronizes `results` with `installed` when `hide_installed` is on:
+    /// - sets already installed when first seen are removed immediately;
+    /// - sets newly installed off-screen are removed immediately, anchoring `scroll` when above
+    ///   the viewport so visible cards never jump;
+    /// - sets newly installed on-screen play a hold -> slide-out -> collapse animation, deferring
+    ///   collapse briefly while the player is actively scrolling or clicking.
+    fn sync_installed(
+        &mut self,
+        installed: &dyn Fn(&SetInfo) -> bool,
+        top: f32,
+        bottom: f32,
+        dt_ms: f32,
+    ) {
+        if !self.hide_installed {
+            self.exiting.clear();
+            self.collapse_hold_ms = 0.0;
+            return;
+        }
+        let dt = dt_ms.max(0.0);
+        self.collapse_hold_ms = (self.collapse_hold_ms - dt).max(0.0);
+        let view = (bottom - top).max(0.0);
+        let mut cursor_y = 0.0_f32;
+        let mut anchor_delta = 0.0_f32;
+        let mut remove = Vec::new();
+
+        for (i, set) in self.results.iter().enumerate() {
+            let key = set_key(set);
+            let old_h = self
+                .exiting
+                .get(&key)
+                .map_or(ROW, |a| ROW * a.height_frac());
+            let row_top = cursor_y - self.scroll;
+            let row_bottom = row_top + old_h;
+            let above_view = row_bottom <= 0.0;
+            let below_view = row_top >= view;
+            cursor_y += old_h;
+
+            let is_installed = installed(set);
+            let first_seen = self.checked.insert(key);
+            if !is_installed {
+                self.exiting.remove(&key);
+                continue;
+            }
+            if first_seen || above_view || below_view {
+                self.exiting.remove(&key);
+                remove.push(i);
+                if above_view {
+                    anchor_delta += old_h;
+                }
+                continue;
+            }
+            if let Some(anim) = self.exiting.get_mut(&key) {
+                if anim.slide_ms < EXIT_SLIDE_END_MS {
+                    anim.slide_ms = (anim.slide_ms + dt).min(EXIT_SLIDE_END_MS);
+                } else if self.collapse_hold_ms <= 0.0 {
+                    anim.collapse_ms = (anim.collapse_ms + dt).min(EXIT_COLLAPSE_MS);
+                }
+                if anim.is_done() {
+                    self.exiting.remove(&key);
+                    remove.push(i);
+                }
+            } else {
+                self.exiting.insert(key, ExitAnim::default());
+            }
+        }
+
+        if !remove.is_empty() {
+            let removed_before = remove.iter().filter(|&&idx| idx < self.cursor).count();
+            for &idx in remove.iter().rev() {
+                self.results.remove(idx);
+            }
+            self.cursor = self
+                .cursor
+                .saturating_sub(removed_before)
+                .min(self.results.len().saturating_sub(1));
+        }
+        if anchor_delta > 0.0 {
+            self.scroll = (self.scroll - anchor_delta).max(0.0);
+            self.scroll_target = (self.scroll_target - anchor_delta).max(0.0);
+        }
+    }
+
+    fn row_height(&self, set: &SetInfo) -> f32 {
+        self.exiting
+            .get(&set_key(set))
+            .map_or(ROW, |a| ROW * a.height_frac())
+    }
+
+    fn row_offset(&self, index: usize) -> f32 {
+        self.results
+            .iter()
+            .take(index)
+            .map(|s| self.row_height(s))
+            .sum()
+    }
+
+    fn content_height(&self) -> f32 {
+        let rows: f32 = self.results.iter().map(|s| self.row_height(s)).sum();
+        rows + if self.results.is_empty() { 0.0 } else { ROW }
     }
 
     pub fn flip_sort(&mut self) {
@@ -475,6 +679,26 @@ impl Browse {
             self.desc = s.default_desc();
         }
         self.search_now();
+    }
+
+    pub fn set_genre(&mut self, genre: OsuGenre) {
+        self.opened = None;
+        self.menu = None;
+        if genre != self.genre {
+            self.genre = genre;
+            self.forget_results();
+            self.search_now();
+        }
+    }
+
+    pub fn set_language(&mut self, language: OsuLanguage) {
+        self.opened = None;
+        self.menu = None;
+        if language != self.language {
+            self.language = language;
+            self.forget_results();
+            self.search_now();
+        }
     }
 
     pub fn step_category(&mut self, dir: i32) {
@@ -523,6 +747,8 @@ impl Browse {
         (self.page, self.more) = (0, false);
         (self.scroll_target, self.follow) = (0.0, true);
         self.results = vec![set];
+        self.exiting.clear();
+        self.collapse_hold_ms = 0.0;
         self.cursor = 0;
     }
 
@@ -660,6 +886,8 @@ impl Browse {
                             String::new()
                         };
                         self.checked.clear();
+                        self.exiting.clear();
+                        self.collapse_hold_ms = 0.0;
                         if growing {
                             self.replace_keeping_selection(sets);
                         } else {
@@ -721,6 +949,7 @@ impl Browse {
     pub fn scroll_by(&mut self, notches: i32) {
         self.follow = false;
         self.scroll_target -= notches as f32 * ROW * 1.5;
+        self.note_interaction();
     }
 
     pub fn set_query(&mut self, text: String) {
@@ -757,6 +986,7 @@ impl Browse {
         self.follow = true;
         let last = self.results.len().saturating_sub(1) as i32;
         self.cursor = (self.cursor as i32 + n).clamp(0, last.max(0)) as usize;
+        self.note_interaction();
     }
 
     pub fn selected(&self) -> Option<&SetInfo> {
@@ -973,6 +1203,31 @@ impl Browse {
                 right_of_filters = hx + hw;
             }
         }
+        let fy2 = fy + 24.0;
+        let genre_x = x0;
+        let mut lang_x = genre_x;
+        let has_extra_row = !self.category.is_ours();
+        if has_extra_row {
+            let gw = dropdown(
+                c,
+                genre_x,
+                fy2,
+                "GENRE",
+                self.genre.name(),
+                Hit::DlMenu(2),
+                self.menu == Some(Menu::Genre),
+            );
+            lang_x = genre_x + gw + 6.0;
+            let _ = dropdown(
+                c,
+                lang_x,
+                fy2,
+                "LANG",
+                self.language.name(),
+                Hit::DlMenu(3),
+                self.menu == Some(Menu::Language),
+            );
+        }
         if !self.results.is_empty() {
             let n = self.results.len();
             let count = match self.loved_count {
@@ -997,58 +1252,78 @@ impl Browse {
         } else {
             0.0
         };
-        let (top, bottom) = (LIST_TOP, LIST_BOTTOM - panel_h);
+        let (top, bottom) = (
+            LIST_TOP + if has_extra_row { 24.0 } else { 0.0 },
+            LIST_BOTTOM - panel_h,
+        );
+        self.sync_installed(installed, top, bottom, c.dt_ms);
         let view = bottom - top;
         // A last row says whether more are coming.
-        let rows = self.results.len() + usize::from(!self.results.is_empty());
-        let max_scroll = (rows as f32 * ROW - view).max(0.0);
+        let content_h = self.content_height();
+        let max_scroll = (content_h - view).max(0.0);
         if self.follow {
             // Just far enough to keep the selection in view.
-            let sel = self.cursor as f32 * ROW;
+            let sel = self.row_offset(self.cursor);
+            let sel_h = self
+                .results
+                .get(self.cursor)
+                .map_or(ROW, |s| self.row_height(s));
             if sel < self.scroll_target {
                 self.scroll_target = sel;
-            } else if sel + ROW > self.scroll_target + view {
-                self.scroll_target = sel + ROW - view;
+            } else if sel + sel_h > self.scroll_target + view {
+                self.scroll_target = sel + sel_h - view;
             }
         }
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
         approach(&mut self.scroll, self.scroll_target, c.dt_ms, 50.0);
-        self.near_end = self.scroll_target + view >= rows as f32 * ROW - 3.0 * ROW;
+        self.near_end = self.scroll_target + view >= content_h - 3.0 * ROW;
         let list_start = c.shapes.len();
         let hits_start = c.hits.len();
         let mut covers_wanted = Vec::new();
         let action_w = if col < 420.0 { 64.0 } else { 84.0 };
+        let mut y_acc = 0.0_f32;
         for (i, set) in self.results.iter().enumerate() {
-            let y = top + i as f32 * ROW - self.scroll;
-            if y + ROW < top || y > bottom {
+            let exit = self.exiting.get(&set_key(set)).copied();
+            let row_h = exit.map_or(ROW, |a| ROW * a.height_frac());
+            let y = top + y_acc - self.scroll;
+            y_acc += row_h;
+            if y + row_h < top || y > bottom {
+                continue;
+            }
+            if exit.is_some_and(ExitAnim::is_collapsing) {
                 continue;
             }
             let card_h = ROW - 4.0;
+            let slide_x = exit.map_or(0.0, |a| a.slide_offset(col));
+            let x = x0 + slide_x;
+            let card_start = c.shapes.len();
+            let sliding = exit.is_some_and(ExitAnim::is_sliding);
             let selected = i == self.cursor;
-            let hover = !selected && c.hovered(x0, y, col, card_h);
-            let bg = if selected {
-                0x2b2b3d
-            } else if hover {
-                0x262634
+            let hover = !selected && exit.is_none() && c.hovered(x, y, col, card_h);
+            let (bg, border) = if let Some(anim) = exit {
+                let flash = anim.flash();
+                (rgba(0x1d2b23, 0.96), rgba(0x86E05A, 0.78 * flash))
             } else {
-                0x1d1d27
+                let fill = if selected {
+                    0x2b2b3d
+                } else if hover {
+                    0x262634
+                } else {
+                    0x1d1d27
+                };
+                (rgba(fill, 0.95), rgba(0x2a2a38, 1.0))
             };
-            c.round_rect(
-                [x0, y],
-                [col, card_h],
-                7.0,
-                rgba(bg, 0.95),
-                rgba(0x2a2a38, 1.0),
-                1.0,
-            );
-            if selected {
-                crate::style::selector(c, "download", [x0 - 3.0, y - 3.0, col + 6.0, card_h + 6.0]);
+            c.round_rect([x, y], [col, card_h], 7.0, bg, border, 1.0);
+            if selected && !sliding {
+                crate::style::selector(c, "download", [x - 3.0, y - 3.0, col + 6.0, card_h + 6.0]);
             }
-            c.hit(x0, y, col, card_h, Hit::DlRow(i));
+            if !sliding {
+                c.hit(x, y, col, card_h, Hit::DlRow(i));
+            }
 
             // The cover, cut to a square on the left.
             let th = card_h - 8.0;
-            let (tx, ty) = (x0 + 4.0, y + 4.0);
+            let (tx, ty) = (x + 4.0, y + 4.0);
             let name = download::cover_name(set);
             let drawn = self.covers.get(&name) == Some(&Cover::Ready) && {
                 let start = c.shapes.len();
@@ -1075,7 +1350,7 @@ impl Browse {
                     tag,
                 );
             }
-            if !self.covers.contains_key(&name) {
+            if !self.covers.contains_key(&name) && exit.is_none() {
                 covers_wanted.push(i);
             }
 
@@ -1086,30 +1361,48 @@ impl Browse {
             } else {
                 RowState::Available
             };
-            let right = x0 + col - 8.0;
+            let right = x + col - 8.0;
             let (bx, by, bh) = (right - action_w, y + (card_h - 20.0) / 2.0, 20.0);
-            match state {
-                RowState::Installed => {
-                    c.button(bx, by, action_w, bh, "Play", 8.0, Hit::DlPlay(i), selected);
-                    c.text_centered(
-                        bx + action_w / 2.0,
-                        by + bh + 2.0,
-                        5.0,
-                        rgba(0x86E05A, 1.0),
-                        "installed",
-                    );
+            if exit.is_some() {
+                c.round_rect(
+                    [bx, by],
+                    [action_w, bh],
+                    5.0,
+                    rgba(0x86E05A, 0.16),
+                    rgba(0x86E05A, 0.72),
+                    1.0,
+                );
+                c.text_centered(
+                    bx + action_w / 2.0,
+                    by + 6.0,
+                    7.0,
+                    rgba(0x86E05A, 1.0),
+                    "installed",
+                );
+            } else {
+                match state {
+                    RowState::Installed => {
+                        c.button(bx, by, action_w, bh, "Play", 8.0, Hit::DlPlay(i), selected);
+                        c.text_centered(
+                            bx + action_w / 2.0,
+                            by + bh + 2.0,
+                            5.0,
+                            rgba(0x86E05A, 1.0),
+                            "installed",
+                        );
+                    }
+                    RowState::Downloading(f) => progress(c, bx, by + 4.0, action_w, f),
+                    RowState::Available => c.button(
+                        bx,
+                        by,
+                        action_w,
+                        bh,
+                        "Download",
+                        8.0,
+                        Hit::DlGet(i),
+                        selected,
+                    ),
                 }
-                RowState::Downloading(f) => progress(c, bx, by + 4.0, action_w, f),
-                RowState::Available => c.button(
-                    bx,
-                    by,
-                    action_w,
-                    bh,
-                    "Download",
-                    8.0,
-                    Hit::DlGet(i),
-                    selected,
-                ),
             }
 
             // Title, artist and mapper, then the status, the difficulties and the stars.
@@ -1189,9 +1482,15 @@ impl Browse {
                     &Canvas::fit(6.0, extra_room, &extra),
                 );
             }
+            if let Some(anim) = exit {
+                let alpha = anim.alpha();
+                if alpha < 1.0 {
+                    c.fade_since(card_start, alpha, 1.0);
+                }
+            }
         }
         if !self.results.is_empty() {
-            let y = top + self.results.len() as f32 * ROW - self.scroll;
+            let y = top + y_acc - self.scroll;
             let n = self.results.len();
             let end = if self.search.is_some() {
                 "loading more...".to_string()
@@ -1363,13 +1662,38 @@ impl Browse {
                         .map(|(i, k)| (sort_name(*k).to_string(), *k == self.sort, Hit::DlSort(i)))
                         .collect(),
                 ),
+                Menu::Genre => (
+                    genre_x,
+                    OsuGenre::ALL
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| (g.name().to_string(), *g == self.genre, Hit::DlGenre(i)))
+                        .collect(),
+                ),
+                Menu::Language => (
+                    lang_x,
+                    OsuLanguage::ALL
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| {
+                            (
+                                l.name().to_string(),
+                                *l == self.language,
+                                Hit::DlLanguage(i),
+                            )
+                        })
+                        .collect(),
+                ),
             };
             let mw = items
                 .iter()
                 .map(|(l, _, _)| Canvas::text_width(8.0, l))
                 .fold(90.0_f32, f32::max)
                 + 24.0;
-            let my = fy + 24.0;
+            let my = match menu {
+                Menu::Genre | Menu::Language => fy2 + 24.0,
+                Menu::Status | Menu::Sort => fy + 24.0,
+            };
             let mh = items.len() as f32 * 18.0 + 6.0;
             c.round_rect(
                 [mx, my],
@@ -1719,5 +2043,94 @@ mod tests {
         b.set_category(b.category);
         assert!(b.opened.is_none());
         assert!(b.search.is_none());
+    }
+
+    #[test]
+    fn newly_downloaded_visible_set_animates_out_then_removes() {
+        let mut b = Browse {
+            results: vec![set(1), set(2), set(3)],
+            cursor: 2,
+            ..Browse::default()
+        };
+        b.set_hide_installed(true);
+        // Set 2 was already installed before first sight: removed immediately.
+        b.sync_installed(&|s| s.id == 2, LIST_TOP, LIST_BOTTOM, 16.0);
+        assert_eq!(
+            b.results.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(b.cursor, 1, "cursor stays on set 3");
+
+        // Set 1 finishes downloading while visible: starts exit animation at full height.
+        b.sync_installed(&|s| s.id == 1 || s.id == 2, LIST_TOP, LIST_BOTTOM, 16.0);
+        assert_eq!(b.results.len(), 2);
+        assert!(b.exiting.contains_key(&(1, false)));
+        assert_eq!(b.row_height(&b.results[0]), ROW);
+
+        // Advance through hold + slide: still at full height until collapse starts.
+        for _ in 0..42 {
+            b.sync_installed(&|s| s.id == 1 || s.id == 2, LIST_TOP, LIST_BOTTOM, 16.0);
+        }
+        assert!(b.exiting[&(1, false)].is_sliding());
+        assert_eq!(b.row_height(&b.results[0]), ROW);
+
+        // Advance through collapse: height shrinks and set 1 is removed.
+        for _ in 0..20 {
+            b.sync_installed(&|s| s.id == 1 || s.id == 2, LIST_TOP, LIST_BOTTOM, 16.0);
+        }
+        assert_eq!(b.results.iter().map(|s| s.id).collect::<Vec<_>>(), vec![3]);
+        assert!(b.exiting.is_empty());
+        assert_eq!(b.cursor, 0, "cursor still points at set 3");
+    }
+
+    #[test]
+    fn offscreen_above_download_anchors_scroll_without_jumping() {
+        let mut b = Browse {
+            results: (1..=12).map(set).collect(),
+            cursor: 8,
+            scroll: 4.0 * ROW,
+            scroll_target: 4.0 * ROW,
+            follow: false,
+            ..Browse::default()
+        };
+        b.set_hide_installed(true);
+        // First pass marks all sets as seen.
+        b.sync_installed(&|_| false, LIST_TOP, LIST_BOTTOM, 16.0);
+        // Sets 1 and 2 are strictly above the viewport (y = 0..100 < scroll = 200).
+        b.sync_installed(&|s| s.id <= 2, LIST_TOP, LIST_BOTTOM, 16.0);
+        assert_eq!(b.results.len(), 10);
+        assert_eq!(b.results[0].id, 3);
+        assert!((b.scroll - 2.0 * ROW).abs() < 0.01);
+        assert!((b.scroll_target - 2.0 * ROW).abs() < 0.01);
+        assert_eq!(b.cursor, 6, "cursor stays on set 9");
+        assert!(b.exiting.is_empty());
+    }
+
+    #[test]
+    fn collapse_waits_for_interaction_settle_while_slide_still_runs() {
+        let mut b = Browse {
+            results: vec![set(1), set(2)],
+            ..Browse::default()
+        };
+        b.set_hide_installed(true);
+        b.sync_installed(&|_| false, LIST_TOP, LIST_BOTTOM, 16.0);
+
+        // Set 1 finishes downloading while the player keeps clicking other rows.
+        b.sync_installed(&|s| s.id == 1, LIST_TOP, LIST_BOTTOM, 16.0);
+        for _ in 0..45 {
+            b.note_interaction();
+            b.sync_installed(&|s| s.id == 1, LIST_TOP, LIST_BOTTOM, 16.0);
+        }
+        // Slide phase completed, but vertical collapse is deferred while active.
+        assert!(b.exiting[&(1, false)].is_collapsing());
+        assert_eq!(b.row_height(&b.results[0]), ROW);
+        assert_eq!(b.results.len(), 2);
+
+        // Once the player pauses, settle expires and the slot collapses and disappears.
+        for _ in 0..60 {
+            b.sync_installed(&|s| s.id == 1, LIST_TOP, LIST_BOTTOM, 16.0);
+        }
+        assert_eq!(b.results.iter().map(|s| s.id).collect::<Vec<_>>(), vec![2]);
+        assert!(b.exiting.is_empty());
     }
 }

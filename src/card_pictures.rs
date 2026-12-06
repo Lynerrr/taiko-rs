@@ -29,7 +29,9 @@ const STRIP_BYTES: usize = (CARD_CELL[0] * CARD_CELL[1] * 4) as usize;
 /// How long a strip that couldn't be read waits before it is tried again.
 const RETRY: Duration = Duration::from_secs(2);
 /// The copies' kind, in their folder's name: a new one leaves the old folder to be removed.
-const CARD_VERSION: u32 = 1;
+const CARD_VERSION: u32 = 2;
+const CARD_JPEG_QUALITY: u8 = 85;
+const MAX_CARD_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 /// How often the colours found are handed on to the canvas (a copy of the whole map each time).
 const COLOURS_EVERY: Duration = Duration::from_millis(250);
 
@@ -216,11 +218,21 @@ impl CardPictures {
                     }
                 }
                 found.put_many(batch);
+                let mut total_bytes =
+                    crate::pictures::prune_cache(&dir, "jpg", MAX_CARD_CACHE_BYTES);
                 for path in missing {
-                    if !crate::pictures::wait_turn(&stop, &paused) {
+                    if !crate::pictures::wait_turn(&stop, &paused)
+                        || total_bytes >= MAX_CARD_CACHE_BYTES
+                    {
                         return;
                     }
                     let _ = read(&path, Some(&dir), &found);
+                    if let (Some(stem), Some(colour)) =
+                        (copy_stem(&path), found.get(&path_picture_key(&path)))
+                    {
+                        total_bytes += std::fs::metadata(dir.join(copy_name(&stem, colour)))
+                            .map_or(0, |m| m.len());
+                    }
                     std::thread::sleep(Duration::from_millis(20));
                 }
             });
@@ -403,12 +415,12 @@ fn copy_stem(path: &Path) -> Option<String> {
 /// A copy's name: its stem, then its average colour as six hex digits.
 fn copy_name(stem: &str, colour: [f32; 3]) -> String {
     let [r, g, b] = colour.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
-    format!("{stem}-{:06x}.png", (r << 16) | (g << 8) | b)
+    format!("{stem}-{:06x}.jpg", (r << 16) | (g << 8) | b)
 }
 
 /// The stem and colour of a copy by its name.
 fn parse_name(name: &str) -> Option<(String, [f32; 3])> {
-    let (stem, hex) = name.strip_suffix(".png")?.split_once('-')?;
+    let (stem, hex) = name.strip_suffix(".jpg")?.split_once('-')?;
     if stem.len() != 16 || hex.len() != 6 {
         return None;
     }
@@ -438,19 +450,12 @@ fn read(path: &Path, dir: Option<&Path>, found: &Found) -> Result<Vec<u8>, Strin
     let colour = average(&strip);
     if let (Some(dir), Some(stem)) = (dir, &stem) {
         let _ = std::fs::create_dir_all(dir);
-        // Written beside and moved in, so a half-written copy is never read. Opaque ones without
-        // their alpha: a third smaller.
-        let opaque = strip.pixels().all(|p| p[3] == 255);
-        let copy = if opaque {
-            image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(strip.clone()).to_rgb8())
-        } else {
-            image::DynamicImage::ImageRgba8(strip.clone())
-        };
+        // Written beside and moved in, so a half-written copy is never read.
+        let rgb = image::DynamicImage::ImageRgba8(strip.clone()).to_rgb8();
         let name = copy_name(stem, colour);
         let part = dir.join(format!("{name}.part"));
-        if copy
-            .save_with_format(&part, image::ImageFormat::Png)
-            .is_ok()
+        if let Some(encoded) = crate::pictures::encode_jpeg(&rgb, CARD_JPEG_QUALITY)
+            && std::fs::write(&part, encoded).is_ok()
         {
             let _ = std::fs::rename(&part, dir.join(name));
         }
@@ -552,11 +557,12 @@ mod tests {
     #[test]
     fn a_copys_name_keeps_its_colour() {
         let name = copy_name("0123456789abcdef", [1.0, 0.5, 0.0]);
-        assert_eq!(name, "0123456789abcdef-ff8000.png");
+        assert_eq!(name, "0123456789abcdef-ff8000.jpg");
         let (stem, colour) = parse_name(&name).expect("a copy's name");
         assert_eq!(stem, "0123456789abcdef");
         assert!((colour[1] - 128.0 / 255.0).abs() < 1e-6 && colour[0] == 1.0);
-        assert_eq!(parse_name("0123456789abcdef-ff8000.png.part"), None);
+        assert_eq!(parse_name("0123456789abcdef-ff8000.jpg.part"), None);
+        assert_eq!(parse_name("0123456789abcdef-ff8000.png"), None);
         assert_eq!(parse_name("notes.txt"), None);
     }
 

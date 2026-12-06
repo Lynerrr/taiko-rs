@@ -22,10 +22,12 @@ text  416,119  1 diff
 text   44,128  Regression  |  mapped by tests
 text  494,135  OD
 text  514,135  5.0
-text  545,135  BPM
-text  572,135  200
-text  603,135  Length
-text  651,135  0:09
+text  545,135  HP
+text  565,135  5.0
+text  596,135  BPM
+text  623,135  200
+text  654,135  Length
+text  702,135  0:09
 text  494,147  Notes
 text  535,147  64
 text  559,147  Don

@@ -663,9 +663,12 @@ pub struct Game {
     /// HP (0-1), like osu!lazer's taiko: starts empty, hits fill it, misses drain it, and the
     /// play fails if it's under half at the end.
     hp: f64,
-    /// HP per GREAT / OK (×3.0 / ×1.1 of this) and per miss.
+    /// HP per GREAT / OK (×3.0 / ×1.1 of this) and per miss (passive HP).
     hp_hit: f64,
     hp_miss: f64,
+    /// Active Health mod: HP gained per GREAT (OK is 0.4×) and lost per miss/bomb.
+    active_hp_great: f64,
+    active_hp_miss: f64,
     /// Started mid-map (a start point): too few notes to judge HP by, so only SD/PF fail.
     hp_exempt: bool,
     /// The map has notes that fill HP. Lazer scoring: without any, HP can't fail the play.
@@ -708,6 +711,8 @@ pub struct Game {
     /// Multiverse's universes when the play brought its own (a lobby host's); None: the
     /// player's, as they set them up.
     universes: Option<[Universe; multiverse::COUNT]>,
+    /// Multiverse's active playfield count override (2..=8); None uses the client setting.
+    universe_count: Option<usize>,
     /// A branching chart's branches as played (see `branches`).
     branches: Option<branches::BranchRun>,
 }
@@ -1105,6 +1110,30 @@ pub fn parked(f: usize) -> (f32, f32) {
     )
 }
 
+/// Home orbit anchor `(left_frac, mid_y, lean)` for playfield `f` when `count` fields are active.
+/// Matches `HOMES[f]` identically at `count == FIELD_COUNT`.
+pub fn home_for(f: usize, count: usize) -> (f32, f32, f32) {
+    let count = multiverse::clamp_count(count);
+    if count == FIELD_COUNT {
+        return HOMES[f];
+    }
+    let slot = (f * (FIELD_COUNT - 1) + (count - 1) / 2) / (count - 1);
+    let y = 140.0 + (350.0 - 140.0) * (f as f32 / (count - 1) as f32);
+    (HOMES[slot].0, y, HOMES[slot].2)
+}
+
+/// Parked position `(left_frac, y)` for playfield `f` when `count` fields are active.
+/// At `count < FIELD_COUNT`, fields spread evenly across `140..=350` so switches span the screen
+/// and at least one field is always >= 80 units away vertically.
+pub fn parked_for(f: usize, count: usize) -> (f32, f32) {
+    let count = multiverse::clamp_count(count);
+    if count == FIELD_COUNT {
+        return parked(f);
+    }
+    let (left, mid, _) = home_for(f, count);
+    (left.min(0.97 - FIELD_W), mid.clamp(140.0, 350.0))
+}
+
 /// Whether Random makes the note at `time` a don.
 pub(crate) fn random_don(time: f64, seed: u64) -> bool {
     let salt = if seed == 0 {
@@ -1249,6 +1278,8 @@ impl Game {
         let hp_drain = mods.hp(map.meta.hp);
         let hp_hit = 1.0 / (3.0 * hits * beatmap::difficulty_range(hp_drain, 0.5, 0.75, 0.98));
         let hp_miss = beatmap::difficulty_range(hp_drain, 0.0018, 0.0075, 0.0120);
+        let active_hp_great = beatmap::difficulty_range(hp_drain, 0.025, 0.015, 0.008);
+        let active_hp_miss = beatmap::difficulty_range(hp_drain, 0.04, 0.08, 0.13);
         let mut kiai_starts = Vec::new();
         let mut was_kiai = false;
         for cp in &map.control_points {
@@ -1341,9 +1372,15 @@ impl Game {
             speed,
             mods,
             score_mult: mods.multiplier(),
-            hp: 0.0,
+            hp: if mods.has(Mod::ActiveHealth) {
+                1.0
+            } else {
+                0.0
+            },
             hp_hit,
             hp_miss,
+            active_hp_great,
+            active_hp_miss,
             hp_exempt: false,
             hp_objects: hit_count > 0,
             failed: None,
@@ -1364,6 +1401,7 @@ impl Game {
             log: None,
             shape_order,
             universes: None,
+            universe_count: None,
             defense: None,
             branches: None,
         };
@@ -1398,6 +1436,11 @@ impl Game {
             self.shapeshift = s;
             self.shape_order = shape_order(&self.map, self.mods, s);
         }
+    }
+
+    /// Overrides the active Multiverse playfield count (`2..=8`) for this play.
+    pub fn set_universe_count(&mut self, count: Option<usize>) {
+        self.universe_count = count.map(multiverse::clamp_count);
     }
 
     /// Plays this map as one of a Defense team (`team` in turn order, we're `me`): the notes of
@@ -1667,6 +1710,7 @@ impl Game {
         self.failed.is_some()
             || (!self.mods.has(Mod::NoFail)
                 && !self.mods.has(Mod::Autoplay)
+                && !self.mods.has(Mod::ActiveHealth)
                 && !self.hp_exempt
                 && !(self.scoring.lazer() && !self.hp_objects)
                 && self.hp < 0.5)
@@ -2371,7 +2415,11 @@ impl Game {
         self.recent_errors.clear();
         self.strong = None;
         self.combo_break = None;
-        self.hp = 0.0;
+        self.hp = if self.mods.has(Mod::ActiveHealth) {
+            1.0
+        } else {
+            0.0
+        };
         self.failed = None;
         self.misses.clear();
         self.cracks.clear();
@@ -2537,7 +2585,19 @@ impl Game {
                         self.explode(end);
                     } else if self.scoring.lazer() && self.failed.is_none() {
                         // osu!lazer: a swell not cleared drains HP.
-                        self.hp = (self.hp - LAZER_SWELL_MISS_HP * self.hp_miss).max(0.0);
+                        let miss_hp = if self.mods.has(Mod::ActiveHealth) {
+                            self.active_hp_miss
+                        } else {
+                            self.hp_miss
+                        };
+                        self.hp = (self.hp - LAZER_SWELL_MISS_HP * miss_hp).max(0.0);
+                        if self.mods.has(Mod::ActiveHealth)
+                            && !self.hp_exempt
+                            && !self.mods.has(Mod::Autoplay)
+                            && self.hp <= 0.0
+                        {
+                            self.fail(end);
+                        }
                     }
                 }
             }
@@ -2573,13 +2633,29 @@ impl Game {
             Judge::Miss => {}
         }
         if self.failed.is_none() {
-            self.hp = (self.hp
-                + if judge == Judge::Miss {
-                    -self.hp_miss
-                } else {
-                    self.hp_hit * if judge == Judge::Great { 3.0 } else { 1.1 }
-                })
-            .clamp(0.0, 1.0);
+            if self.mods.has(Mod::ActiveHealth) {
+                let delta = match judge {
+                    Judge::Great => self.active_hp_great,
+                    Judge::Ok => self.active_hp_great * 0.4,
+                    Judge::Miss => -self.active_hp_miss,
+                };
+                self.hp = (self.hp + delta).clamp(0.0, 1.0);
+                if judge == Judge::Miss
+                    && !self.hp_exempt
+                    && !self.mods.has(Mod::Autoplay)
+                    && self.hp <= 0.0
+                {
+                    self.fail(t);
+                }
+            } else {
+                self.hp = (self.hp
+                    + if judge == Judge::Miss {
+                        -self.hp_miss
+                    } else {
+                        self.hp_hit * if judge == Judge::Great { 3.0 } else { 1.1 }
+                    })
+                .clamp(0.0, 1.0);
+            }
         }
         if (judge == Judge::Miss && self.mods.has(Mod::SuddenDeath))
             || (judge != Judge::Great && self.mods.has(Mod::Perfect))
@@ -3124,8 +3200,19 @@ impl Game {
         self.stats.bombs += 1;
         self.stats.combo = 0;
         self.combo_break = Some(t);
-        self.hp = (self.hp - self.hp_miss).clamp(0.0, 1.0);
-        if self.mods.has(Mod::SuddenDeath) || self.mods.has(Mod::Perfect) {
+        let miss_hp = if self.mods.has(Mod::ActiveHealth) {
+            self.active_hp_miss
+        } else {
+            self.hp_miss
+        };
+        self.hp = (self.hp - miss_hp).clamp(0.0, 1.0);
+        if self.mods.has(Mod::SuddenDeath)
+            || self.mods.has(Mod::Perfect)
+            || (self.mods.has(Mod::ActiveHealth)
+                && !self.hp_exempt
+                && !self.mods.has(Mod::Autoplay)
+                && self.hp <= 0.0)
+        {
             self.fail(t);
         }
     }

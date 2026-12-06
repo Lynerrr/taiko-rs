@@ -119,12 +119,20 @@ fn the_player_opens_from_the_menu_and_closes_with_it() {
     );
     assert!(!s.quit_asked);
 
-    // Leaving the menu closes it and the music carries on.
+    // Leaving the menu for another screen closes the player but keeps paused music paused;
+    // only entering song select resumes it.
     s.music_control(player::Control::Open);
     s.set_music_paused(true);
     s.scene = crate::screens::download::Download::scene();
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    assert!(s.player.is_none() && !s.music_paused);
+    assert!(
+        s.player.is_none() && s.music_paused,
+        "download keeps menu music paused"
+    );
+    s.scene = SongSelect::scene();
+    s.main_menu = None;
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    assert!(!s.music_paused, "entering song select resumes music");
 }
 
 #[test]
@@ -303,6 +311,8 @@ fn watching_a_play_of_a_map_being_downloaded_shows_how_far_along_it_is() {
             favourite_count: 0,
             rating: 0.0,
             ranked_date: String::new(),
+            genre_id: None,
+            language_id: None,
             custom: None,
         },
         done: Arc::new(AtomicU64::new(25)),
@@ -359,6 +369,8 @@ fn after_an_update(old: bool) -> (Option<ui::SetUpdate>, String) {
             favourite_count: 0,
             rating: 0.0,
             ranked_date: String::new(),
+            genre_id: None,
+            language_id: None,
             custom: None,
         },
         done: Arc::default(),

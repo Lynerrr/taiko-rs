@@ -173,6 +173,8 @@ pub fn state_with(cfg: Config, library: Vec<Entry>) -> State {
     s.mouse = (-1000.0, -1000.0);
     // Not the player's own unsent plays, and none left behind for them.
     s.score_outbox = crate::score_outbox::Outbox::at(None);
+    // Pin calendar date outside Dec 15 - Jan 15 so existing goldens never flip with the calendar.
+    s.season_date = Some((6, 1));
     s
 }
 

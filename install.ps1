@@ -1,6 +1,6 @@
 # Installs or updates taiko.rs for the current user (no admin rights needed).
 #
-#   irm https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.ps1 | iex
 #
 # $env:TAIKO_RS_CHANNEL = 'dev' first installs the latest test build instead.
 $ErrorActionPreference = 'Stop'
@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $tag = if ($env:TAIKO_RS_CHANNEL -eq 'dev') { 'dev-build' } else { 'latest' }
-$url = "https://github.com/Lynerrr/taiko-rs/releases/download/$tag/taiko-rs-windows-x64.zip"
+$url = "https://github.com/taiko-rs/taiko-rs/releases/download/$tag/taiko-rs-windows-x64.zip"
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\taiko-rs'
 $exe = Join-Path $dir 'taiko-rs.exe'
 $zip = Join-Path $env:TEMP 'taiko-rs-windows-x64.zip'
@@ -32,7 +32,7 @@ try {
     Get-Archive $url @{}
 } catch {
     Write-Host "Trying GitHub's other download link..."
-    $release = Invoke-RestMethod "https://api.github.com/repos/Lynerrr/taiko-rs/releases/tags/$tag" -UseBasicParsing
+    $release = Invoke-RestMethod "https://api.github.com/repos/taiko-rs/taiko-rs/releases/tags/$tag" -UseBasicParsing
     $asset = $release.assets | Where-Object name -eq 'taiko-rs-windows-x64.zip' | Select-Object -First 1
     if (-not $asset) { throw }
     Get-Archive $asset.url @{ Accept = 'application/octet-stream' }

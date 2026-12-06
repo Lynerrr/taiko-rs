@@ -72,8 +72,9 @@ pub enum MapOp {
     Composite(Vec<MapOp>),
 }
 
-/// The keys an op may set: song setup's.
-pub const KEYS: [(&str, &str); 11] = [
+/// The keys an op may set: song setup's and editor bookmarks.
+pub const KEYS: [(&str, &str); 12] = [
+    ("Editor", "Bookmarks"),
     ("Metadata", "Artist"),
     ("Metadata", "ArtistUnicode"),
     ("Metadata", "Title"),
@@ -295,6 +296,11 @@ pub fn refusal(state: &SessionState, who: u32, diff: Option<u32>, op: &MapOp) ->
             return;
         }
         match o {
+            MapOp::SetKey { section, key, .. } if section == "Editor" && key == "Bookmarks" => {
+                if !doc.parts.is_empty() && !doc.parts.iter().any(|p| p.assignee == Some(who)) {
+                    refused = Some(format!("you have no part in {}", doc.name));
+                }
+            }
             MapOp::SetKey { section, key, .. }
                 if section != "Difficulty" && !(section == "Metadata" && key == "Version") =>
             {

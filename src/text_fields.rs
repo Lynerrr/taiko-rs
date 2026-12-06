@@ -10,7 +10,7 @@ impl State {
             || self.support_shown()
             || self.profile.is_some()
             || self.terms.is_some()
-            || self.splash.is_some()
+            || self.startup_blocking()
             || self.guide.page.is_some()
             || self.changelog.is_some()
             || self.medals.is_some()

@@ -897,6 +897,8 @@ fn assert_every_screen_fits() {
             favourite_count: 12_345,
             rating: 9.5,
             ranked_date: "2024-01-01T00:00:00Z".into(),
+            genre_id: None,
+            language_id: None,
             custom: None,
         })
         .collect();

@@ -195,17 +195,18 @@ impl Pictures {
             .name("picture copies".into())
             .spawn(move || {
                 lower_priority();
-                // The copies made as JPEGs (`THUMB_VERSION` 1) are no longer read.
+                // The copies made as PNGs (`THUMB_VERSION` 2) are no longer read.
                 for old in std::fs::read_dir(&thumbs).into_iter().flatten().flatten() {
                     if !wait_turn(&stop, &paused) {
                         return;
                     }
-                    if old.path().extension().is_some_and(|e| e == "jpg") {
+                    if old.path().extension().is_some_and(|e| e == "png") {
                         let _ = std::fs::remove_file(old.path());
                     }
                 }
+                let mut total_bytes = prune_cache(&thumbs, "jpg", MAX_THUMB_CACHE_BYTES);
                 for path in paths {
-                    if !wait_turn(&stop, &paused) {
+                    if !wait_turn(&stop, &paused) || total_bytes >= MAX_THUMB_CACHE_BYTES {
                         return;
                     }
                     let made = thumb_path(&path, &thumbs).is_some_and(|(_, found)| found.is_some());
@@ -214,6 +215,9 @@ impl Pictures {
                             continue;
                         };
                         let _ = read_by_path(dir, &file.to_string_lossy(), Some(&thumbs));
+                        if let Some((_, Some(created))) = thumb_path(&path, &thumbs) {
+                            total_bytes += std::fs::metadata(created).map_or(0, |m| m.len());
+                        }
                         std::thread::sleep(Duration::from_millis(20));
                     }
                 }
@@ -520,9 +524,54 @@ fn read(dir: &Path, name: &str) -> Result<Image, String> {
 
 /// Where the small copy of the picture at `path` goes in `thumbs` (by the file, its size and
 /// when it was changed, and the cell's size), and the copy if it's there.
-/// The small copies' kind, in their names: 1 were JPEGs (blocky, their colours in squares on a
-/// card's dark shade), 2 are PNGs, exactly the picture as squeezed.
-const THUMB_VERSION: u32 = 2;
+/// The small copies' kind, in their names: 1 were default-quality JPEGs, 2 were PNGs (huge on
+/// large libraries), 3 are quality-85 JPEGs with a disk budget.
+const THUMB_VERSION: u32 = 3;
+const THUMB_JPEG_QUALITY: u8 = 85;
+const MAX_THUMB_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+
+pub(crate) fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    enc.encode_image(rgb).ok()?;
+    Some(out)
+}
+
+/// Drops the oldest cached files with `ext` in `dir` until total size is at most `max_bytes`.
+/// Returns the remaining total size in bytes.
+pub(crate) fn prune_cache(dir: &Path, ext: &str, max_bytes: u64) -> u64 {
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != ext) {
+                return None;
+            }
+            let m = e.metadata().ok()?;
+            if !m.is_file() {
+                return None;
+            }
+            let modified = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((p, m.len(), modified))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    if total <= max_bytes {
+        return total;
+    }
+    files.sort_by_key(|(_, _, modified)| *modified);
+    for (path, len, _) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+    total
+}
 
 fn thumb_path(path: &Path, thumbs: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     use std::hash::{Hash, Hasher};
@@ -535,15 +584,14 @@ fn thumb_path(path: &Path, thumbs: &Path) -> Option<(PathBuf, Option<PathBuf>)> 
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (path, meta.len(), changed, PICTURE_CELL, THUMB_VERSION).hash(&mut h);
     let stem = thumbs.join(format!("{:016x}", h.finish()));
-    let found = Some(stem.with_extension("png")).filter(|p| p.is_file());
+    let found = Some(stem.with_extension("jpg")).filter(|p| p.is_file());
     Some((stem, found))
 }
 
 /// `read`, for a picture read by path (song select's backgrounds), through a small copy of it
 /// in `thumbs`: the copy is the picture no wider or taller than a cell (its own shape kept, so
-/// its aspect too), a PNG: lossless, as a JPEG's blocks show over the cards' shade. Reading that
-/// takes a few ms where the
-/// whole picture, decoded and squeezed, takes tens of them. Animations aren't copied.
+/// its aspect too), encoded as a quality-85 JPEG to keep large libraries compact on disk.
+/// Animations aren't copied.
 fn read_by_path(dir: &Path, name: &str, thumbs: Option<&Path>) -> Result<Image, String> {
     let path = locate(dir, name);
     let Some((stem, found)) = thumbs.and_then(|t| thumb_path(&path, t)) else {
@@ -572,20 +620,12 @@ fn read_by_path(dir: &Path, name: &str, thumbs: Option<&Path>) -> Result<Image, 
     if let Some(parent) = stem.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    // Written beside and moved in, so a half-written copy is never read. Opaque ones without
-    // their alpha: a third smaller.
-    let opaque = !small.color().has_alpha() || small.to_rgba8().pixels().all(|p| p[3] == 255);
-    let copy = if opaque {
-        image::DynamicImage::ImageRgb8(small.to_rgb8())
-    } else {
-        small.clone()
-    };
-    let part = stem.with_extension("png.part");
-    if copy
-        .save_with_format(&part, image::ImageFormat::Png)
-        .is_ok()
+    // Written beside and moved in, so a half-written copy is never read.
+    let part = stem.with_extension("jpg.part");
+    if let Some(encoded) = encode_jpeg(&small.to_rgb8(), THUMB_JPEG_QUALITY)
+        && std::fs::write(&part, encoded).is_ok()
     {
-        let _ = std::fs::rename(&part, stem.with_extension("png"));
+        let _ = std::fs::rename(&part, stem.with_extension("jpg"));
     }
     Ok(still(small))
 }
@@ -1120,7 +1160,7 @@ mod tests {
         let first = read_by_path(&dir, "bg.png", Some(&thumbs)).unwrap();
         let (_, made) = thumb_path(&locate(&dir, "bg.png"), &thumbs).unwrap();
         let made = made.expect("a small copy is kept");
-        assert_eq!(made.extension().unwrap(), "png", "lossless");
+        assert_eq!(made.extension().unwrap(), "jpg", "compact jpeg");
         let small = image::open(&made).unwrap();
         assert_eq!(small.width(), PICTURE_CELL, "a cell wide");
         assert!(
@@ -1163,17 +1203,42 @@ mod tests {
         let (_, made) = thumb_path(&locate(&dir, "bg.png"), &thumbs).unwrap();
         let bytes = std::fs::read(made.expect("a copy")).unwrap();
         let copy = image::load_from_memory(&bytes).unwrap().to_rgb8();
-        // Away from where the two meet (the squeeze blends just there), every pixel as it was:
-        // a lossy copy would shift them, in blocks.
+        // Away from where the two meet, quality-85 JPEG keeps flat colours within +-2.
         let edge = copy.width() / 2;
         for (x, _, p) in copy.enumerate_pixels() {
-            if x + 3 < edge {
-                assert_eq!(p.0, [40, 12, 16], "at {x}");
-            } else if x > edge + 3 {
-                assert_eq!(p.0, [10, 14, 52], "at {x}");
+            if x + 8 < edge {
+                for (a, b) in p.0.into_iter().zip([40u8, 12, 16]) {
+                    assert!(a.abs_diff(b) <= 2, "at {x}: {:?} vs [40, 12, 16]", p.0);
+                }
+            } else if x > edge + 8 {
+                for (a, b) in p.0.into_iter().zip([10u8, 14, 52]) {
+                    assert!(a.abs_diff(b) <= 2, "at {x}: {:?} vs [10, 14, 52]", p.0);
+                }
             }
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prune_cache_drops_oldest_files_over_the_byte_cap() {
+        let dir = std::env::temp_dir().join(format!("taiko-rs-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.jpg");
+        let mid = dir.join("mid.jpg");
+        let fresh = dir.join("fresh.jpg");
+        std::fs::write(&old, vec![1u8; 100]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&mid, vec![2u8; 100]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&fresh, vec![3u8; 100]).unwrap();
+
+        let kept = prune_cache(&dir, "jpg", 200);
+        assert_eq!(kept, 200);
+        assert!(!old.exists(), "oldest file evicted");
+        assert!(mid.exists());
+        assert!(fresh.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
