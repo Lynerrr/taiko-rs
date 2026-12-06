@@ -42,6 +42,8 @@ pub fn desktop_main() {
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let auto = args.iter().any(|a| a == "--auto");
     args.retain(|a| a != "--auto");
+    let skip_splash = args.iter().any(|a| a == "--skip-splash");
+    args.retain(|a| a != "--skip-splash");
     // A `taiko-rs://` link (a score's "Watch replay" button): the running game opens it, else
     // this one does.
     let link = args.iter().find_map(|a| link::parse(&a.to_string_lossy()));
@@ -97,7 +99,7 @@ pub fn desktop_main() {
         });
         link::register();
     }
-    run(cfg, args, auto, link, opens, event_loop);
+    run(cfg, args, auto, skip_splash, link, opens, event_loop);
 }
 
 /// Android entry point (the native activity's `android_main`): no command line, the app's own
@@ -113,7 +115,7 @@ pub(crate) fn android_main(app: winit::platform::android::activity::AndroidApp) 
         .build()
         .expect("event loop");
     android::set_proxy(event_loop.create_proxy());
-    run(cfg, Vec::new(), false, None, Vec::new(), event_loop);
+    run(cfg, Vec::new(), false, false, None, Vec::new(), event_loop);
 }
 
 /// Scans the library, opens audio and runs the game until it quits. `args`: songs folders, map
@@ -122,6 +124,7 @@ pub(crate) fn run(
     mut cfg: Config,
     args: Vec<PathBuf>,
     auto: bool,
+    skip_splash: bool,
     link: Option<link::Link>,
     opens: Vec<PathBuf>,
     event_loop: EventLoop<UserEvent>,
@@ -177,9 +180,9 @@ pub(crate) fn run(
     let scripted =
         std::env::var_os("TAIKO_SHOTS").is_some() || std::env::var_os("TAIKO_INPUT").is_some();
     let want_splash = std::env::var_os("TAIKO_SPLASH").is_some()
-        || (cfg.splash && !play_when_scanned && !scripted);
+        || (cfg.splash && !play_when_scanned && !scripted && !skip_splash);
     let want_warning = std::env::var_os("TAIKO_WARNING").is_some()
-        || (cfg.epilepsy_warning && !play_when_scanned && !scripted);
+        || (cfg.epilepsy_warning && !play_when_scanned && !scripted && !skip_splash);
     let splash = splash::Splash::new(audio.as_ref().map(|a| a.rate), want_splash, want_warning);
     update::cleanup();
     let main_menu = cfg.main_menu && !play_when_scanned && !scripted;
@@ -194,6 +197,11 @@ pub(crate) fn run(
         play_when_scanned,
         auto,
     );
+    if state.updater.is_at_launch() && !play_when_scanned && !scripted && !skip_splash {
+        state.startup_update = Some(StartupUpdate::checking(Instant::now()));
+    } else {
+        state.updater.cancel_launch_install();
+    }
     state.main_menu = main_menu.then(menu::Menu::new);
     state.guide.page = guide.then_some(0);
     state.load_skin();

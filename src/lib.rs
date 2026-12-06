@@ -197,7 +197,7 @@ use screens::hud_editor::HudEdit;
 use screens::loading::Loading;
 use screens::lobby::Lobby;
 use screens::map_editor::MapEditor;
-use screens::menu::{update_badge, updating_badge};
+use screens::menu::{restart_update_badge, update_badge, updating_badge};
 use screens::mp_menu::MpMenu;
 use screens::mp_play::MpPlay;
 use screens::mp_results::MpResults;
@@ -377,6 +377,48 @@ impl Toast {
     }
 }
 
+/// How long the startup update gate waits for the initial GitHub check before letting the game
+/// continue into the splash and menus.
+pub(crate) const STARTUP_CHECK_TIMEOUT: Duration = Duration::from_millis(1800);
+/// Delay before showing "Checking for updates..." on the startup gate, so fast replies never flash
+/// a label over the dark background.
+pub(crate) const STARTUP_CHECK_LABEL_DELAY: Duration = Duration::from_millis(250);
+/// Duration of the fade-out overlay before relaunching the binary.
+pub(crate) const RESTART_FADE: Duration = Duration::from_millis(350);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StartupUpdatePhase {
+    Checking { started: Instant },
+    Downloading { version: String },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StartupUpdate {
+    pub(crate) phase: StartupUpdatePhase,
+}
+
+impl StartupUpdate {
+    pub(crate) fn checking(now: Instant) -> Self {
+        Self {
+            phase: StartupUpdatePhase::Checking { started: now },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestartReason {
+    Update,
+    Renderer,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Restarting {
+    pub(crate) started: Instant,
+    pub(crate) skip_splash: bool,
+    pub(crate) from_startup: bool,
+    pub(crate) reason: RestartReason,
+}
+
 struct FrameStats {
     last: Instant,
     frames: u32,
@@ -525,6 +567,12 @@ struct State {
     /// The window's handle, for the media controls on Windows.
     window_handle: Option<usize>,
     updater: update::Updater,
+    /// Blocks entry into the splash/menu while a launch-time update check or download runs.
+    startup_update: Option<StartupUpdate>,
+    /// Smooth fade-out and relaunch transition before quitting into the new binary.
+    restarting: Option<Restarting>,
+    /// One-shot guard so the "update ready" toast fires once per background install.
+    update_ready_notified: bool,
     /// Clickable areas of the last frame drawn.
     hits: Vec<hit::HitBox>,
     input_focus: Option<text_input::Field>,
@@ -1129,7 +1177,7 @@ impl State {
             && !self.quit_asked
             && self.confirm.is_none()
             && self.crash.is_none()
-            && self.splash.is_none()
+            && !self.startup_blocking()
             && self.settings_ui.binding.is_none()
     }
 
@@ -3672,9 +3720,12 @@ impl State {
                         let p = self.updater.progress() * 100.0;
                         tr!("downloading {p:.0}%", "ダウンロード中 {p:.0}%", "загрузка {p:.0}%"; [] [p])
                     }
-                    (update::Status::Installed, _) => {
-                        tr!("restarting...", "再起動中...", "перезапуск...").into()
-                    }
+                    (update::Status::Installed, _) => tr!(
+                        "ready, Enter to restart",
+                        "準備完了、Enterで再起動",
+                        "готово, Enter — перезапустить"
+                    )
+                    .into(),
                     (update::Status::Failed(_), _) => tr!(
                         "failed, Enter to retry",
                         "失敗、Enterで再試行",
@@ -5214,9 +5265,152 @@ impl State {
         Ok(())
     }
 
-    /// Installs the newer build when there is one, else looks for one.
+    /// True while a startup screen (update gate, splash, or relaunch fade) owns the window and
+    /// holds back menus, preview audio and background overlays.
+    pub(crate) fn startup_blocking(&self) -> bool {
+        self.splash.is_some() || self.startup_update.is_some() || self.restarting.is_some()
+    }
+
+    /// Leaves the startup update gate without auto-restarting; any in-flight check or download
+    /// continues in the background and surfaces on the corner badge when ready.
+    pub(crate) fn skip_startup_update(&mut self) {
+        self.updater.cancel_launch_install();
+        self.startup_update = None;
+    }
+
+    /// Starts the smooth fade-out before relaunching the binary.
+    pub(crate) fn begin_restart(
+        &mut self,
+        skip_splash: bool,
+        from_startup: bool,
+        reason: RestartReason,
+        now: Instant,
+    ) {
+        if self.restarting.is_some() {
+            return;
+        }
+        self.restarting = Some(Restarting {
+            started: now,
+            skip_splash,
+            from_startup,
+            reason,
+        });
+    }
+
+    /// Advances the launch-time update gate (runs before the splash and main menu).
+    fn poll_startup_update(&mut self, now: Instant) {
+        let Some(phase) = self.startup_update.as_ref().map(|u| u.phase.clone()) else {
+            return;
+        };
+        match phase {
+            StartupUpdatePhase::Checking { started } => match self.updater.status() {
+                update::Status::Available { name, .. } => {
+                    self.updater.install_at_launch();
+                    if matches!(self.updater.status(), update::Status::Available { .. }) {
+                        self.updater.install();
+                    }
+                    self.startup_update = Some(StartupUpdate {
+                        phase: StartupUpdatePhase::Downloading { version: name },
+                    });
+                }
+                update::Status::Downloading => {
+                    self.startup_update = Some(StartupUpdate {
+                        phase: StartupUpdatePhase::Downloading {
+                            version: String::new(),
+                        },
+                    });
+                }
+                update::Status::Installed => {
+                    self.begin_restart(false, true, RestartReason::Update, now);
+                }
+                update::Status::UpToDate | update::Status::Off | update::Status::Failed(_) => {
+                    self.startup_update = None;
+                }
+                update::Status::Checking => {
+                    if now.saturating_duration_since(started) >= STARTUP_CHECK_TIMEOUT {
+                        self.skip_startup_update();
+                    }
+                }
+            },
+            StartupUpdatePhase::Downloading { .. } => match self.updater.status() {
+                update::Status::Installed => {
+                    self.begin_restart(false, true, RestartReason::Update, now);
+                }
+                update::Status::Failed(e) => {
+                    self.startup_update = None;
+                    self.toast(tr!("update failed: {e}", "アップデートに失敗しました: {e}", "ошибка обновления: {e}"; [] [e]));
+                }
+                update::Status::Off | update::Status::UpToDate => {
+                    self.startup_update = None;
+                }
+                update::Status::Checking
+                | update::Status::Available { .. }
+                | update::Status::Downloading => {}
+            },
+        }
+    }
+
+    /// Fades audio out during a restart transition and spawns the new process once done.
+    fn poll_restarting(&mut self, now: Instant) {
+        let Some(r) = self.restarting.clone() else {
+            return;
+        };
+        let fade_len = if self.cfg.animations {
+            RESTART_FADE
+        } else {
+            Duration::from_millis(80)
+        };
+        let elapsed = now.saturating_duration_since(r.started);
+        let p = (elapsed.as_secs_f32() / fade_len.as_secs_f32()).clamp(0.0, 1.0);
+        if let Some(a) = &self.audio {
+            let (music, fx) = self.cfg.volumes();
+            a.set_volume(music * (1.0 - p), fx * (1.0 - p));
+        }
+        if elapsed < fade_len {
+            return;
+        }
+        if let Some(a) = &self.audio {
+            a.stop();
+        }
+        // On disk before the new game reads it (saves are written in the background).
+        self.cfg.save();
+        config::flush_saves();
+        if r.reason == RestartReason::Renderer {
+            eprintln!(
+                "closing: restarting for the renderer ({})",
+                self.cfg.graphics_api
+            );
+        }
+        match update::restart(r.skip_splash) {
+            Ok(()) => self.quit = true,
+            Err(e) => {
+                if let Some(a) = &self.audio {
+                    let (music, fx) = self.cfg.volumes();
+                    a.set_volume(music, fx);
+                }
+                self.restarting = None;
+                self.startup_update = None;
+                match r.reason {
+                    RestartReason::Update => {
+                        self.toast(tr!("installed; restart taiko.rs ({e})", "インストールしました。taiko.rsを再起動してください ({e})", "установлено; перезапустите taiko.rs ({e})"; [] [e]));
+                        self.updater = update::Updater::new(false);
+                    }
+                    RestartReason::Renderer => {
+                        self.toast(tr!("restart taiko.rs to switch the renderer ({e})", "レンダラーの切り替えはtaiko.rsの再起動後 ({e})", "рендер сменится после перезапуска taiko.rs ({e})"; [] [e]));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Installs the newer build when there is one, restarts when already installed, else checks.
     fn update_now(&mut self) {
-        if update::BUILD.is_none() {
+        if update::BUILD.is_none()
+            && !matches!(
+                self.updater.status(),
+                update::Status::Available { .. } | update::Status::Installed
+            )
+        {
             self.toast(
                 tr!(
                     "a local build doesn't update itself",
@@ -5232,7 +5426,23 @@ impl State {
                 self.updater.install();
                 self.toast_download(&name);
             }
-            update::Status::Checking | update::Status::Downloading | update::Status::Installed => {}
+            update::Status::Installed => {
+                if !self.can_restart() {
+                    if self.mp.is_some() {
+                        self.toast(
+                            tr!(
+                                "leave multiplayer to restart",
+                                "再起動するにはマルチプレイを退出してください",
+                                "выйди из мультиплеера для перезапуска"
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                self.begin_restart(true, false, RestartReason::Update, Instant::now());
+            }
+            update::Status::Checking | update::Status::Downloading => {}
             _ => {
                 self.updater.check();
                 self.toast(
@@ -5260,7 +5470,7 @@ impl State {
         let scene = self.behind_settings().unwrap_or(&self.scene);
         (scene.is_select() || scene.screen().is_some_and(|s| s.update_corner()))
             && self.mp.is_none()
-            && self.splash.is_none()
+            && !self.startup_blocking()
     }
 
     /// In the menus while a mapping session we left goes on: a bar at the top saying so, a
@@ -5272,7 +5482,7 @@ impl State {
         let menus = self.scene.is_select() || self.in_settings();
         if !menus
             || !self.mapping_ok()
-            || self.splash.is_some()
+            || self.startup_blocking()
             || self.changelog.is_some()
             || self.player.is_some()
         {
@@ -5339,7 +5549,7 @@ impl State {
         let account_only = !menus && self.scene.screen().is_some_and(|s| s.account_corner());
         if (menus || account_only)
             && !self.mobile_bar()
-            && self.splash.is_none()
+            && !self.startup_blocking()
             && self.changelog.is_none()
             && self.player.is_none()
             && self.guide.page.is_none()
@@ -5349,6 +5559,9 @@ impl State {
                     Canvas::text_width(7.0, &update_badge(&name)) + 20.0
                 }
                 update::Status::Downloading => Canvas::text_width(7.0, &updating_badge(1.0)) + 20.0,
+                update::Status::Installed => {
+                    Canvas::text_width(7.0, &restart_update_badge()) + 20.0
+                }
                 _ => 0.0,
             };
             // Tall enough for a thumb on a phone.
@@ -5445,25 +5658,10 @@ impl State {
         let text = match self.updater.status() {
             update::Status::Available { name, .. } => update_badge(&name),
             update::Status::Downloading => updating_badge(self.updater.progress()),
-            update::Status::Installed => {
-                if !self.can_restart() {
-                    return;
-                }
-                // On disk before the new game reads it (saves are written in the background).
-                self.cfg.save();
-                config::flush_saves();
-                match update::restart() {
-                    Ok(()) => self.quit = true,
-                    Err(e) => {
-                        self.toast(tr!("installed; restart taiko.rs ({e})", "インストールしました。taiko.rsを再起動してください ({e})", "установлено; перезапустите taiko.rs ({e})"; [] [e]));
-                        self.updater = update::Updater::new(false);
-                    }
-                }
-                return;
-            }
+            update::Status::Installed => restart_update_badge(),
             _ => return,
         };
-        if self.in_song() {
+        if self.in_song() || self.startup_blocking() {
             return;
         }
         let w = Canvas::text_width(7.0, &text) + 14.0;
@@ -8075,7 +8273,7 @@ impl State {
             self.guessr_key(KeyCode::BracketLeft);
             return;
         }
-        let free = self.splash.is_none()
+        let free = !self.startup_blocking()
             && self.select.picker.is_none()
             && self.settings_ui.dropdown.is_none();
         let (vx, vy) = self.mouse_virtual();
@@ -8203,7 +8401,7 @@ impl State {
         if self.layers_button(pressed, window) {
             return;
         }
-        if self.scene.screen_is::<MapEditor>() && !self.social.open && self.splash.is_none() {
+        if self.scene.screen_is::<MapEditor>() && !self.social.open && !self.startup_blocking() {
             let (vx, vy) = self.mouse_virtual();
             // The game's own buttons drawn over the editor (the friends chip in its menu bar,
             // notifications) take their clicks; everything else is the editor's.
@@ -9246,26 +9444,21 @@ impl State {
 
     /// The renderer is picked when the graphics start: the game starts again with the new one.
     fn restart_for_renderer(&mut self) {
-        // On disk before the new game reads it (saves are written in the background).
-        self.cfg.save();
-        config::flush_saves();
         #[cfg(not(target_os = "android"))]
-        match update::restart() {
-            Ok(()) => {
-                eprintln!("closing: restarting for the renderer ({})", self.cfg.graphics_api);
-                self.quit = true;
-            }
-            Err(e) => self.toast(tr!("restart taiko.rs to switch the renderer ({e})", "レンダラーの切り替えはtaiko.rsの再起動後 ({e})", "рендер сменится после перезапуска taiko.rs ({e})"; [] [e])),
-        }
+        self.begin_restart(true, false, RestartReason::Renderer, Instant::now());
         #[cfg(target_os = "android")]
-        self.toast(
-            tr!(
-                "restart taiko.rs to switch the renderer",
-                "レンダラーの切り替えはtaiko.rsの再起動後",
-                "рендер сменится после перезапуска taiko.rs"
-            )
-            .into(),
-        );
+        {
+            self.cfg.save();
+            config::flush_saves();
+            self.toast(
+                tr!(
+                    "restart taiko.rs to switch the renderer",
+                    "レンダラーの切り替えはtaiko.rsの再起動後",
+                    "рендер сменится после перезапуска taiko.rs"
+                )
+                .into(),
+            );
+        }
     }
 
     /// What's on screen, and the map, for a crash report (`CRASH_SCENE`).
@@ -9305,7 +9498,7 @@ impl State {
 
     /// The terms are on screen: open, and nothing playing under them.
     fn terms_showing(&self) -> bool {
-        self.terms.is_some() && !self.in_song() && self.splash.is_none()
+        self.terms.is_some() && !self.in_song() && !self.startup_blocking()
     }
 
     /// The open terms were agreed to, or not.
@@ -13918,7 +14111,7 @@ impl State {
     /// typed or bound, a list or the mod select open, a drum key in a song, a letter typed into
     /// a search.
     fn hotkey_place(&self, code: KeyCode) -> Option<keys::Place> {
-        let busy = self.splash.is_some()
+        let busy = self.startup_blocking()
             || self.scene.screen().is_some_and(|s| s.takes_every_key())
             || self.profile.is_some()
             || self.medals.is_some()
@@ -14357,8 +14550,8 @@ impl State {
             self.preview.player = self.player.is_some();
             self.preview.menu = self.on_menu();
             self.preview.from_top &= self.preview.menu;
-            // The splash has its own sound: the preview music waits for it.
-            let in_menu = in_menu && self.splash.is_none();
+            // The splash (and startup update / restart screens) own audio: preview waits for them.
+            let in_menu = in_menu && !self.startup_blocking();
             self.preview.mods = self.shown_mods();
             // Song select's main look shows the autoplay on its Preview tab only.
             self.preview.autoplay_hidden = self.scene.is_select()
@@ -14450,11 +14643,27 @@ impl State {
         if self.cfg.check_updates {
             self.updater.check_every(UPDATE_CHECK_EVERY);
         }
-        // A song started before the check came back keeps the machine to itself until it's over.
-        if !self.in_song()
-            && let Some(name) = self.updater.install_at_launch()
-        {
-            self.toast_download(&name);
+        self.poll_startup_update(now);
+        self.poll_restarting(now);
+        // An update that finished downloading in the background waits for the player instead of
+        // kicking them out of the game.
+        if matches!(self.updater.status(), update::Status::Installed) {
+            if !self.update_ready_notified
+                && self.startup_update.is_none()
+                && self.restarting.is_none()
+            {
+                self.update_ready_notified = true;
+                self.toast(
+                    tr!(
+                        "update ready; press Ctrl+U or click the badge to restart",
+                        "アップデート準備完了; Ctrl+Uまたはバッジをクリックして再起動",
+                        "обновление готово; нажми Ctrl+U или значок для перезапуска"
+                    )
+                    .into(),
+                );
+            }
+        } else {
+            self.update_ready_notified = false;
         }
         self.poll_downloads();
         self.poll_tja_imports();
@@ -14544,7 +14753,7 @@ impl State {
         // given (for headless screenshots, like `TAIKO_EDIT`).
         if let Some(spec) = std::env::var_os("TAIKO_HOME")
             && self.scene.is_select()
-            && self.splash.is_none()
+            && !self.startup_blocking()
         {
             static ONCE: AtomicBool = AtomicBool::new(false);
             if !ONCE.swap(true, Ordering::Relaxed) {
@@ -15001,7 +15210,7 @@ impl State {
             .mapinfo
             .as_ref()
             .and_then(|i| i.progress(now))
-            .filter(|_| !self.in_song() && self.splash.is_none())
+            .filter(|_| !self.in_song() && !self.startup_blocking())
         {
             draw_analysis(canvas, done, total);
         }
@@ -15882,8 +16091,11 @@ impl State {
         if let Some(view) = &mut self.medals {
             view.poll();
         }
-        // The splash is drawn over everything, so it waits for that as well as for a song.
-        if let Some((tier, secret)) = self.unlock.tick(!self.in_song() && self.splash.is_none()) {
+        // The splash and startup screens cover everything, so wait for them as well as for a song.
+        if let Some((tier, secret)) = self
+            .unlock
+            .tick(!self.in_song() && !self.startup_blocking())
+        {
             self.sfx(audio::Sfx::medal(tier, secret));
         }
         self.tick_guide();
