@@ -603,6 +603,10 @@ pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Kept to recreate the DX12 surface when `desired_maximum_frame_latency` decreases.
+    surface_source: Option<(wgpu::Instance, Arc<Window>)>,
+    /// Last `desired_maximum_frame_latency` configured on `surface` (`None` before first configure).
+    configured_latency: Option<u32>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     opaque_pipeline: wgpu::RenderPipeline,
@@ -1925,7 +1929,10 @@ impl Renderer {
         present: PresentChoice,
     ) -> Result<Renderer, String> {
         let size = window.inner_size();
-        let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| e.to_string())?;
+        let surface_source = Some((instance.clone(), window));
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -1966,6 +1973,7 @@ impl Renderer {
             device,
             queue,
             Some(surface),
+            surface_source,
             config,
             caps.present_modes,
             present,
@@ -1980,6 +1988,7 @@ impl Renderer {
         device: wgpu::Device,
         queue: wgpu::Queue,
         surface: Option<wgpu::Surface<'static>>,
+        surface_source: Option<(wgpu::Instance, Arc<Window>)>,
         config: wgpu::SurfaceConfiguration,
         supported_modes: Vec<wgpu::PresentMode>,
         present: PresentChoice,
@@ -2439,6 +2448,8 @@ impl Renderer {
             surface,
             device,
             queue,
+            surface_source,
+            configured_latency: None,
             config,
             pipeline,
             opaque_pipeline,
@@ -3030,7 +3041,7 @@ impl Renderer {
     /// so with few of them each frame waits for one (8,500 fps instead of 14,000 on a 7900 XT),
     /// while a queued frame that fast costs a fraction of a millisecond.
     fn frame_latency(&self) -> u32 {
-        swapchain_frame_latency(self.backend, self.present, self.fast_frames)
+        swapchain_frame_latency(self.present, self.fast_frames)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -3051,6 +3062,7 @@ impl Renderer {
         height: u32,
     ) {
         self.surface = surface;
+        self.configured_latency = None;
         if width > 0 && height > 0 {
             self.config.width = width;
             self.config.height = height;
@@ -3058,9 +3070,25 @@ impl Renderer {
         self.configure();
     }
 
-    fn configure(&self) {
+    fn configure(&mut self) {
+        if self.surface.is_none() {
+            self.configured_latency = None;
+            return;
+        }
+        let latency = self.config.desired_maximum_frame_latency;
+        if dx12_needs_surface_recreate(self.backend, self.configured_latency, latency)
+            && let Some((instance, window)) = &self.surface_source
+            && let Ok(next) = instance.create_surface(window.clone())
+        {
+            // Drop the old surface first so DXGI releases the existing IDXGISwapChain3 on
+            // this HWND before `configure` creates a new one via CreateSwapChainForHwnd.
+            self.surface = None;
+            self.configured_latency = None;
+            self.surface = Some(next);
+        }
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
+            self.configured_latency = Some(latency);
         }
     }
 
@@ -7289,71 +7317,75 @@ mod shape_limit_tests {
     }
 
     #[test]
-    fn dx12_frame_latency_stays_constant_across_present_and_fast_frames() {
-        for present in [
-            PresentChoice::Fifo,
-            PresentChoice::Immediate,
-            PresentChoice::Mailbox,
+    fn swapchain_frame_latency_uses_queue_for_fifo_and_fast_frames() {
+        assert_eq!(swapchain_frame_latency(PresentChoice::Fifo, false), 2);
+        assert_eq!(swapchain_frame_latency(PresentChoice::Fifo, true), 2);
+        assert_eq!(swapchain_frame_latency(PresentChoice::Immediate, false), 1);
+        assert_eq!(swapchain_frame_latency(PresentChoice::Immediate, true), 4);
+        assert_eq!(swapchain_frame_latency(PresentChoice::Mailbox, false), 1);
+        assert_eq!(swapchain_frame_latency(PresentChoice::Mailbox, true), 4);
+    }
+
+    #[test]
+    fn dx12_recreates_surface_only_when_frame_latency_decreases() {
+        // First configure has no existing swapchain to reset.
+        assert!(!dx12_needs_surface_recreate(wgpu::Backend::Dx12, None, 1));
+        assert!(!dx12_needs_surface_recreate(wgpu::Backend::Dx12, None, 2));
+        // Decreasing latency (e.g. Fifo 2 -> Immediate 1, fast_frames 4 -> 1 or 2) must recreate.
+        assert!(dx12_needs_surface_recreate(wgpu::Backend::Dx12, Some(2), 1));
+        assert!(dx12_needs_surface_recreate(wgpu::Backend::Dx12, Some(4), 1));
+        assert!(dx12_needs_surface_recreate(wgpu::Backend::Dx12, Some(4), 2));
+        // Equal or increasing latency (resize, Immediate 1 -> fast_frames 4) reuses the swapchain.
+        assert!(!dx12_needs_surface_recreate(
+            wgpu::Backend::Dx12,
+            Some(1),
+            1
+        ));
+        assert!(!dx12_needs_surface_recreate(
+            wgpu::Backend::Dx12,
+            Some(1),
+            4
+        ));
+        assert!(!dx12_needs_surface_recreate(
+            wgpu::Backend::Dx12,
+            Some(1),
+            2
+        ));
+        // Other backends never need DX12's swapchain recreate workaround.
+        for backend in [
+            wgpu::Backend::Vulkan,
+            wgpu::Backend::Metal,
+            wgpu::Backend::Gl,
         ] {
-            for fast in [false, true] {
-                assert_eq!(
-                    swapchain_frame_latency(wgpu::Backend::Dx12, present, fast),
-                    1,
-                    "DX12 must keep frame latency fixed at 1 for ({present:?}, fast={fast})"
-                );
-            }
-        }
-        // Non-DX12 backends keep the existing Fifo=2, fast_frames=4, uncapped=1 policy.
-        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Metal] {
-            assert_eq!(
-                swapchain_frame_latency(backend, PresentChoice::Fifo, false),
-                2
-            );
-            assert_eq!(
-                swapchain_frame_latency(backend, PresentChoice::Fifo, true),
-                2
-            );
-            assert_eq!(
-                swapchain_frame_latency(backend, PresentChoice::Immediate, false),
-                1
-            );
-            assert_eq!(
-                swapchain_frame_latency(backend, PresentChoice::Immediate, true),
-                4
-            );
-            assert_eq!(
-                swapchain_frame_latency(backend, PresentChoice::Mailbox, false),
-                1
-            );
-            assert_eq!(
-                swapchain_frame_latency(backend, PresentChoice::Mailbox, true),
-                4
-            );
+            assert!(!dx12_needs_surface_recreate(backend, Some(4), 1));
+            assert!(!dx12_needs_surface_recreate(backend, Some(2), 1));
         }
     }
 }
 
-/// Swapchain `desired_maximum_frame_latency` for a backend, present mode, and `fast_frames` state.
-///
-/// On DX12, wgpu's `Surface::configure` reuses the existing `IDXGISwapChain3` via `ResizeBuffers`
-/// and calls `SetMaximumFrameLatency` on it. DXGI's frame-latency waitable semaphore does not
-/// shrink when `SetMaximumFrameLatency` decreases, so toggling latency across map enter/exit
-/// (`Fifo` 2 <-> `Immediate` 1) or `fast_frames` (1 <-> 4) cumulatively increases queued visual
-/// delay. Keeping DX12 fixed at 1 avoids changing `SetMaximumFrameLatency` on an existing
-/// swapchain and prevents `fast_frames` from reconfiguring the swapchain on DX12.
-pub(crate) fn swapchain_frame_latency(
-    backend: wgpu::Backend,
-    present: PresentChoice,
-    fast_frames: bool,
-) -> u32 {
-    if backend == wgpu::Backend::Dx12 {
-        return 1;
-    }
+/// Swapchain `desired_maximum_frame_latency` for a present mode and `fast_frames` state.
+pub(crate) fn swapchain_frame_latency(present: PresentChoice, fast_frames: bool) -> u32 {
     match present {
         PresentChoice::Fifo => 2,
         _ if fast_frames => 4,
         _ => 1,
     }
+}
+
+/// Whether DX12 needs a fresh `wgpu::Surface` before `Surface::configure` with `new_latency`.
+///
+/// On DX12, wgpu's `Surface::configure` reuses the existing `IDXGISwapChain3` via `ResizeBuffers`
+/// and calls `SetMaximumFrameLatency` on it. DXGI's frame-latency waitable semaphore does not
+/// shrink when `SetMaximumFrameLatency` decreases, so lowering latency on an existing swapchain
+/// (`Fifo` 2 -> `Immediate` 1, or `fast_frames` 4 -> 1/2) cumulatively increases queued visual
+/// delay. Recreating the surface drops the old swapchain so `configure` creates a new one with a
+/// fresh waitable semaphore, keeping both low latency and `fast_frames` / `Fifo` throughput.
+pub(crate) fn dx12_needs_surface_recreate(
+    backend: wgpu::Backend,
+    configured_latency: Option<u32>,
+    new_latency: u32,
+) -> bool {
+    backend == wgpu::Backend::Dx12 && configured_latency.is_some_and(|prev| new_latency < prev)
 }
 
 #[cfg(all(test, feature = "gpu-tests"))]
@@ -7392,6 +7424,7 @@ impl Renderer {
             &adapter,
             device,
             queue,
+            None,
             None,
             config,
             vec![wgpu::PresentMode::Fifo],
