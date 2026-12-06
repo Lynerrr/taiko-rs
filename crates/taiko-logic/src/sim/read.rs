@@ -142,6 +142,11 @@ impl Game {
     }
 
     #[inline]
+    pub fn universe_count(&self) -> Option<usize> {
+        self.universe_count
+    }
+
+    #[inline]
     pub fn first_note(&self) -> f64 {
         self.first_note
     }

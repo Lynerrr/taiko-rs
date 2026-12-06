@@ -987,6 +987,8 @@ pub struct Config {
     pub tja_folder: Option<PathBuf>,
     /// Multiverse's universes: each playfield's colours, note shape, speed and mods.
     pub universes: [crate::multiverse::Universe; crate::multiverse::COUNT],
+    /// Multiverse's active playfield count (`2..=8`, default 8).
+    pub multiverse_count: usize,
     /// The player's Multiverse presets.
     pub universe_presets: Vec<crate::multiverse::Preset>,
     /// Shapeshift: how often the lane changes shape, how long the morph takes, the order.
@@ -1200,6 +1202,7 @@ impl Default for Config {
             songs_folder: None,
             tja_folder: None,
             universes: crate::multiverse::defaults(),
+            multiverse_count: crate::multiverse::COUNT,
             universe_presets: Vec::new(),
             shapeshift: Default::default(),
             random_seed: fresh_seed(),
@@ -2109,6 +2112,11 @@ impl Config {
                 "songs_folder" => cfg.songs_folder = (!v.is_empty()).then(|| PathBuf::from(v)),
                 "tja_folder" => cfg.tja_folder = (!v.is_empty()).then(|| PathBuf::from(v)),
                 "multiverse" => cfg.universes = crate::multiverse::parse(v),
+                "multiverse_count" => {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        cfg.multiverse_count = crate::multiverse::clamp_count(n);
+                    }
+                }
                 "multiverse_preset" => cfg
                     .universe_presets
                     .extend(crate::multiverse::Preset::parse(v)),
@@ -2657,6 +2665,12 @@ impl Config {
             "# Multiverse's universes, one per playfield, ; between: colours, note shape, speed and mods (C in the mod select)\nmultiverse = {}\n",
             crate::multiverse::format(&self.universes)
         ));
+        if self.multiverse_count != crate::multiverse::COUNT {
+            out.push_str(&format!(
+                "multiverse_count = {}\n",
+                crate::multiverse::clamp_count(self.multiverse_count)
+            ));
+        }
         out.push_str(&format!(
             "# where the interface's parts go (the interface editor), and your own layouts, one per line: name: layout\nhud_layout = {}\n",
             self.hud.format()

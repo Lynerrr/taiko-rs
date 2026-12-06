@@ -175,6 +175,8 @@ pub enum Hit {
     ChoiceSearch,
     /// Multiverse setup: a universe's (row) colours, shape, speed or a mod (column).
     UniverseCell(usize, usize),
+    /// Multiverse setup: step the active playfield count (`-1` / `+1`).
+    UniverseCount(i32),
     /// Shapeshift setup: a choice (row, column) / move the selected shape earlier or later.
     ShapeshiftCell(usize, usize),
     ShapeshiftMove(i32),

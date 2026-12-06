@@ -129,6 +129,7 @@ pub(crate) fn run(
     config::set_data_folder(cfg.data_folder.clone());
     library::set_songs_folder(cfg.songs_folder.clone());
     multiverse::set(cfg.universes);
+    multiverse::set_count(cfg.multiverse_count);
     shapeshift::set(cfg.shapeshift);
     tact::set(cfg.tact);
     od_override::set(cfg.od_override);

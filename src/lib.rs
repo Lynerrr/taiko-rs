@@ -10998,13 +10998,15 @@ impl State {
                 }
             }
         } else if let Some(setup) = &mut self.universe_setup {
+            let count = multiverse::clamp_count(self.cfg.multiverse_count);
             let action = setup.key(
                 code,
                 text,
                 self.modifiers_shift,
                 &mut self.cfg.universes,
+                &mut self.cfg.multiverse_count,
                 &mut self.cfg.universe_presets,
-                game::FIRST_FOCUS,
+                multiverse::first_focus(count),
             );
             self.universe_action(action);
         } else if let Some(setup) = &mut self.shapeshift_setup {
@@ -11057,6 +11059,7 @@ impl State {
         match action {
             multiverse::Action::Changed => {
                 multiverse::set(self.cfg.universes);
+                multiverse::set_count(self.cfg.multiverse_count);
                 self.cfg.save();
                 self.update_lobby_map();
             }
@@ -16968,6 +16971,18 @@ impl State {
                 let dir = if self.modifiers_shift { -1 } else { 1 };
                 mod_setup::multiverse::Setup::change(&mut self.cfg.universes, row, col, dir);
                 self.universe_action(multiverse::Action::Changed);
+            }
+            Hit::UniverseCount(dir) => {
+                let next = (self.cfg.multiverse_count as i32 + dir)
+                    .clamp(multiverse::MIN_COUNT as i32, multiverse::COUNT as i32)
+                    as usize;
+                if next != self.cfg.multiverse_count {
+                    self.cfg.multiverse_count = next;
+                    if let Some(setup) = &mut self.universe_setup {
+                        setup.row = setup.row.min(next - 1);
+                    }
+                    self.universe_action(multiverse::Action::Changed);
+                }
             }
             Hit::ShapeshiftCell(row, col) => {
                 self.shapeshift_setup = Some(mod_setup::shapeshift::Setup { row, col });

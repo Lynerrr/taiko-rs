@@ -160,12 +160,14 @@ impl Setup {
         Action::Changed
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn key(
         &mut self,
         code: KeyCode,
         text: Option<&str>,
         shift: bool,
         all: &mut [Universe; COUNT],
+        count: &mut usize,
         own: &mut Vec<Preset>,
         first_focus: usize,
     ) -> Action {
@@ -187,12 +189,28 @@ impl Setup {
             }
             return Action::None;
         }
+        let active = clamp_count(*count);
         let dir = if shift { -1 } else { 1 };
         match code {
-            KeyCode::ArrowUp => self.row = (self.row + COUNT - 1) % COUNT,
-            KeyCode::ArrowDown => self.row = (self.row + 1) % COUNT,
+            KeyCode::ArrowUp => self.row = (self.row + active - 1) % active,
+            KeyCode::ArrowDown => self.row = (self.row + 1) % active,
             KeyCode::ArrowLeft => self.col = (self.col + COLUMNS - 1) % COLUMNS,
             KeyCode::ArrowRight => self.col = (self.col + 1) % COLUMNS,
+            KeyCode::Minus | KeyCode::NumpadSubtract => {
+                let next = clamp_count(active.saturating_sub(1));
+                if next != *count {
+                    *count = next;
+                    self.row = self.row.min(next - 1);
+                    return Action::Changed;
+                }
+            }
+            KeyCode::Equal | KeyCode::NumpadAdd => {
+                let next = clamp_count(active + 1);
+                if next != *count {
+                    *count = next;
+                    return Action::Changed;
+                }
+            }
             KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => {
                 Self::change(all, self.row, self.col, dir);
                 return Action::Changed;
@@ -252,9 +270,12 @@ impl Setup {
         &self,
         c: &mut Canvas,
         all: &[Universe; COUNT],
+        count: usize,
         own: &[Preset],
         first_focus: usize,
     ) {
+        let active = clamp_count(count);
+        let bal = balance(active);
         let w = c.width;
         c.rect(
             0.0,
@@ -272,18 +293,81 @@ impl Setup {
             rgba(0xffffff, 1.0),
             "MULTIVERSE",
         );
-        let hint = tr!(
-            "arrows choose   Space change (Shift back)   E own colours   S save preset   [ ] presets   R shuffle   Esc back",
-            "矢印 選択   Space 変更 (Shiftで戻す)   E 自分の色   S プリセット保存   [ ] プリセット   R シャッフル   Esc 戻る",
-            "стрелки выбор   Space менять (Shift назад)   E свои цвета   S сохранить   [ ] пресеты   R перемешать   Esc назад"
-        );
+        // Active playfield count stepper (2..=8) at the top right of the header.
+        let (sb_w, sb_h, sy) = (18.0, 16.0, py + 11.0);
+        let plus_x = px + pw - 14.0 - sb_w;
+        let val_w = 18.0;
+        let minus_x = plus_x - val_w - sb_w;
+        let lbl = tr!("FIELDS", "レーン数", "ПОЛЯ");
+        let lbl_w = Canvas::text_width(6.0, lbl);
+        let pace_note = if active < COUNT {
+            let bars = if bal.kiai_half_bar {
+                tr!("1/0.5 bar", "1/0.5小節", "1/0.5 такта")
+            } else if bal.switch_bars == 1 {
+                tr!("1 bar", "1小節", "1 такт")
+            } else {
+                tr!("2/1 bar", "2/1小節", "2/1 такта")
+            };
+            Some(format!("{bars} · {:.2}b", bal.call_beats))
+        } else {
+            None
+        };
+        let pace_w = pace_note
+            .as_deref()
+            .map_or(0.0, |s| Canvas::text_width(6.0, s) + 10.0);
+        let stepper_left = minus_x - lbl_w - 6.0 - pace_w;
+        if let Some(note) = &pace_note {
+            c.text(stepper_left, sy + 5.0, 6.0, rgba(0xff5fa2, 0.9), note);
+        }
         c.text(
-            px + 26.0 + title_w,
-            py + 16.0,
+            minus_x - lbl_w - 6.0,
+            sy + 5.0,
             6.0,
-            rgba(0x6f6f86, 1.0),
-            &crate::mobile::key_hint(6.0, pw - title_w - 42.0, hint),
+            rgba(0x8a8aa0, 1.0),
+            lbl,
         );
+        c.button(
+            minus_x,
+            sy,
+            sb_w,
+            sb_h,
+            "-",
+            8.0,
+            Hit::UniverseCount(-1),
+            active > MIN_COUNT,
+        );
+        c.text_centered(
+            minus_x + sb_w + val_w / 2.0,
+            sy + sb_h / 2.0 - 4.0,
+            8.0,
+            rgba(0xffffff, 1.0),
+            &active.to_string(),
+        );
+        c.button(
+            plus_x,
+            sy,
+            sb_w,
+            sb_h,
+            "+",
+            8.0,
+            Hit::UniverseCount(1),
+            active < COUNT,
+        );
+        let hint = tr!(
+            "arrows choose   Space change (Shift back)   - / + fields   E own colours   S save preset   [ ] presets   R shuffle   Esc back",
+            "矢印 選択   Space 変更 (Shiftで戻す)   - / + レーン数   E 自分の色   S プリセット保存   [ ] プリセット   R シャッフル   Esc 戻る",
+            "стрелки выбор   Space менять (Shift назад)   - / + поля   E свои цвета   S сохранить   [ ] пресеты   R перемешать   Esc назад"
+        );
+        let hint_w = (stepper_left - (px + 26.0 + title_w) - 10.0).max(0.0);
+        if hint_w > 40.0 {
+            c.text(
+                px + 26.0 + title_w,
+                py + 16.0,
+                6.0,
+                rgba(0x6f6f86, 1.0),
+                &crate::mobile::key_hint(6.0, hint_w, hint),
+            );
+        }
 
         // Columns: number and its notes, colours, shape, speed, the mod chips.
         let (num_w, look_w, shape_w, speed_w) = if crate::mobile::active() {
@@ -313,6 +397,8 @@ impl Setup {
         const ROW: f32 = 36.0;
         let mut hovered = None;
         for (i, u) in all.iter().enumerate() {
+            let row_start = c.shapes.len();
+            let inactive = i >= active;
             let y = head_y + 12.0 + i as f32 * ROW;
             let (h, mid) = (ROW - 5.0, y + (ROW - 5.0) / 2.0);
             c.round_rect(
@@ -376,6 +462,9 @@ impl Setup {
                     &Canvas::fit(7.0, cw - 4.0, &text),
                 );
                 c.hit(cx, y + 3.0, cw, h - 6.0, Hit::UniverseCell(i, col));
+            }
+            if inactive {
+                c.fade_since(row_start, 0.35, 0.6);
             }
         }
 
@@ -586,40 +675,157 @@ mod tests {
 
     #[test]
     fn presets_save_load_cycle_and_delete() {
-        let (mut all, mut own, mut s) = (defaults(), Vec::new(), Setup::new(0, 0));
-        let typed =
-            |s: &mut Setup, all: &mut [Universe; COUNT], own: &mut Vec<Preset>, text: &str| {
-                s.key(KeyCode::KeyA, Some(text), false, all, own, 4);
-                s.key(KeyCode::Enter, None, false, all, own, 4)
-            };
+        let (mut all, mut own, mut s, mut count) =
+            (defaults(), Vec::new(), Setup::new(0, 0), COUNT);
+        let typed = |s: &mut Setup,
+                     all: &mut [Universe; COUNT],
+                     count: &mut usize,
+                     own: &mut Vec<Preset>,
+                     text: &str| {
+            s.key(KeyCode::KeyA, Some(text), false, all, count, own, 4);
+            s.key(KeyCode::Enter, None, false, all, count, own, 4)
+        };
         // Own colours for universe 1, then saved as a preset.
-        s.key(KeyCode::KeyE, None, false, &mut all, &mut own, 4);
+        s.key(
+            KeyCode::KeyE,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
         assert_eq!(s.typing, Some(Typing::Colours("#ff3fb4 #2fe0ff".into())));
         s.typing = Some(Typing::Colours(String::new()));
         assert_eq!(
-            typed(&mut s, &mut all, &mut own, "#102030 #a0b0c0"),
+            typed(&mut s, &mut all, &mut count, &mut own, "#102030 #a0b0c0"),
             Action::Changed
         );
         assert_eq!(all[0].colours, Colours::own(0x102030, 0xa0b0c0));
-        s.key(KeyCode::KeyS, None, false, &mut all, &mut own, 4);
-        assert_eq!(typed(&mut s, &mut all, &mut own, "mine"), Action::Changed);
+        s.key(
+            KeyCode::KeyS,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
+        assert_eq!(
+            typed(&mut s, &mut all, &mut count, &mut own, "mine"),
+            Action::Changed
+        );
         assert_eq!(own.len(), 1);
         assert_eq!(Setup::current(&all, &own), Some(BUILTIN_PRESETS));
         // ] goes round: defaults, classic, mine.
-        s.key(KeyCode::BracketRight, None, false, &mut all, &mut own, 4);
+        s.key(
+            KeyCode::BracketRight,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
         assert_eq!(all, defaults());
-        s.key(KeyCode::BracketRight, None, false, &mut all, &mut own, 4);
+        s.key(
+            KeyCode::BracketRight,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
         assert_eq!(all, classic());
-        s.key(KeyCode::BracketRight, None, false, &mut all, &mut own, 4);
+        s.key(
+            KeyCode::BracketRight,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
         assert_eq!(all, own[0].universes);
         // The built-in ones stay; the player's go.
         assert_eq!(Setup::delete(&mut own, 0), Action::None);
-        s.key(KeyCode::Delete, None, false, &mut all, &mut own, 4);
+        s.key(
+            KeyCode::Delete,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
         assert!(own.is_empty());
         // A bad colour or an empty name is refused, and typing goes on.
-        s.key(KeyCode::KeyE, None, false, &mut all, &mut own, 4);
+        s.key(
+            KeyCode::KeyE,
+            None,
+            false,
+            &mut all,
+            &mut count,
+            &mut own,
+            4,
+        );
         s.typing = Some(Typing::Colours(String::new()));
-        assert_eq!(typed(&mut s, &mut all, &mut own, "red"), Action::None);
+        assert_eq!(
+            typed(&mut s, &mut all, &mut count, &mut own, "red"),
+            Action::None
+        );
         assert!(s.bad && s.typing.is_some());
+    }
+
+    #[test]
+    fn field_count_steps_between_two_and_eight_and_clamps_cursor() {
+        let (mut all, mut own, mut s, mut count) =
+            (defaults(), Vec::new(), Setup::new(7, 0), COUNT);
+        for expected in (MIN_COUNT..COUNT).rev() {
+            let ff = first_focus(count);
+            assert_eq!(
+                s.key(
+                    KeyCode::Minus,
+                    None,
+                    false,
+                    &mut all,
+                    &mut count,
+                    &mut own,
+                    ff
+                ),
+                Action::Changed
+            );
+            assert_eq!(count, expected);
+            assert!(s.row < count);
+        }
+        let ff = first_focus(count);
+        assert_eq!(
+            s.key(
+                KeyCode::Minus,
+                None,
+                false,
+                &mut all,
+                &mut count,
+                &mut own,
+                ff
+            ),
+            Action::None
+        );
+        assert_eq!(count, MIN_COUNT);
+        let ff = first_focus(count);
+        assert_eq!(
+            s.key(
+                KeyCode::Equal,
+                None,
+                false,
+                &mut all,
+                &mut count,
+                &mut own,
+                ff
+            ),
+            Action::Changed
+        );
+        assert_eq!(count, 3);
     }
 }

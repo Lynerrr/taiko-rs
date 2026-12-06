@@ -3,10 +3,12 @@
 //! thread).
 
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use taiko_logic::multiverse::*;
 
 static CURRENT: RwLock<[Universe; COUNT]> = RwLock::new([Universe::CLASSIC; COUNT]);
+static ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(COUNT);
 static NOTE_COLOURS: RwLock<Colours> = RwLock::new(Colours::CLASSIC);
 
 /// The universes Multiverse plays are drawn with (from the config).
@@ -18,6 +20,17 @@ pub fn set(all: [Universe; COUNT]) {
 #[inline]
 pub fn get() -> [Universe; COUNT] {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Active playfield count (`2..=8`) configured for Multiverse.
+#[inline]
+pub fn set_count(count: usize) {
+    ACTIVE_COUNT.store(clamp_count(count), Ordering::Relaxed);
+}
+
+#[inline]
+pub fn get_count() -> usize {
+    clamp_count(ACTIVE_COUNT.load(Ordering::Relaxed))
 }
 
 /// The configured note colours of plays without Multiverse (Settings > View), for threads not
