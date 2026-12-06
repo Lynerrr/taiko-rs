@@ -16,10 +16,12 @@ text   42,133  basics
 text  490,133  3.08
 text  579,145  OD
 text  600,145  5.0
-text  630,145  BPM
-text  658,145  200
-text  688,145  Length
-text  736,145  0:09
+text  630,145  HP
+text  651,145  5.0
+text  681,145  BPM
+text  709,145  200
+text  739,145  Length
+text  787,145  0:09
 text  579,157  Notes
 text  620,157  64
 text  644,157  Don

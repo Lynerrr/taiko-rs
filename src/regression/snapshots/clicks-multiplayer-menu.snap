@@ -1,5 +1,5 @@
 screen multiplayer: MpMenu, 11 areas
-Tab(0) @217,31 -> Select +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +"3.08" +30 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
+Tab(0) @217,31 -> Select +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +"3.08" +31 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
 Tab(1) @295,31 -> Settings +"1.00 s" +"1.00x" +"<  1.00x  >" +"AUDIO" +"GAMEPLAY" +"Hide GREAT splash" +25 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more
 Tab(2) @396,31 -> MpMenu
 Tab(3) @498,31 -> Download +"Any" +"GENRE" +"Has leaderboard" +"LANG" +"Relevance" +"SORT" +9 more -"An account plays online: lobbies, friends, leaderboards." -"Back" -"CREATE ACCOUNT" -"Enter" -"Esc" -"FORGOT PASSWORD?" -10 more

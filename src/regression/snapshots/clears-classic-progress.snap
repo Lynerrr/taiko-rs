@@ -22,10 +22,12 @@ text  495,117  [basics]
 text  780,117  3.08
 text  494,135  OD
 text  514,135  5.0
-text  545,135  BPM
-text  572,135  200
-text  603,135  Length
-text  651,135  0:09
+text  545,135  HP
+text  565,135  5.0
+text  596,135  BPM
+text  623,135  200
+text  654,135  Length
+text  702,135  0:09
 text   56,136  high-od
 text  430,136  2.72
 text  494,147  Notes

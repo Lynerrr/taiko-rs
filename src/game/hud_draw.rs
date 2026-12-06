@@ -178,13 +178,14 @@ impl Play {
                     8.0,
                     fit,
                     &format!(
-                        "[{}]  OD {:.1}{rate}",
+                        "[{}]  OD {:.1}  HP {:.1}{rate}",
                         m.version,
                         // As it plays: with EZ / HR / PR and at this speed.
                         crate::beatmap::od_at_rate(
                             self.game.mods().od_with(m.od, self.game.od_override()),
                             self.game.rate(),
-                        )
+                        ),
+                        self.game.mods().hp(m.hp),
                     ),
                 ),
             );

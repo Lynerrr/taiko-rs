@@ -32,10 +32,12 @@ text  780,123  3.08
 text   44,126  Regression  |  mapped by tests
 text  494,141  OD
 text  514,141  5.0
-text  545,141  BPM
-text  572,141  200
-text  603,141  Length
-text  651,141  0:09
+text  545,141  HP
+text  565,141  5.0
+text  596,141  BPM
+text  623,141  200
+text  654,141  Length
+text  702,141  0:09
 text   56,146  basics
 text  430,146  3.08
 text  494,153  Notes

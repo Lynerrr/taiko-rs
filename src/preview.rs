@@ -1814,17 +1814,20 @@ impl Preview {
         divider(c, cy - above / 2.0);
         self.enter(c, part, 130.0);
 
-        // The stats as tiles: a caption over its value. OD is known at once, the rest when the
-        // map is read (they fade in with it).
+        // The stats as tiles: a caption over its value. OD and HP are known at once, the rest when
+        // the map is read (they fade in with it).
         let display_rate = self.display_rate();
         let speed = display_rate.max(0.01);
         let od = crate::beatmap::od_at_rate(
             self.mods.od_with(e.meta.od, crate::od_override::get()),
             display_rate,
         );
+        let hp = self.mods.hp(e.meta.hp);
         let d = shown.details;
-        let mut tiles: Vec<(&str, String, f32)> =
-            vec![(tr!("OD", "OD", "OD"), format!("{od:.1}"), 1.0)];
+        let mut tiles: Vec<(&str, String, f32)> = vec![
+            (tr!("OD", "OD", "OD"), format!("{od:.1}"), 1.0),
+            (tr!("HP", "HP", "HP"), format!("{hp:.1}"), 1.0),
+        ];
         let later = |v: Option<String>| v.unwrap_or_default();
         tiles.push((
             tr!("BPM", "BPM", "BPM"),
@@ -2526,17 +2529,20 @@ impl Preview {
         let display_rate = self.display_rate();
         let mut stats: [Vec<StatCell>; 4] = [
             // As it plays: EZ / HR / Precise, and the speed, which shrinks or grows the windows.
-            vec![(
-                "OD",
-                format!(
-                    "{:.1}",
-                    crate::beatmap::od_at_rate(
-                        self.mods.od_with(e.meta.od, crate::od_override::get()),
-                        display_rate,
-                    )
+            vec![
+                (
+                    "OD",
+                    format!(
+                        "{:.1}",
+                        crate::beatmap::od_at_rate(
+                            self.mods.od_with(e.meta.od, crate::od_override::get()),
+                            display_rate,
+                        )
+                    ),
+                    1.0,
                 ),
-                1.0,
-            )],
+                ("HP", format!("{:.1}", self.mods.hp(e.meta.hp)), 1.0),
+            ],
             Vec::new(),
             Vec::new(),
             Vec::new(),

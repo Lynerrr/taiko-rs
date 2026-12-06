@@ -1883,14 +1883,15 @@ fn draw_center_card(state: &mut State, c: &mut Canvas, w: f32, h: f32) {
     let preview_entry = current_entry_for_preview(&state.journey, &state.library, lib_idx);
     let is_epic = state.journey_map_is_epic(&item, preview_entry);
     let map_status = state.journey_map_status(&item, preview_entry, lib_idx);
-    let (entry_path, bg_path, od_raw, entry_level) = match preview_entry {
+    let (entry_path, bg_path, od_raw, hp_raw, entry_level) = match preview_entry {
         Some(e) => (
             is_ready.then(|| e.path.clone()),
             crate::preview::background_path(e),
             Some(e.meta.od),
+            Some(e.meta.hp),
             e.meta.level,
         ),
-        None => (None, None, None, None),
+        None => (None, None, None, None, None),
     };
     let rate = state.journey_play_speed(0).0;
     let (pot_pp, live_stars) = match &entry_path {
@@ -1909,6 +1910,7 @@ fn draw_center_card(state: &mut State, c: &mut Canvas, w: f32, h: f32) {
     let od_val = od_raw.map(|od| {
         crate::beatmap::od_at_rate(state.cfg.mods.od_with(od, crate::od_override::get()), rate)
     });
+    let hp_val = hp_raw.map(|hp| state.cfg.mods.hp(hp));
     let loaded_stats = is_ready.then(|| state.preview.loaded_stats()).flatten();
 
     let card_start = c.shapes.len();
@@ -2186,6 +2188,9 @@ fn draw_center_card(state: &mut State, c: &mut Canvas, w: f32, h: f32) {
     let od_str = od_val
         .map(|od| format!("{od:.1}"))
         .unwrap_or_else(|| "-".into());
+    let hp_str = hp_val
+        .map(|hp| format!("{hp:.1}"))
+        .unwrap_or_else(|| "-".into());
     let bpm_str = if bpm_val > 0.0 {
         format!("{bpm_val:.0}")
     } else {
@@ -2203,6 +2208,7 @@ fn draw_center_card(state: &mut State, c: &mut Canvas, w: f32, h: f32) {
     };
     let stat_cells = [
         ("OD", od_str),
+        ("HP", hp_str),
         ("BPM", bpm_str),
         (tr!("LENGTH", "長さ", "ДЛИНА"), len_str),
         (tr!("NOTES", "ノーツ", "НОТЫ"), notes_str),
