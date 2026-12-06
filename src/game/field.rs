@@ -3497,8 +3497,9 @@ pub(super) const SPIN_R: f32 = 50.0;
 /// Duration in milliseconds of a hit note animation for `style` (`0.0` when off).
 pub(super) fn hit_fly_duration_ms(style: crate::config::HitFlyStyle) -> f64 {
     match style {
-        crate::config::HitFlyStyle::Arc | crate::config::HitFlyStyle::Linear => 160.0,
+        crate::config::HitFlyStyle::Arc => 160.0,
         crate::config::HitFlyStyle::RightArc => 460.0,
+        crate::config::HitFlyStyle::Linear => 360.0,
         crate::config::HitFlyStyle::Drop => 600.0,
         crate::config::HitFlyStyle::Pop => 180.0,
         crate::config::HitFlyStyle::Off => 0.0,

@@ -923,6 +923,7 @@ impl Sync {
         }
         let chart = &ed.chart;
         ed.selection.retain(|id| chart.object(*id).is_some());
+        ed.sync_bookmarks();
     }
 
     /// Opens another difficulty of the session (`None` if there is no such one, or it is open

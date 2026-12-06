@@ -997,3 +997,22 @@ fn a_refused_edit_never_comes_back_on_redo() {
         assert!(!has_note(&g.ed, 8000.0));
     }
 }
+
+#[test]
+fn bookmarks_sync_across_collaborators() {
+    let (mut server, mut host, mut mapper) = pair();
+    assert!(host.ed.add_bookmark(2000.0));
+    settle(&mut server, &mut [&mut host, &mut mapper]);
+    assert_eq!(host.ed.bookmarks, [2000.0]);
+    assert_eq!(mapper.ed.bookmarks, [2000.0]);
+
+    assert!(mapper.ed.add_bookmark(4000.0));
+    settle(&mut server, &mut [&mut host, &mut mapper]);
+    assert_eq!(host.ed.bookmarks, [2000.0, 4000.0]);
+    assert_eq!(mapper.ed.bookmarks, [2000.0, 4000.0]);
+
+    assert!(mapper.ed.undo());
+    settle(&mut server, &mut [&mut host, &mut mapper]);
+    assert_eq!(host.ed.bookmarks, [2000.0]);
+    assert_eq!(mapper.ed.bookmarks, [2000.0]);
+}
