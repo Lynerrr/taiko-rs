@@ -3,7 +3,7 @@ Tab(0) @217,31 -> Select
 Tab(1) @295,31 -> Settings +"1.00 s" +"1.00x" +"<  1.00x  >" +"AUDIO" +"GAMEPLAY" +"Hide GREAT splash" +25 more -"0:00 / 0:10" -"0:09" -"1 diff" -"1 songs, 1 maps  |  taiko only" -"200" -"3.08" -30 more
 Tab(2) @396,31 -> MpMenu +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +"FORGOT PASSWORD?" +10 more -"0:00 / 0:10" -"0:09" -"1 diff" -"1 songs, 1 maps  |  taiko only" -"200" -"3.08" -30 more
 Tab(3) @498,31 -> Download +"Has leaderboard" +"Relevance" +"SORT" +"STATUS" +"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" +"hide installed" +6 more -"0:00 / 0:10" -"0:09" -"1 diff" -"1 songs, 1 maps  |  taiko only" -"200" -"3.08" -30 more
-ModsButton @446,66 -> Select +"* FAVOURITES" +"+ Save" +"AC" +"AL" +"AS" +"AT" +162 more
+ModsButton @446,66 -> Select +"* FAVOURITES" +"+ Save" +"AC" +"AH" +"AL" +"AS" +164 more
 SortList @372,66 -> Select +"0" +"1" +"1 song in all sources" +"1.5-3" +"10+" +"2" +38 more
 CollectionPick @277,66 -> Select +"+ New collection" +"All songs" +"Collections" +"Enter show   Tab more   F2 rename   Del delete" +"shown"
 TextField @126,66 -> Select +"type to search..." -"search..."

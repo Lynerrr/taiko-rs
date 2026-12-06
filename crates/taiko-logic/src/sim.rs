@@ -663,9 +663,12 @@ pub struct Game {
     /// HP (0-1), like osu!lazer's taiko: starts empty, hits fill it, misses drain it, and the
     /// play fails if it's under half at the end.
     hp: f64,
-    /// HP per GREAT / OK (×3.0 / ×1.1 of this) and per miss.
+    /// HP per GREAT / OK (×3.0 / ×1.1 of this) and per miss (passive HP).
     hp_hit: f64,
     hp_miss: f64,
+    /// Active Health mod: HP gained per GREAT (OK is 0.4×) and lost per miss/bomb.
+    active_hp_great: f64,
+    active_hp_miss: f64,
     /// Started mid-map (a start point): too few notes to judge HP by, so only SD/PF fail.
     hp_exempt: bool,
     /// The map has notes that fill HP. Lazer scoring: without any, HP can't fail the play.
@@ -1275,6 +1278,8 @@ impl Game {
         let hp_drain = mods.hp(map.meta.hp);
         let hp_hit = 1.0 / (3.0 * hits * beatmap::difficulty_range(hp_drain, 0.5, 0.75, 0.98));
         let hp_miss = beatmap::difficulty_range(hp_drain, 0.0018, 0.0075, 0.0120);
+        let active_hp_great = beatmap::difficulty_range(hp_drain, 0.025, 0.015, 0.008);
+        let active_hp_miss = beatmap::difficulty_range(hp_drain, 0.04, 0.08, 0.13);
         let mut kiai_starts = Vec::new();
         let mut was_kiai = false;
         for cp in &map.control_points {
@@ -1367,9 +1372,15 @@ impl Game {
             speed,
             mods,
             score_mult: mods.multiplier(),
-            hp: 0.0,
+            hp: if mods.has(Mod::ActiveHealth) {
+                1.0
+            } else {
+                0.0
+            },
             hp_hit,
             hp_miss,
+            active_hp_great,
+            active_hp_miss,
             hp_exempt: false,
             hp_objects: hit_count > 0,
             failed: None,
@@ -1699,6 +1710,7 @@ impl Game {
         self.failed.is_some()
             || (!self.mods.has(Mod::NoFail)
                 && !self.mods.has(Mod::Autoplay)
+                && !self.mods.has(Mod::ActiveHealth)
                 && !self.hp_exempt
                 && !(self.scoring.lazer() && !self.hp_objects)
                 && self.hp < 0.5)
@@ -2403,7 +2415,11 @@ impl Game {
         self.recent_errors.clear();
         self.strong = None;
         self.combo_break = None;
-        self.hp = 0.0;
+        self.hp = if self.mods.has(Mod::ActiveHealth) {
+            1.0
+        } else {
+            0.0
+        };
         self.failed = None;
         self.misses.clear();
         self.cracks.clear();
@@ -2569,7 +2585,19 @@ impl Game {
                         self.explode(end);
                     } else if self.scoring.lazer() && self.failed.is_none() {
                         // osu!lazer: a swell not cleared drains HP.
-                        self.hp = (self.hp - LAZER_SWELL_MISS_HP * self.hp_miss).max(0.0);
+                        let miss_hp = if self.mods.has(Mod::ActiveHealth) {
+                            self.active_hp_miss
+                        } else {
+                            self.hp_miss
+                        };
+                        self.hp = (self.hp - LAZER_SWELL_MISS_HP * miss_hp).max(0.0);
+                        if self.mods.has(Mod::ActiveHealth)
+                            && !self.hp_exempt
+                            && !self.mods.has(Mod::Autoplay)
+                            && self.hp <= 0.0
+                        {
+                            self.fail(end);
+                        }
                     }
                 }
             }
@@ -2605,13 +2633,29 @@ impl Game {
             Judge::Miss => {}
         }
         if self.failed.is_none() {
-            self.hp = (self.hp
-                + if judge == Judge::Miss {
-                    -self.hp_miss
-                } else {
-                    self.hp_hit * if judge == Judge::Great { 3.0 } else { 1.1 }
-                })
-            .clamp(0.0, 1.0);
+            if self.mods.has(Mod::ActiveHealth) {
+                let delta = match judge {
+                    Judge::Great => self.active_hp_great,
+                    Judge::Ok => self.active_hp_great * 0.4,
+                    Judge::Miss => -self.active_hp_miss,
+                };
+                self.hp = (self.hp + delta).clamp(0.0, 1.0);
+                if judge == Judge::Miss
+                    && !self.hp_exempt
+                    && !self.mods.has(Mod::Autoplay)
+                    && self.hp <= 0.0
+                {
+                    self.fail(t);
+                }
+            } else {
+                self.hp = (self.hp
+                    + if judge == Judge::Miss {
+                        -self.hp_miss
+                    } else {
+                        self.hp_hit * if judge == Judge::Great { 3.0 } else { 1.1 }
+                    })
+                .clamp(0.0, 1.0);
+            }
         }
         if (judge == Judge::Miss && self.mods.has(Mod::SuddenDeath))
             || (judge != Judge::Great && self.mods.has(Mod::Perfect))
@@ -3156,8 +3200,19 @@ impl Game {
         self.stats.bombs += 1;
         self.stats.combo = 0;
         self.combo_break = Some(t);
-        self.hp = (self.hp - self.hp_miss).clamp(0.0, 1.0);
-        if self.mods.has(Mod::SuddenDeath) || self.mods.has(Mod::Perfect) {
+        let miss_hp = if self.mods.has(Mod::ActiveHealth) {
+            self.active_hp_miss
+        } else {
+            self.hp_miss
+        };
+        self.hp = (self.hp - miss_hp).clamp(0.0, 1.0);
+        if self.mods.has(Mod::SuddenDeath)
+            || self.mods.has(Mod::Perfect)
+            || (self.mods.has(Mod::ActiveHealth)
+                && !self.hp_exempt
+                && !self.mods.has(Mod::Autoplay)
+                && self.hp <= 0.0)
+        {
             self.fail(t);
         }
     }

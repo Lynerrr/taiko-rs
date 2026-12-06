@@ -94,6 +94,7 @@ pub enum Mod {
     HardRock,
     SuddenDeath,
     Perfect,
+    ActiveHealth,
     DoubleTime,
     Nightcore,
     Hidden,
@@ -174,7 +175,7 @@ pub enum Mod {
 
 use Mod::*;
 
-pub const ALL: [Mod; 79] = [
+pub const ALL: [Mod; 80] = [
     Easy,
     NoFail,
     HalfTime,
@@ -184,6 +185,7 @@ pub const ALL: [Mod; 79] = [
     HardRock,
     SuddenDeath,
     Perfect,
+    ActiveHealth,
     DoubleTime,
     Nightcore,
     Hidden,
@@ -295,6 +297,7 @@ pub const GROUPS: [(&str, u32, &[Mod]); 8] = [
             HardRock,
             SuddenDeath,
             Perfect,
+            ActiveHealth,
             DoubleTime,
             Nightcore,
             Hidden,
@@ -404,6 +407,7 @@ impl Mod {
             HardRock => "HR",
             SuddenDeath => "SD",
             Perfect => "PF",
+            ActiveHealth => "AH",
             DoubleTime => "DT",
             Nightcore => "NC",
             Hidden => "HD",
@@ -488,6 +492,7 @@ impl Mod {
             HardRock => "Hard Rock",
             SuddenDeath => "Sudden Death",
             Perfect => "Perfect",
+            ActiveHealth => "Active Health",
             DoubleTime => "Double Time",
             Nightcore => "Nightcore",
             Hidden => "Hidden",
@@ -572,6 +577,7 @@ impl Mod {
             HardRock => "Tighter windows (OD x1.4), much faster notes, a stricter HP bar.",
             SuddenDeath => "The first miss fails the play.",
             Perfect => "Anything but a GREAT fails the play.",
+            ActiveHealth => "Start at full HP. Misses drain it and hitting 0% fails immediately.",
             DoubleTime => "1.5x speed, same pitch.",
             Nightcore => "1.5x speed, higher pitch.",
             Hidden => "Notes fade out long before they reach the drum.",
@@ -707,15 +713,23 @@ impl Mod {
         match self {
             Easy => &[HardRock],
             HardRock => &[Easy],
-            NoFail => &[SuddenDeath, Perfect, Relax, Autoplay],
-            SuddenDeath => &[NoFail, Perfect, Relax, Autoplay],
-            Perfect => &[NoFail, SuddenDeath, Relax, Autoplay],
+            NoFail => &[SuddenDeath, Perfect, ActiveHealth, Relax, Autoplay],
+            SuddenDeath => &[NoFail, Perfect, ActiveHealth, Relax, Autoplay],
+            Perfect => &[NoFail, SuddenDeath, ActiveHealth, Relax, Autoplay],
+            ActiveHealth => &[NoFail, SuddenDeath, Perfect, Relax, Autoplay],
             HalfTime | Daycore | DoubleTime | Nightcore => {
                 &[HalfTime, Daycore, DoubleTime, Nightcore, WindUp, WindDown]
             }
             WindUp | WindDown => &[HalfTime, Daycore, DoubleTime, Nightcore, WindUp, WindDown],
-            Relax => &[Autoplay, NoFail, SuddenDeath, Perfect, Alternate],
-            Autoplay => &[Relax, NoFail, SuddenDeath, Perfect, Alternate],
+            Relax => &[
+                Autoplay,
+                NoFail,
+                SuddenDeath,
+                Perfect,
+                ActiveHealth,
+                Alternate,
+            ],
+            Autoplay => &[Relax, NoFail, SuddenDeath, Perfect, ActiveHealth, Alternate],
             Alternate => &[Relax, Autoplay],
             Swap => &[Random],
             Random => &[Swap],
@@ -789,8 +803,8 @@ impl Mod {
     /// early, or there's nothing left to read).
     fn shuffle_cost(self) -> Option<i32> {
         Some(match self {
-            Autoplay | Relax | SuddenDeath | Perfect | GreatOrNothing | Memory | Overtime
-            | OdOverride => {
+            Autoplay | Relax | SuddenDeath | Perfect | ActiveHealth | GreatOrNothing | Memory
+            | Overtime | OdOverride => {
                 return None;
             }
             Half => -3,
@@ -875,12 +889,13 @@ impl Mod {
 }
 
 /// Mods a Defense match can't have (see `Mod::defense_ok`).
-pub const DEFENSE_BANNED: [Mod; 6] = [
+pub const DEFENSE_BANNED: [Mod; 7] = [
     Mod::Autoplay,
     Mod::Relax,
     Mod::NoFail,
     Mod::SuddenDeath,
     Mod::Perfect,
+    Mod::ActiveHealth,
     Mod::OdOverride,
 ];
 
