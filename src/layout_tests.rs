@@ -179,6 +179,54 @@ fn check_draw(what: &str, out: &mut Vec<String>, mut draw: impl FnMut(&mut Canva
     }
 }
 
+/// The friends tab on the screen's right edge has air before the results' cards and buttons at
+/// every width: nothing of the results (bar the backdrop the width of the screen) reaches
+/// closer to it than a gap.
+fn results_clear_the_friends_tab(what: &str, out: &mut Vec<String>, r: &ui::Results) {
+    const AIR: f32 = 10.0;
+    for &w in widths() {
+        let mut c = Canvas {
+            audit: true,
+            ..Default::default()
+        };
+        c.clear(w);
+        c.mouse = (-1000.0, -1000.0);
+        r.draw(&mut c);
+        let (shapes, hits) = (c.shapes.len(), c.hits.len());
+        crate::social::draw_chip(
+            &mut c,
+            &crate::social::Social::default(),
+            crate::social::TAB_MIDDLE,
+            0,
+        );
+        let Some(tab) = c.hits[hits..]
+            .iter()
+            .find(|h| h.hit == crate::hit::Hit::SocialToggle)
+        else {
+            out.push(format!("[{what} @{w:.0}] no friends tab"));
+            continue;
+        };
+        let boxes = c
+            .boxes
+            .iter()
+            .filter(|&&b| b < shapes)
+            .map(|&b| {
+                let sh = &c.shapes[b];
+                (sh.half[0].abs() * 2.0, sh.center[0] + sh.half[0].abs())
+            })
+            .filter(|&(bw, _)| bw < 0.9 * w)
+            .map(|(_, right)| right);
+        let buttons = c.hits[..hits].iter().map(|h| h.rect[0] + h.rect[2]);
+        let reach = boxes.chain(buttons).fold(0.0, f32::max);
+        if reach > tab.rect[0] - AIR {
+            out.push(format!(
+                "[{what} @{w:.0}] the results reach {reach:.1}, the friends tab starts at {:.1}",
+                tab.rect[0]
+            ));
+        }
+    }
+}
+
 const LONG_NAME: &str = "FriendWithAVeryLongName";
 
 /// A room hosted on this machine (`mapguessr`: playing mapguessr), filled with long names (its
@@ -2805,6 +2853,10 @@ fn the_results_fit_on_one_screen_at_every_width_and_on_a_phone() {
         check_draw(&format!("results gone phone {phone}"), &mut out, |c| {
             r.draw(c)
         });
+        for tab in [ui::Tab::Performance, ui::Tab::Timing] {
+            let what = format!("results {tab:?} phone {phone}");
+            results_clear_the_friends_tab(&what, &mut out, &results(false, tab));
+        }
     }
     PHONE.with(|p| p.set(false));
     crate::mobile::phone_for_tests::set(false);

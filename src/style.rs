@@ -1171,6 +1171,66 @@ pub fn block_button(
     labelled_button(c, at, icon_art, label, caption, size, lit, hit, Some(h))
 }
 
+/// Between a keyed block button's label and its key.
+const KEY_GAP: f32 = 8.0;
+
+/// How wide `keyed_block_button` is with `label` at `size` and `key`.
+pub fn keyed_button_width(label: &str, key: Option<&str>, size: f32) -> f32 {
+    let key_w = key.map_or(0.0, |k| KEY_GAP + Canvas::text_width(text::CAPTION, k));
+    ICON_BUTTON_ICON + ICON_BUTTON_GAP + Canvas::text_width(size, label) + key_w + 12.0
+}
+
+/// `block_button` with the icon and label at its left and the key that does the same muted at
+/// its right end, as the lane-end button carries its key: a row of them reads the same in every
+/// button. As wide as `keyed_button_width` says, `h` tall, its middle at `y`.
+#[allow(clippy::too_many_arguments)]
+pub fn keyed_block_button(
+    c: &mut Canvas,
+    [x, y]: [f32; 2],
+    icon_art: &'static Icon,
+    label: &str,
+    key: Option<&str>,
+    size: f32,
+    hit: crate::hit::Hit,
+    h: f32,
+) -> f32 {
+    let w = keyed_button_width(label, key, size);
+    let rect = [x - 6.0, y - h / 2.0, w, h];
+    let hover = c.hovered(rect[0], rect[1], rect[2], rect[3]);
+    let (fill, edge) = block_tones(hover, false);
+    c.round_rect(
+        [rect[0], rect[1]],
+        [rect[2], rect[3]],
+        radius::CONTROL,
+        rgba(fill, 1.0),
+        rgba(edge, 1.0),
+        tone::LINE,
+    );
+    let col = if hover { 0xffffff } else { 0xe8e8f2 };
+    icon(
+        c,
+        icon_art,
+        [x + ICON_BUTTON_ICON / 2.0, y],
+        ICON_BUTTON_ICON,
+        col,
+        1.0,
+    );
+    let lx = x + ICON_BUTTON_ICON + ICON_BUTTON_GAP;
+    let label_col = if hover { 0xffffff } else { 0xc8c8d8 };
+    glitch_text(c, lx, y - size / 2.0, size, label_col, label, 0.0);
+    if let Some(k) = key {
+        c.text_right(
+            rect[0] + w - 6.0,
+            Canvas::text_y_mid(y, text::CAPTION),
+            text::CAPTION,
+            rgba(ink::CAPTION, 1.0),
+            k,
+        );
+    }
+    c.hit(rect[0], rect[1], rect[2], rect[3], hit);
+    w
+}
+
 /// A block button's fill and edge: at rest, under the pointer, or on.
 pub fn block_tones(hover: bool, lit: bool) -> (u32, u32) {
     match (lit, hover) {
@@ -1299,6 +1359,19 @@ pub fn lane_end_button_keyed(
     );
 }
 
+/// The size of a lane-end button's label on a button `h` tall.
+fn lane_end_label_size(h: f32) -> f32 {
+    (h * 0.42).clamp(8.0, 11.0)
+}
+
+/// How wide a lane-end button `h` tall has to be to show `label` and `caption` in full.
+pub fn lane_end_button_width(h: f32, label: &str, caption: Option<&str>) -> f32 {
+    let (_, r) = lane_end_disc([0.0, 0.0, h]);
+    let key = caption.map_or(0.0, |cap| Canvas::text_width(text::CAPTION, cap) + 8.0);
+    // Its end's room (8) twice: the key reads apart from the label.
+    12.0 + 2.0 * r + 10.0 + Canvas::text_width(lane_end_label_size(h), label) + key + 16.0
+}
+
 /// `lane_end_button_keyed` in `col` instead of the accent.
 #[allow(clippy::too_many_arguments)]
 pub fn lane_end_button_in(
@@ -1323,7 +1396,7 @@ pub fn lane_end_button_in(
     let fill = rgba(tint(col, 0x000000, 0.45 - 0.2 * g), 1.0);
     let edge = rgba(tint(col, 0xffffff, 0.35 * g), 1.0);
     c.round_rect([x, y], [w, h], radius::CONTROL, fill, edge, tone::LINE);
-    let size = (h * 0.42).clamp(8.0, 11.0);
+    let size = lane_end_label_size(h);
     let (at, r) = lane_end_disc([x, y, h]);
     if disc_shown {
         let beat = if render::animations() { pulse() } else { 0.0 };

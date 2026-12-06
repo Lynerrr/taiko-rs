@@ -424,6 +424,11 @@ fn tab_w() -> f32 {
 }
 /// What screens keep clear on a phone's right edge for the tab.
 pub const TAB_ROOM: f32 = 34.0;
+/// What a screen's cards keep clear of on the screen's right edge so the tab has air before
+/// them: the tab, and a gap.
+pub fn tab_room() -> f32 {
+    tab_w() + 12.0
+}
 pub const TAB_MIDDLE: f32 = 240.0;
 /// The main menu's panel reaches the sides at that height: under it.
 pub const TAB_MENU_MIDDLE: f32 = 352.0;

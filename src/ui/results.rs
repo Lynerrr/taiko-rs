@@ -157,7 +157,6 @@ pub struct Results {
 /// Margins of the screen in song select's space: left as its list's, right clear of the friends
 /// tab; the room between two cards and inside one.
 const LEFT: f32 = 24.0;
-const RIGHT: f32 = 36.0;
 const GAP: f32 = 12.0;
 const PAD: f32 = 16.0;
 /// The header: its top (under the fps readout and the profile pill) and height; on a phone,
@@ -193,6 +192,11 @@ const PP_INK: u32 = 0xff8ad8;
 /// A line of caption-over-value cells (the timing's), and the room between sections of a card.
 const LINE_H: f32 = 30.0;
 const SECTION: f32 = 12.0;
+/// Between the rows above a line and the line.
+const RULE_AIR: f32 = 12.0;
+/// The vote's buttons: each one's height and the gap between them.
+const VOTE_H: f32 = 34.0;
+const VOTE_GAP: f32 = 6.0;
 /// The tabs' band at the top of the right column.
 const TABS_H: f32 = 30.0;
 const PHONE_TABS_H: f32 = 66.0;
@@ -219,8 +223,9 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(w: f32, h: f32, phone: bool, countdown: bool) -> Layout {
-        let (x0, cw) = (LEFT, (w - LEFT - RIGHT).max(1.0));
+    /// `right`: the room kept clear at the right end (the friends tab's, when it reaches in).
+    fn new(w: f32, h: f32, right: f32, phone: bool, countdown: bool) -> Layout {
+        let (x0, cw) = (LEFT, (w - LEFT - right.max(LEFT)).max(1.0));
         let (head, foot) = if phone {
             let y = PHONE_BAR + GAP;
             let foot_y = h - 8.0 - PHONE_BUTTON_H;
@@ -514,8 +519,12 @@ impl Results {
         // As song select: at most twice as wide as tall, in the middle of a wider screen; a
         // phone uses all of its width.
         let max_w = if phone { f32::INFINITY } else { 2.0 * h };
+        let screen_h = c.height.max(1.0);
         let space = c.begin_space_in(h, crate::render::TextSizes::UI, max_w);
-        let l = Layout::new(c.width, c.height, phone, self.nonstop.is_some());
+        // The friends tab sits on the screen's right edge in the screen's units: past a space in
+        // the middle of a wide screen it is clear of the cards already.
+        let right = crate::social::tab_room() * h / screen_h - c.left;
+        let l = Layout::new(c.width, c.height, right, phone, self.nonstop.is_some());
         let count = progress(self.shown, 700.0);
         let enter = |c: &mut Canvas, start: usize, k: u32| {
             let since = self.shown + Duration::from_millis(60 * u64::from(k));
@@ -1374,14 +1383,26 @@ impl Results {
                 0.0
             };
         let body = [ix, top, iw, (body_end - top).max(0.0)];
-        match tab {
+        let end = match tab {
             // Under a row of tabs, the tab's name says what it is.
-            Tab::Performance => self.draw_performance(c, body, count, shown.len() == 1),
-            Tab::Timing => self.draw_sections(c, body, false, hands),
-            Tab::Rate => self.draw_vote(c, body),
-        }
+            Tab::Performance => Some(self.draw_performance(c, body, count, shown.len() == 1)),
+            Tab::Timing => {
+                self.draw_sections(c, body, false, hands);
+                None
+            }
+            Tab::Rate => {
+                self.draw_vote(c, body);
+                None
+            }
+        };
         if vote_h > 0.0 {
-            let vy = y + h - PAD - vote_h;
+            // Right under the pp with the card to itself; at the foot under tabs, so switching
+            // them doesn't move it.
+            let foot = y + h - PAD - vote_h;
+            let vy = match end {
+                Some(end) if shown.len() == 1 => (end + RULE_AIR + SECTION).min(foot),
+                _ => foot,
+            };
             style::rule(c, ix, vy - SECTION, iw);
             self.draw_vote(c, [ix, vy, iw, vote_h]);
         }
@@ -1389,7 +1410,7 @@ impl Results {
 
     /// How tall the vote is pinned under the right column's tab.
     fn vote_h(&self) -> f32 {
-        line(text::CAPTION) + 10.0 + 2.0 * 40.0
+        line(text::CAPTION) + 10.0 + 2.0 * VOTE_H + VOTE_GAP
     }
 
     /// The pp as osu!'s performance breakdown in `[x, y, w, h]`: the pp, how much of an SS's it
@@ -1401,7 +1422,7 @@ impl Results {
         [x, y, w, h]: [f32; 4],
         count: f32,
         captioned: bool,
-    ) {
+    ) -> f32 {
         let count = f64::from(count);
         let mut cy = y;
         if captioned {
@@ -1492,10 +1513,6 @@ impl Results {
                         format!("{:.0} pp", b.if_fc),
                     ),
                     ("SS", format!("{:.0} pp", b.if_ss)),
-                    (
-                        tr!("Combo", "コンボ", "Комбо"),
-                        format!("{} / {}", self.stats.max_combo, b.max_combo),
-                    ),
                 ];
                 for (name, value) in rows {
                     row(c, cy, name, &value, ink::PRIMARY);
@@ -1572,16 +1589,18 @@ impl Results {
             )],
             None => Vec::new(),
         };
+        // The rows' gap under the last of them, which nothing follows.
+        let end = cy - 11.0;
         if total.is_empty() {
-            return;
+            return end.min(y + h);
         }
-        // At the foot of the room, under a line of its own.
-        let need = total.len() as f32 * step - 11.0 + SECTION;
-        let ty = (y + h - need).max(cy);
+        // Right under the rows, after a line of its own.
+        let ty = end + RULE_AIR + SECTION / 2.0 + 4.0;
         style::rule(c, x, ty - SECTION / 2.0 - 4.0, w);
         for (k, (name, value, col)) in total.iter().enumerate() {
             row(c, ty + SECTION / 2.0 + k as f32 * step, name, value, *col);
         }
+        ty + SECTION / 2.0 + (total.len() - 1) as f32 * step + line(text::BODY)
     }
 
     /// Like and Not for me in `[x, y, w, h]`, under a caption, in the main menu's look: each a row
@@ -1607,9 +1626,9 @@ impl Results {
             tr!("Rate this map", "この譜面を評価", "Оценить карту"),
         );
         let top = y + line(text::CAPTION) + 10.0;
-        // A row's gap (4) under it: a phone's still a thumb's `PHONE_BUTTON_H` tall.
-        let row_h =
-            ((h - (top - y)) / 2.0).clamp(30.0, if phone { PHONE_BUTTON_H + 4.0 } else { 40.0 });
+        // A phone's are a thumb's `PHONE_BUTTON_H` tall.
+        let rh = ((h - (top - y) - VOTE_GAP) / 2.0)
+            .clamp(28.0, if phone { PHONE_BUTTON_H } else { VOTE_H });
         let label = if phone { 20.0 } else { 14.0 };
         let since = self.voted_at.map(|v| v.elapsed().as_secs_f32() * 1000.0);
         let rows = [
@@ -1630,29 +1649,31 @@ impl Results {
         ];
         let mut icons = Vec::new();
         for (i, (vote, col, name, key_name, key)) in rows.into_iter().enumerate() {
-            let (rx, ry, rw, rh) = (x, top + i as f32 * row_h, w, row_h - 4.0);
+            let (rx, ry, rw) = (x, top + i as f32 * (rh + VOTE_GAP), w);
             let chosen = self.vote == Some(vote);
             let other = self.vote.is_some() && !chosen;
             let hover = c.hovered(rx, ry, rw, rh);
+            // A button as the foot's: the control tone, lighter under the pointer; the chosen
+            // one in its own colour.
+            let (fill, edge) = style::block_tones(hover, false);
+            let (fill, edge) = if chosen {
+                (
+                    crate::menu::tint(fill, col, 0.16 + 0.05 * style::pulse()),
+                    col,
+                )
+            } else {
+                (fill, edge)
+            };
+            c.round_rect(
+                [rx, ry],
+                [rw, rh],
+                style::radius::CONTROL,
+                rgba(fill, 1.0),
+                rgba(edge, 1.0),
+                style::tone::LINE,
+            );
             if chosen {
-                c.round_rect(
-                    [rx, ry],
-                    [rw, rh],
-                    7.0,
-                    rgba(col, 0.14 + 0.05 * style::pulse()),
-                    rgba(0, 0.0),
-                    0.0,
-                );
                 style::selector(c, "vote", [rx - 3.0, ry - 3.0, rw + 6.0, rh + 6.0]);
-            } else if hover {
-                c.round_rect(
-                    [rx, ry],
-                    [rw, rh],
-                    7.0,
-                    rgba(0x262634, 0.6),
-                    rgba(0, 0.0),
-                    0.0,
-                );
             }
             c.hit(rx, ry, rw, rh, Hit::Key(key));
             // The thumb's pixels at the screen's 480 units' size, a little bigger on a phone.
@@ -1671,7 +1692,7 @@ impl Results {
             } else if chosen || hover {
                 0xffffff
             } else {
-                0xa8a8bc
+                0xc8c8d8
             };
             let tx = rx + if phone { 76.0 } else { 50.0 };
             let room = rw - (tx - rx) - 28.0;
@@ -1687,7 +1708,7 @@ impl Results {
                     rx + rw - 10.0,
                     Canvas::text_y_mid(ry + rh / 2.0, text::BODY),
                     text::BODY,
-                    rgba(0x6a6a80, 1.0),
+                    rgba(ink::CAPTION, 1.0),
                     key_name,
                 );
             }
@@ -1769,40 +1790,43 @@ impl Results {
                 Hit::Key(KeyCode::KeyK),
             ));
         }
-        let gap = 8.0;
-        let back_w = style::icon_button_width(back, key("Esc"), size);
-        let mut main_w = if main.is_some() {
-            (w * MAIN_SHARE).clamp(
-                if phone { 160.0 } else { 120.0 },
-                if phone { 280.0 } else { 200.0 },
-            )
-        } else {
-            0.0
+        // From the ends, and (a little more, so each reads as its own) between the buttons in
+        // the middle.
+        let (gap, between) = (8.0, 14.0);
+        let back_w = style::keyed_button_width(back, key("Esc"), size);
+        let mut main_w = match main {
+            // Wide enough for the label and its key side by side.
+            Some((label, _)) => (w * MAIN_SHARE)
+                .clamp(
+                    if phone { 160.0 } else { 120.0 },
+                    if phone { 280.0 } else { 200.0 },
+                )
+                .max(style::lane_end_button_width(h, label, key("Enter"))),
+            None => 0.0,
         };
         let widths = |compact: bool| -> f32 {
             others
                 .iter()
                 .map(|(_, label, k, _)| match (compact, phone) {
-                    (false, _) => style::icon_button_width(label, key(k), size),
-                    (true, false) => style::icon_button_width(k, None, size),
-                    (true, true) => style::icon_button_width("", None, size),
+                    (false, _) => style::keyed_button_width(label, key(k), size),
+                    (true, false) => style::keyed_button_width(k, None, size),
+                    (true, true) => style::keyed_button_width("", None, size),
                 })
                 .sum::<f32>()
-                + gap * others.len().saturating_sub(1) as f32
+                + between * others.len().saturating_sub(1) as f32
         };
         let room = |main_w: f32| w - back_w - main_w - 4.0 * gap;
         let compact = widths(false) > room(main_w);
         if widths(compact) > room(main_w) && main_w > 0.0 {
             main_w = (w - back_w - widths(compact) - 4.0 * gap).max(MAIN_MIN_W);
         }
-        style::block_button(
+        style::keyed_block_button(
             c,
             [x + 6.0, mid],
             &style::BACK,
             back,
             key("Esc"),
             size,
-            false,
             Hit::Key(KeyCode::Escape),
             h,
         );
@@ -1817,8 +1841,8 @@ impl Results {
                 (true, false) => (k, None),
                 (true, true) => ("", None),
             };
-            bx += style::block_button(c, [bx + 6.0, mid], icon, label, cap, size, false, *hit, h)
-                + gap;
+            bx += style::keyed_block_button(c, [bx + 6.0, mid], icon, label, cap, size, *hit, h)
+                + between;
         }
         if let Some((label, hit)) = main {
             let bar = [x + w - main_w, y, main_w, h];

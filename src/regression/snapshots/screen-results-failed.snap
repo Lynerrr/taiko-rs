@@ -1,47 +1,47 @@
 text  803,7    log in
 text   27,40   basics
-text  784,42   3.08
-text  695,43   NOT SUBMITTED
+text  779,42   3.08
+text  690,43   NOT SUBMITTED
 text   27,56   Regression
 text   32,73   basics
 text   80,73   by
 text   98,73   tests
-text  784,74   FAILED
-text  273,112  JUDGEMENTS
-text  568,112  PERFORMANCE
-text  273,125  GREAT
-text  362,125  OK
-text  450,125  MISS
-text  568,126  failed plays get no pp
-text  273,133  0
-text  362,133  0
-text  450,133  0
-text  533,169  0
-text  273,170  MAX COMBO
-text  107,188  F
-text  273,208  TIMING
-text  273,221  UR
-text  340,221  MEAN
-text  406,221  DRUMROLL
-text  472,221  BIG X2
-text  273,229  0.0
-text  340,229  +0.0 ms
-text  406,229  0
-text  472,229  0
-text  273,249  HIT WINDOWS
-text  337,249  GREAT ±34 ms   OK ±80 ms
-text  474,287  ALT -
-text  273,288  HANDS
-text   70,290  100.00%
-text  273,311  LK 0
-text  305,311  LD 0
-text  483,311  RD 0
-text  515,311  RK 0
+text  779,74   FAILED
+text  272,112  JUDGEMENTS
+text  565,112  PERFORMANCE
+text  272,125  GREAT
+text  360,125  OK
+text  448,125  MISS
+text  565,126  failed plays get no pp
+text  272,133  0
+text  360,133  0
+text  448,133  0
+text  529,169  0
+text  272,170  MAX COMBO
+text  106,188  F
+text  272,208  TIMING
+text  272,221  UR
+text  338,221  MEAN
+text  404,221  DRUMROLL
+text  470,221  BIG X2
+text  272,229  0.0
+text  338,229  +0.0 ms
+text  404,229  0
+text  470,229  0
+text  272,249  HIT WINDOWS
+text  335,249  GREAT ±34 ms   OK ±80 ms
+text  471,287  ALT -
+text  272,288  HANDS
+text   69,290  100.00%
+text  272,311  LK 0
+text  304,311  LD 0
+text  479,311  RD 0
+text  511,311  RK 0
 text   94,320  00000000
-text  729,444  Retry
-text   48,445  Song select
-text   31,446  Esc
-text  798,446  Enter
-hit    16,437   102x23   Key(Escape)
-hit   699,437   130x23   Key(Enter)
+text  725,444  Retry
+text   31,445  Song select
+text  103,446  Esc
+text  793,446  Enter
+hit    16,437   106x23   Key(Escape)
+hit   695,437   129x23   Key(Enter)
 hit   795,2      50x14   Account

@@ -1038,3 +1038,68 @@ fn the_timing_shows_the_windows_with_or_without_hit_errors() {
         );
     }
 }
+
+/// Like and Not for me are buttons: each a box of the control tone that is its click, lighter
+/// under the pointer while the other stays as it was.
+#[test]
+fn the_vote_buttons_light_up_under_the_pointer() {
+    use crate::hit::Hit;
+    use crate::style::tone;
+    let mut r = full_results();
+    r.vote_on = Some(crate::online::PlayedMap {
+        hash: 1,
+        name: "map".into(),
+        set_id: None,
+    });
+    let (like, not) = (Hit::Key(KeyCode::KeyL), Hit::Key(KeyCode::KeyN));
+    let draw = |mouse: (f32, f32)| {
+        let mut c = Canvas {
+            width: 853.3,
+            audit: true,
+            ..Default::default()
+        };
+        c.mouse = mouse;
+        r.draw(&mut c);
+        c
+    };
+    // The fill of the box under the click `hit`.
+    let fill = |c: &Canvas, hit: Hit| {
+        let rect = c
+            .hits
+            .iter()
+            .find(|h| h.hit == hit)
+            .expect("a vote button")
+            .rect;
+        let sh = c
+            .boxes
+            .iter()
+            .map(|&b| &c.shapes[b])
+            .find(|sh| {
+                (sh.center[0] - sh.half[0].abs() - rect[0]).abs() < 0.5
+                    && (sh.center[1] - sh.half[1].abs() - rect[1]).abs() < 0.5
+                    && (sh.half[0].abs() * 2.0 - rect[2]).abs() < 0.5
+            })
+            .unwrap_or_else(|| panic!("no box under {hit:?}"));
+        sh.fill
+    };
+    let rest = draw((-1000.0, -1000.0));
+    for hit in [like, not] {
+        assert_eq!(
+            fill(&rest, hit),
+            rgba(tone::CONTROL, 1.0),
+            "{hit:?} at rest"
+        );
+    }
+    let [x, y, w, h] = rest.hits.iter().find(|h| h.hit == like).unwrap().rect;
+    let over = draw((x + w / 2.0, y + h / 2.0));
+    assert_eq!(
+        fill(&over, like),
+        rgba(tone::CONTROL_HOVER, 1.0),
+        "Like under the pointer"
+    );
+    assert_eq!(
+        fill(&over, not),
+        rgba(tone::CONTROL, 1.0),
+        "Not for me stays"
+    );
+}

@@ -1,4 +1,4 @@
 screen results: Results, 3 areas
-Key(Escape) @67,449 -> Select +"." +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +42 more -"+0.0 ms" -"0" -"0.0" -"00912345" -"1" -"123" -31 more
-Key(Enter) @764,449 -> Play +"00000000" +"0pp" +"100.00%" +"1920x1080 (full screen)" -"+0.0 ms" -"0" -"0.0" -"00912345" -"1" -"123" -36 more
+Key(Escape) @69,449 -> Select +"." +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +42 more -"+0.0 ms" -"0" -"0.0" -"00912345" -"1" -"123" -31 more
+Key(Enter) @760,449 -> Play +"00000000" +"0pp" +"100.00%" +"1920x1080 (full screen)" -"+0.0 ms" -"0" -"0.0" -"00912345" -"1" -"123" -36 more
 Account @820,9 -> Results

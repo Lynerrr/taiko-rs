@@ -1,33 +1,33 @@
 text   27,68   basics
-text  997,68   3.08
+text  979,68   3.08
 text   85,69   basics
-text  897,69   NOT SUBMITTED
-text  493,116  Performance
-text  594,116  Timing
+text  879,69   NOT SUBMITTED
+text  485,116  Performance
+text  586,116  Timing
 text  124,122  96.09%
 text   47,124  A
 text  124,150  00912345
-text  496,155  123
+text  488,155  123
 text  125,167  123 pp
-text  548,168  pp
+text  540,168  pp
 text   27,210  JUDGEMENTS
 text   27,223  GREAT
-text  172,223  OK
-text  318,223  MISS
+text  170,223  OK
+text  312,223  MISS
 text   27,232  60
-text  172,232  3
-text  320,232  1
-text  451,267  50
+text  170,232  3
+text  314,232  1
+text  443,267  50
 text   27,268  MAX COMBO
 text   27,306  HANDS
-text  399,306  ALT -
+text  391,306  ALT -
 text   27,330  LK 0
 text   59,330  LD 0
-text  407,330  RD 0
-text  439,330  RK 0
+text  399,330  RD 0
+text  431,330  RK 0
 text   31,448  Song select
-text  916,448  Retry
-hit   486,99     98x44   ResultsTab(0)
-hit   587,99     60x44   ResultsTab(1)
+text  901,448  Retry
+hit   478,99     98x44   ResultsTab(0)
+hit   579,99     60x44   ResultsTab(1)
 hit    16,431   114x44   Key(Escape)
-hit   878,431   164x44   Key(Enter)
+hit   863,431   161x44   Key(Enter)

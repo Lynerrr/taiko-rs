@@ -1,53 +1,53 @@
 text  803,7    log in
 text   27,40   basics
-text  784,42   3.08
-text  695,43   NOT SUBMITTED
+text  779,42   3.08
+text  690,43   NOT SUBMITTED
 text   27,56   Regression
 text   32,73   basics
 text   80,73   by
 text   98,73   tests
-text  273,112  JUDGEMENTS
-text  568,112  PERFORMANCE
-text  273,125  GREAT
-text  362,125  OK
-text  450,125  MISS
-text  568,126  no pp for this play
-text  273,133  60
-text  362,133  3
-text  452,133  1
-text  527,169  50
-text  273,170  MAX COMBO
-text  107,188  A
-text  273,208  TIMING
-text  273,221  UR
-text  340,221  MEAN
-text  406,221  DRUMROLL
-text  472,221  BIG X2
-text  273,229  0.0
-text  340,229  +0.0 ms
-text  406,229  4
-text  472,229  0
-text  273,249  HIT WINDOWS
-text  337,249  GREAT ±34 ms   OK ±80 ms
-text  474,287  ALT -
-text  273,288  HANDS
+text  272,112  JUDGEMENTS
+text  565,112  PERFORMANCE
+text  272,125  GREAT
+text  360,125  OK
+text  448,125  MISS
+text  565,126  no pp for this play
+text  272,133  60
+text  360,133  3
+text  449,133  1
+text  565,151  RATE THIS MAP
+text  523,169  50
+text  272,170  MAX COMBO
+text  598,170  Like
+text  801,172  L
+text  106,188  A
+text  598,197  Not for me
+text  801,198  N
+text  272,208  TIMING
+text  272,221  UR
+text  338,221  MEAN
+text  404,221  DRUMROLL
+text  470,221  BIG X2
+text  272,229  0.0
+text  338,229  +0.0 ms
+text  404,229  4
+text  470,229  0
+text  272,249  HIT WINDOWS
+text  335,249  GREAT ±34 ms   OK ±80 ms
+text  471,287  ALT -
+text  272,288  HANDS
 text   76,290  96.09%
-text  273,311  LK 0
-text  305,311  LD 0
-text  483,311  RD 0
-text  515,311  RK 0
+text  272,311  LK 0
+text  304,311  LD 0
+text  479,311  RD 0
+text  511,311  RK 0
 text   94,320  00912345
-text  568,353  RATE THIS MAP
-text  601,372  Like
-text  806,374  L
-text  601,399  Not for me
-text  806,401  N
-text  729,444  Retry
-text   48,445  Song select
-text   31,446  Esc
-text  798,446  Enter
-hit   568,365   251x24   Key(KeyL)
-hit   568,392   251x24   Key(KeyN)
-hit    16,437   102x23   Key(Escape)
-hit   699,437   130x23   Key(Enter)
+text  725,444  Retry
+text   31,445  Song select
+text  103,446  Esc
+text  793,446  Enter
+hit   565,164   249x23   Key(KeyL)
+hit   565,190   249x23   Key(KeyN)
+hit    16,437   106x23   Key(Escape)
+hit   695,437   129x23   Key(Enter)
 hit   795,2      50x14   Account
