@@ -120,6 +120,7 @@ mod results_tests;
 mod score_outbox;
 mod scores;
 mod screens;
+mod season;
 use taiko_logic::library::search;
 mod services;
 mod setstatus;
@@ -550,6 +551,8 @@ struct State {
     shown_scene: Option<screens::screen::SceneKind>,
     /// What drifts behind it.
     menu_notes: menu_notes::Notes,
+    /// Optional `(month, day)` override for `season::resolve` (tests pin this for determinism).
+    pub(crate) season_date: Option<(u8, u8)>,
     /// When dragging the player's timeline last moved the music.
     music_seeked: Option<Instant>,
     /// The first steps guide: its page, if it's up, and what it waits for.
@@ -3552,6 +3555,7 @@ impl State {
             Item::AutoplayBinding => autoplay::BINDINGS[c.autoplay.binding].into(),
             Item::AutoplayLeftHanded => on(c.autoplay.left_handed),
             Item::Screenshots => c.screenshot_to.name().into(),
+            Item::SeasonalTheme => c.seasonal_theme.name().into(),
             Item::CardFade => c.card_fade.name().into(),
             Item::HitFlyStyle => c.hit_fly_style.name().into(),
             Item::IdleScreen => idle::minutes_name(c.idle_minutes),
@@ -3911,6 +3915,7 @@ impl State {
                 self.cfg.autoplay.left_handed = !self.cfg.autoplay.left_handed
             }
             Item::Screenshots => self.cfg.screenshot_to = self.cfg.screenshot_to.step(dir),
+            Item::SeasonalTheme => self.cfg.seasonal_theme = self.cfg.seasonal_theme.step(dir),
             Item::CardFade => self.cfg.card_fade = self.cfg.card_fade.step(dir),
             Item::HitFlyStyle => self.cfg.hit_fly_style = self.cfg.hit_fly_style.step(dir),
             Item::IdleScreen => {
@@ -4306,6 +4311,14 @@ impl State {
                     String::new(),
                 )
             }
+            Item::SeasonalTheme => {
+                let all = season::SeasonalTheme::ALL;
+                (
+                    strings(&mut all.iter().map(|t| t.name())),
+                    all.iter().position(|&t| t == c.seasonal_theme),
+                    String::new(),
+                )
+            }
             Item::CardFade => {
                 let all = config::CardFade::ALL;
                 (
@@ -4651,6 +4664,7 @@ impl State {
         match list.item {
             Item::TouchLayout => self.cfg.touch_layout = config::TouchLayout::ALL[i],
             Item::Screenshots => self.cfg.screenshot_to = config::ScreenshotTo::ALL[i],
+            Item::SeasonalTheme => self.cfg.seasonal_theme = season::SeasonalTheme::ALL[i],
             Item::CardFade => self.cfg.card_fade = config::CardFade::ALL[i],
             Item::HitFlyStyle => self.cfg.hit_fly_style = config::HitFlyStyle::ALL[i],
             Item::ShowFps => self.cfg.show_fps = config::FpsOverlay::ALL[i],
@@ -14322,6 +14336,8 @@ impl State {
             legacy_menu: !self.cfg.main_menu,
             pulse: last.pulse,
             kiai: last.kiai,
+            season: season::resolve(self.cfg.seasonal_theme, self.season_date),
+            new_year_greeting: season::greeting_for(self.cfg.seasonal_theme, self.season_date),
         }));
         game::set_frame_look(Some(game::Look {
             hide_great: self.cfg.hide_great,

@@ -10,6 +10,8 @@ preset_keys = F5, F6
 touch_layout = KDDK
 # where F12 screenshots go: clipboard, folder (Screenshots) or both
 screenshot_to = clipboard
+# seasonal decorations (New Year / Winter): auto (Dec 15 - Jan 15), on or off
+seasonal_theme = auto
 # the interface's language: en, ja or ru
 language = en
 # installed font family; empty uses the built-in pixel font

@@ -32,14 +32,16 @@ text   73,189  VIDEO
 text   73,203  display, frame rate
 text  235,210  UI animations
 text   73,229  VIEW
-text  225,236  Advanced
+text  235,240  Seasonal theme
+text  777,240  Auto
 text   73,243  skin, colours, playfield
-text  235,258  Show advanced settings
+text  225,266  Advanced
 text   73,269  LIBRARY
 text   73,283  folders, song list
-text  233,294  F11 or Alt+Enter. Rebind in Input > Fullscreen.
+text  235,288  Show advanced settings
 text   73,309  SYSTEM
 text   74,323  language, online
+text  233,324  F11 or Alt+Enter. Rebind in Input > Fullscreen.
 text  139,462  Type to search   Up/Down select   Left/Right change   Enter toggle   Esc or Tab back
 hit   188,20     59x22   Tab(0)
 hit   254,20     82x22   Tab(1)
@@ -58,6 +60,7 @@ hit   223,108   594x30   SettingRow(79)
 hit   223,138   594x30   SettingRow(80)
 hit   223,168   594x30   SettingRow(81)
 hit   223,198   594x30   SettingRow(82)
-hit   223,246   594x30   SettingRow(83)
+hit   223,228   594x30   SettingRow(83)
+hit   223,276   594x30   SettingRow(84)
 hit   771,2      74x14   Changelog
 hit   715,2      50x14   Account

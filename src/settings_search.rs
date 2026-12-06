@@ -60,6 +60,9 @@ fn words(item: Item) -> &'static str {
             "tko lie fake colour color size honest truth gimmick настоящие цвет размер обман гиммик"
         }
         Item::Animations => "effects motion эффекты движение",
+        Item::SeasonalTheme => {
+            "seasonal new year winter christmas snow garland hat holiday новый год зима снег гирлянда шапка оформление"
+        }
         Item::PresentMode | Item::MenuVsync => {
             "vsync mailbox immediate fifo tearing фреймрейт разрывы"
         }

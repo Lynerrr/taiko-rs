@@ -345,6 +345,14 @@ impl Screen for SongSelect {
                 if !state.select.legacy && !mobile::active() {
                     style::ground(canvas, 1.0);
                 }
+                if crate::season::is_new_year() {
+                    crate::season::draw_snow(
+                        canvas,
+                        state.song_routes.clock,
+                        state.song_routes.kiai,
+                        0.72,
+                    );
+                }
                 let routes = canvas.shapes.len();
                 draw_crowd(state, canvas, frame.now, true, 1.0, 1.0);
                 // A pointer off the window (or none) leans nothing.

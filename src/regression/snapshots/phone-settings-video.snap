@@ -21,9 +21,11 @@ text  875,266  Simple
 text   14,301  VIEW
 text  236,328  UI animations
 text   14,357  LIBRARY
-text  228,380  Advanced
+text  964,387  <
+text 1023,387  >
+text  236,390  Seasonal theme
+text  896,390  Auto
 text   14,413  SYSTEM
-text  236,424  Show advanced settings
 text  236,436  F11 or Alt+Enter. Rebind in Input > Fullscreen.
 hit     0,0      96x46   Key(Escape)
 hit   727,0     340x46   SettingsSearch
@@ -45,4 +47,6 @@ hit   222,244   845x56   SettingRow(81)
 hit   947,250    50x44   SettingStep(81, -1)
 hit  1003,250    50x44   SettingStep(81, 1)
 hit   222,306   845x56   SettingRow(82)
-hit   222,402   845x20   SettingRow(83)
+hit   222,368   845x54   SettingRow(83)
+hit   947,374    50x44   SettingStep(83, -1)
+hit  1003,374    50x44   SettingStep(83, 1)

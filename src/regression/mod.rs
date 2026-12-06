@@ -41,6 +41,7 @@ mod preview_reach;
 mod scoring;
 mod screens;
 mod screenshots;
+mod season;
 mod secrets;
 mod select;
 mod select_ambient;

@@ -1282,6 +1282,7 @@ impl State {
             pictures: pictures::Pictures::default(),
             card_pictures: crate::card_pictures::CardPictures::default(),
             admin: false,
+            season_date: None,
             crash,
             crash_sent,
             cfg,

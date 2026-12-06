@@ -4381,6 +4381,10 @@ pub struct Theme {
     pub pulse: f32,
     /// How far into a kiai (0 to 1; `style::set_beat`).
     pub kiai: f32,
+    /// Active seasonal theme for this frame (`season::resolve`).
+    pub season: crate::season::Season,
+    /// True on Dec 31 - Jan 2 while the New Year theme is active.
+    pub new_year_greeting: bool,
 }
 
 impl Default for Theme {
@@ -4391,6 +4395,8 @@ impl Default for Theme {
             legacy_menu: false,
             pulse: 0.0,
             kiai: 0.0,
+            season: crate::season::Season::None,
+            new_year_greeting: false,
         }
     }
 }

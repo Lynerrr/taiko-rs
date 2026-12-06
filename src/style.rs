@@ -136,11 +136,16 @@ pub fn ground(c: &mut Canvas, alpha: f32) {
         return;
     }
     let (w, h) = (c.width, render::VIRTUAL_HEIGHT);
+    let tint = if crate::season::is_new_year() {
+        0x081020
+    } else {
+        GROUND
+    };
     // The tint, a shade in from each side, and the top and bottom in eased bands: one shape.
     c.ground_shade(
         [0.0, 0.0],
         [w, h],
-        rgba(GROUND, GROUND_ALPHA * alpha),
+        rgba(tint, GROUND_ALPHA * alpha),
         GROUND_VIGNETTE * alpha,
     );
 }
@@ -2194,6 +2199,7 @@ mod tests {
             legacy_menu: false,
             pulse,
             kiai: 0.0,
+            ..render::Theme::default()
         };
         render::set_frame_theme(Some(theme(0.0)));
         let rest = note_box(&lane_end((0.0, 0.0)));

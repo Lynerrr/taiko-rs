@@ -91,4 +91,15 @@ pub fn draw(c: &mut Canvas, x: f32, y: f32, size: f32) {
             col,
         );
     }
+    if crate::season::is_new_year() {
+        crate::season::draw_santa_hat(
+            c,
+            x + size * 0.48,
+            y + size * 0.12,
+            size * 0.94,
+            -0.18,
+            1.0,
+            crate::render::theme().kiai,
+        );
+    }
 }

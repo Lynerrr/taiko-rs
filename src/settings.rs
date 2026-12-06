@@ -146,9 +146,10 @@ pub enum Item {
     KatColour,
     Accent,
     AccentHue,
+    SeasonalTheme,
 }
 
-pub const ITEMS: [(&str, Item); 155] = [
+pub const ITEMS: [(&str, Item); 156] = [
     ("GAMEPLAY", Item::ScrollSpeed),
     ("GAMEPLAY", Item::Rate),
     ("GAMEPLAY", Item::RateKeepPitch),
@@ -232,6 +233,7 @@ pub const ITEMS: [(&str, Item); 155] = [
     ("VIDEO", Item::FpsCap),
     ("VIDEO", Item::ShowFps),
     ("VIDEO", Item::Animations),
+    ("VIDEO", Item::SeasonalTheme),
     ("VIDEO", Item::Advanced(3)),
     ("VIDEO", Item::PresentMode),
     ("VIDEO", Item::Renderer),
@@ -726,6 +728,7 @@ impl Item {
             Item::ClearLamps => tr!("Clear lamps", "クリアランプ", "Лампы прохождения"),
             Item::OriginalNames => tr!("Original names", "原語の曲名", "Названия в оригинале"),
             Item::Animations => tr!("UI animations", "UIのアニメーション", "Анимации интерфейса"),
+            Item::SeasonalTheme => tr!("Seasonal theme", "季節のテーマ", "Сезонное оформление"),
             Item::Splash => tr!("Startup splash", "起動画面", "Заставка при запуске"),
             Item::EpilepsyWarning => tr!(
                 "Epilepsy warning",
@@ -838,6 +841,7 @@ impl Item {
             Item::PlayfieldPreset
             | Item::TouchLayout
             | Item::Screenshots
+            | Item::SeasonalTheme
             | Item::CardFade
             | Item::HitFlyStyle
             | Item::IdleScreen
@@ -1307,6 +1311,11 @@ impl Item {
                 "Menu motion: screen fades, sliding highlights, opening lists, results count-up. Gameplay is unaffected.",
                 "メニューの動き: 画面のフェード、ハイライトの移動、リストの開閉、リザルトのカウント。プレイは変わりません。",
                 "Движение меню: переходы, скользящая подсветка, списки, отсчёт итогов. На игру не влияет."
+            ),
+            Item::SeasonalTheme => tr!(
+                "Festive menu look (New Year / Winter): Santa hat, pixel snow, and background note garlands. Auto turns it on Dec 15 - Jan 15. Gameplay is unaffected.",
+                "季節のメニュー装飾 (年末年始): サンタ帽、雪、背景ノーツのイルミネーション。自動は12月15日〜1月15日に有効。プレイは変わりません。",
+                "Новогоднее оформление меню: шапка на логотипе и нотах, пиксельный снег и гирлянда из фоновых нот. «Авто» включает с 15 декабря по 15 января. На игру не влияет."
             ),
             Item::Splash => tr!(
                 "The animated intro when taiko.rs starts (any key or click skips it).",
