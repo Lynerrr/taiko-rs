@@ -119,7 +119,6 @@ fn words(item: Item) -> &'static str {
         | Item::NotifyOnline
         | Item::NotifyPlaying => "notification ping friends оповещения пинг друзья",
         Item::DiscordPresence => "rich presence статус",
-        Item::StaffMode => "admin moderator nominator moderation tools админ модератор номинатор",
         Item::Advanced(_) => "more expert technical hidden extra ещё эксперт технические скрытые",
         Item::IdleScreen => "afk away screensaver idle timeout отошел заставка простой",
         Item::CrashReports => "crash report bug telemetry вылет краш отчет баг",

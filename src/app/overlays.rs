@@ -1000,27 +1000,7 @@ impl State {
         window: Option<&Window>,
     ) -> bool {
         if code == KeyCode::F9 && !repeat {
-            if self.modifiers_ctrl && self.modifiers_shift && self.has_staff_tools() {
-                self.set_staff_mode(!self.staff_mode);
-                self.toast(
-                    if self.staff_mode {
-                        tr!(
-                            "staff mode on",
-                            "スタッフモード オン",
-                            "режим модерации включён"
-                        )
-                    } else {
-                        tr!(
-                            "staff mode off",
-                            "スタッフモード オフ",
-                            "режим модерации выключен"
-                        )
-                    }
-                    .into(),
-                );
-            } else {
-                self.toggle_social();
-            }
+            self.toggle_social();
             return true;
         }
         if self.social.open && !self.social_keys() && code == KeyCode::Escape {
