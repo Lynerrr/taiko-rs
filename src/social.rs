@@ -62,6 +62,26 @@ pub enum Row {
     AdminRoom(usize),
 }
 
+/// Who or what a row's button acts on, carried by the button itself: a list that changes
+/// between drawing and the click (an overview, a friend going offline) can't hand the click to
+/// whoever moved into the row. Names are compared as `name_id`s.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Request(u64),
+    Friend(u64),
+    Player(u64),
+    AdminPlayer(u64),
+    AdminRoom(u32),
+}
+
+/// A name as a number a `Hit` can carry: the same for any capitalization.
+pub fn name_id(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    key(name).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Buttons on rows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -208,6 +228,7 @@ pub fn now_playing_in(text: &str) -> Option<NowPlaying> {
 
 #[derive(Default)]
 pub struct Social {
+    admin_log: moderation::Log,
     pub notes: Vec<Note>,
     /// Invites to mapping sessions we got, by session.
     pub invites: HashMap<u64, MappingInvite>,
@@ -319,6 +340,24 @@ pub fn key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
+/// `items` side by side, as many to a line as fit in the admin tab's box over its list.
+pub fn pack(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    const GAP: &str = "   ";
+    let px = |s: &str| s.chars().map(crate::font::advance).sum::<usize>();
+    let width = banner_width() * crate::font::advance(' ');
+    let mut lines: Vec<String> = Vec::new();
+    for item in items {
+        match lines.last_mut() {
+            Some(line) if px(line) + px(GAP) + px(&item) <= width => {
+                line.push_str(GAP);
+                line.push_str(&item);
+            }
+            _ => lines.push(item),
+        }
+    }
+    lines
+}
+
 /// Splits `text` into lines at most `width` Latin characters wide (a Japanese one is 4/3 of
 /// one), at spaces where possible.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -354,6 +393,12 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
                 w += crate::font::advance(word[fits]);
                 fits += 1;
             }
+            while fits > 1
+                && ("、。，．）」』！？：］】〉》〕".contains(word[fits])
+                    || "「『（［【〈《〔".contains(word[fits - 1]))
+            {
+                fits -= 1;
+            }
             let rest = word.split_off(fits.max(1));
             lines.push(word.iter().collect());
             word = rest;
@@ -379,6 +424,11 @@ fn tab_w() -> f32 {
 }
 /// What screens keep clear on a phone's right edge for the tab.
 pub const TAB_ROOM: f32 = 34.0;
+/// What a screen's cards keep clear of on the screen's right edge so the tab has air before
+/// them: the tab, and a gap.
+pub fn tab_room() -> f32 {
+    tab_w() + 12.0
+}
 pub const TAB_MIDDLE: f32 = 240.0;
 /// The main menu's panel reaches the sides at that height: under it.
 pub const TAB_MENU_MIDDLE: f32 = 352.0;
@@ -388,6 +438,8 @@ const TAB_KEY_ROW: f32 = 14.0;
 const TAB_PAD: f32 = 6.0;
 /// How long (ms) the tab takes to get most of the way to a new height.
 const TAB_GLIDE_MS: f32 = 90.0;
+
+mod moderation;
 
 impl Social {
     /// The tab's height `dt_ms` on, gliding to `middle` when another screen wants it elsewhere.
@@ -531,6 +583,37 @@ impl Social {
         self.set_tab(tabs[i]);
     }
 
+    /// What `row` is about, as its buttons name it.
+    pub fn target(&self, row: Row) -> Option<Target> {
+        let overview = self.overview.as_ref();
+        match row {
+            Row::Request(k) => self.requests.get(k).map(|n| Target::Request(name_id(n))),
+            Row::Friend(k) => self
+                .friends
+                .get(k)
+                .map(|f| Target::Friend(name_id(&f.name))),
+            Row::Player(k) => self
+                .players
+                .as_ref()
+                .and_then(|v| v.get(k))
+                .map(|p| Target::Player(name_id(&p.name))),
+            Row::AdminPlayer(k) => overview
+                .and_then(|o| o.players.get(k))
+                .map(|p| Target::AdminPlayer(name_id(&p.name))),
+            Row::AdminRoom(k) => overview
+                .and_then(|o| o.rooms.get(k))
+                .map(|r| Target::AdminRoom(r.id)),
+            _ => None,
+        }
+    }
+
+    /// The row `target` is on now (None: it's gone from the list).
+    pub fn find(&self, target: Target, in_lobby: bool) -> Option<usize> {
+        self.rows(in_lobby)
+            .into_iter()
+            .position(|row| self.target(row) == Some(target))
+    }
+
     /// A new overview from the server, keeping the selected player or lobby selected.
     pub fn set_overview(&mut self, o: online::AdminOverview, in_lobby: bool) {
         let picked = match self.row(in_lobby) {
@@ -549,6 +632,7 @@ impl Social {
         self.overview = Some(o);
         let rows = self.rows(in_lobby);
         let o = self.overview.as_ref();
+        let had_pick = picked.is_some();
         let at = picked.and_then(|(player, k)| {
             rows.iter().position(|r| match *r {
                 Row::AdminPlayer(i) if player => o
@@ -561,7 +645,12 @@ impl Social {
             })
         });
         if self.tab == Tab::Admin {
-            self.cursor = at.unwrap_or(self.cursor.min(rows.len() - 1));
+            // Gone from the list: back to the command box, not onto whoever took their place.
+            self.cursor = match at {
+                Some(at) => at,
+                None if had_pick => 0,
+                None => self.cursor.min(rows.len() - 1),
+            };
         }
     }
 
@@ -1385,7 +1474,7 @@ pub fn draw(
                         inner + iw,
                         hy + 8.0,
                         "profile",
-                        Hit::SocialAction(cursor, Action::Profile),
+                        Hit::SocialAction(Target::Friend(name_id(&f.name)), Action::Profile),
                         a,
                     ) - 4.0;
                     bx = match &f.activity {
@@ -1395,7 +1484,7 @@ pub fn draw(
                                 bx,
                                 hy + 8.0,
                                 "watch",
-                                Hit::SocialAction(cursor, Action::Watch),
+                                Hit::SocialAction(Target::Friend(name_id(&f.name)), Action::Watch),
                                 a,
                             ) - 4.0
                         }
@@ -1405,7 +1494,7 @@ pub fn draw(
                                 bx,
                                 hy + 8.0,
                                 "join",
-                                Hit::SocialAction(cursor, Action::Join),
+                                Hit::SocialAction(Target::Friend(name_id(&f.name)), Action::Join),
                                 a,
                             ) - 4.0
                         }
@@ -1619,117 +1708,20 @@ pub fn draw(
                 inner,
                 iw,
                 input_y,
-                if s.admin {
-                    "message everyone, or an admin /command"
-                } else {
-                    "message everyone online, Enter to send"
-                },
+                "message everyone online, Enter to send",
                 a,
             );
             footer(c, "Enter send  wheel or PgUp/PgDn scroll  /np share a map");
         }
         Tab::Admin => {
-            let mut top = list_top;
-            // The server at a glance.
-            let stats = match &s.overview {
-                Some(o) => format!(
-                    "up {}   {} online   {} accounts   {} sessions   {} lobbies",
-                    crate::admin::span(o.uptime_secs),
-                    o.players.len(),
-                    o.accounts,
-                    o.sessions,
-                    o.rooms.len()
-                ),
-                None => "asking the server...".into(),
-            };
-            c.text(
-                inner + 3.0,
-                top,
-                6.5,
-                rgba(SOFT_TEXT, a),
-                &Canvas::fit(6.5, iw - 6.0, &stats),
-            );
-            top += Canvas::text_height(6.5) + 6.0;
-            // A lookup, or the commands, over the list.
-            if let Some((title, lines)) = &s.info {
-                let lh = Canvas::text_height(6.5) + 3.0;
-                let shown: Vec<String> = lines
-                    .iter()
-                    .flat_map(|l| wrap(l, banner_width()))
-                    .take(10)
-                    .collect();
-                let h = Canvas::text_height(7.0) + 9.0 + shown.len() as f32 * lh;
-                c.round_rect(
-                    [inner, top],
-                    [iw, h],
-                    5.0,
-                    rgba(HEADER_BG, a),
-                    rgba(accent(), 0.6 * a),
-                    1.0,
-                );
-                c.text(
-                    inner + 7.0,
-                    top + 4.0,
-                    7.0,
-                    rgba(accent(), a),
-                    &Canvas::fit(7.0, iw - 60.0, title),
-                );
-                c.text_right(
-                    inner + iw - 7.0,
-                    top + 4.5,
-                    6.0,
-                    rgba(DIM_TEXT, a),
-                    "Esc hides",
-                );
-                for (k, l) in shown.iter().enumerate() {
-                    c.text(
-                        inner + 7.0,
-                        top + Canvas::text_height(7.0) + 7.0 + k as f32 * lh,
-                        6.5,
-                        rgba(0xdedeea, a),
-                        l,
-                    );
-                }
-                top += h + 6.0;
-            }
-            let ry = draw_rows(
+            let hints = moderation::draw_tab(
                 c,
                 s,
                 &rows,
                 cursor,
-                inner,
-                iw,
-                top,
-                bottom - 4.0,
-                lobby_unread,
+                [inner, list_top, iw, bottom - 4.0 - list_top],
                 a,
             );
-            // The latest admin actions under the list, as many as fit (newest first).
-            if let Some(o) = s.overview.as_ref().filter(|o| !o.log.is_empty()) {
-                let lh = Canvas::text_height(6.0) + 3.0;
-                let fit = ((bottom - 4.0 - ry - 4.0 - heading_h()) / lh)
-                    .floor()
-                    .max(0.0) as usize;
-                if fit > 0 {
-                    section(c, inner, iw, ry + 4.0, "LOG", o.log.len(), a);
-                    for (k, l) in o.log.iter().rev().take(fit).enumerate() {
-                        c.text(
-                            inner + 3.0,
-                            ry + 4.0 + heading_h() + k as f32 * lh,
-                            6.0,
-                            rgba(DIM_TEXT, a),
-                            &Canvas::fit(6.0, iw - 6.0, l),
-                        );
-                    }
-                }
-            }
-            let hints = match selected {
-                Row::AdminPlayer(_) => {
-                    "Ctrl+W watch  Ctrl+M mute  Ctrl+K kick  Ctrl+L look up  Ctrl+P profile"
-                }
-                Row::AdminRoom(_) => "Ctrl+J join  Del close the lobby  Up/Down",
-                _ => "type a /command, Enter runs it  /help  Up/Down",
-            };
             footer(c, hints);
         }
     }
@@ -1893,12 +1885,13 @@ fn draw_rows(
             }
             Row::Request(k) => {
                 let name = s.requests.get(k).map(String::as_str).unwrap_or("");
+                let target = Target::Request(name_id(name));
                 let bx = button(
                     c,
                     inner + iw - 5.0,
                     by,
                     "decline",
-                    Hit::SocialAction(i, Action::Decline),
+                    Hit::SocialAction(target, Action::Decline),
                     a,
                 );
                 let bx = button(
@@ -1906,7 +1899,7 @@ fn draw_rows(
                     bx - 4.0,
                     by,
                     "accept",
-                    Hit::SocialAction(i, Action::Accept),
+                    Hit::SocialAction(target, Action::Accept),
                     a,
                 );
                 c.text(
@@ -1923,6 +1916,7 @@ fn draw_rows(
             }
             Row::Friend(k) => {
                 let Some(f) = s.friends.get(k) else { continue };
+                let target = Target::Friend(name_id(&f.name));
                 let online = f.activity.is_some();
                 face(
                     c,
@@ -1946,23 +1940,43 @@ fn draw_rows(
                         bx,
                         by,
                         "profile",
-                        Hit::SocialAction(i, Action::Profile),
+                        Hit::SocialAction(target, Action::Profile),
                         a,
                     ) - 4.0;
                     bx = match &f.activity {
                         Some(Activity::Playing { .. } | Activity::Menus) => {
-                            button(c, bx, by, "watch", Hit::SocialAction(i, Action::Watch), a) - 4.0
+                            button(
+                                c,
+                                bx,
+                                by,
+                                "watch",
+                                Hit::SocialAction(target, Action::Watch),
+                                a,
+                            ) - 4.0
                         }
                         Some(Activity::Lobby { room: Some(_), .. }) => {
-                            button(c, bx, by, "join", Hit::SocialAction(i, Action::Join), a) - 4.0
+                            button(
+                                c,
+                                bx,
+                                by,
+                                "join",
+                                Hit::SocialAction(target, Action::Join),
+                                a,
+                            ) - 4.0
                         }
                         _ => bx,
                     };
                     if (s.can_invite || s.invite_back.contains(&key(&f.name)))
                         && f.activity.is_some()
                     {
-                        bx = button(c, bx, by, "invite", Hit::SocialAction(i, Action::Invite), a)
-                            - 4.0;
+                        bx = button(
+                            c,
+                            bx,
+                            by,
+                            "invite",
+                            Hit::SocialAction(target, Action::Invite),
+                            a,
+                        ) - 4.0;
                     }
                 }
                 let unread = s.unread.get(&key(&f.name)).copied().unwrap_or(0);
@@ -2042,6 +2056,7 @@ fn draw_rows(
                 let Some(p) = s.players.as_ref().and_then(|v| v.get(k)) else {
                     continue;
                 };
+                let target = Target::Player(name_id(&p.name));
                 face(
                     c,
                     &p.name,
@@ -2060,20 +2075,25 @@ fn draw_rows(
                         right,
                         by,
                         "profile",
-                        Hit::SocialAction(i, Action::Profile),
+                        Hit::SocialAction(target, Action::Profile),
                         a,
                     ) - 4.0;
                     match standing {
                         Standing::Me => tag(c, right, by, "you", a),
-                        Standing::Friend => {
-                            button(c, right, by, "chat", Hit::SocialAction(i, Action::Chat), a)
-                        }
+                        Standing::Friend => button(
+                            c,
+                            right,
+                            by,
+                            "chat",
+                            Hit::SocialAction(target, Action::Chat),
+                            a,
+                        ),
                         Standing::AsksUs => button(
                             c,
                             right,
                             by,
                             "accept",
-                            Hit::SocialAction(i, Action::Accept),
+                            Hit::SocialAction(target, Action::Accept),
                             a,
                         ),
                         Standing::Asked => tag(c, right, by, "request sent", a),
@@ -2082,7 +2102,7 @@ fn draw_rows(
                             right,
                             by,
                             "+ friend",
-                            Hit::SocialAction(i, Action::Add),
+                            Hit::SocialAction(target, Action::Add),
                             a,
                         ),
                     }
@@ -2112,144 +2132,8 @@ fn draw_rows(
                     &Canvas::fit(6.5, bx - inner - 34.0, &p.activity.describe()),
                 );
             }
-            Row::AdminInput => {
-                let text = if sel || !s.input.is_empty() {
-                    format!("admin: {}{}", s.input, if sel { "_" } else { "" })
-                } else {
-                    "admin: type a command (/help lists them)".into()
-                };
-                c.text(
-                    inner + 9.0,
-                    ty,
-                    7.0,
-                    rgba(
-                        if sel || !s.input.is_empty() {
-                            0xffffff
-                        } else {
-                            SOFT_TEXT
-                        },
-                        a,
-                    ),
-                    &Canvas::fit_end(7.0, iw - 18.0, &text),
-                );
-            }
-            Row::AdminPlayer(k) => {
-                let Some(p) = s.overview.as_ref().and_then(|o| o.players.get(k)) else {
-                    continue;
-                };
-                face(
-                    c,
-                    &p.name,
-                    inner + 15.0,
-                    ry + bh / 2.0,
-                    9.0,
-                    p.activity.as_ref(),
-                    bg,
-                    a,
-                );
-                let now = crate::discord::unix_now();
-                let muted = p.muted_until.filter(|&t| t > now);
-                let mut bx = inner + iw - 5.0;
-                if active {
-                    bx = button(c, bx, by, "kick", Hit::SocialAction(i, Action::Kick), a) - 4.0;
-                    bx = button(
-                        c,
-                        bx,
-                        by,
-                        if muted.is_some() { "unmute" } else { "mute" },
-                        Hit::SocialAction(i, Action::Mute),
-                        a,
-                    ) - 4.0;
-                    bx = button(c, bx, by, "info", Hit::SocialAction(i, Action::Lookup), a) - 4.0;
-                    if matches!(p.activity, Some(Activity::Playing { .. } | Activity::Menus)) {
-                        bx = button(c, bx, by, "watch", Hit::SocialAction(i, Action::Watch), a)
-                            - 4.0;
-                    }
-                } else if let Some(t) = muted {
-                    bx = tag(
-                        c,
-                        bx,
-                        by,
-                        &format!("muted {}", crate::admin::span(t - now)),
-                        a,
-                    ) - 4.0;
-                }
-                let name = if p.connections > 1 {
-                    format!("{}  x{}", p.name, p.connections)
-                } else {
-                    p.name.clone()
-                };
-                let what = p
-                    .activity
-                    .as_ref()
-                    .map(Activity::describe)
-                    .unwrap_or_default();
-                c.text(
-                    inner + 31.0,
-                    ry + crate::mobile::pick(5.0, 9.0),
-                    8.0,
-                    rgba(0xffffff, a),
-                    &Canvas::fit(8.0, bx - inner - 34.0, &name),
-                );
-                c.text(
-                    inner + 31.0,
-                    ry + crate::mobile::pick(16.0, 29.0),
-                    6.5,
-                    rgba(SOFT_TEXT, a),
-                    &Canvas::fit(6.5, bx - inner - 34.0, &what),
-                );
-            }
-            Row::AdminRoom(k) => {
-                let Some(r) = s.overview.as_ref().and_then(|o| o.rooms.get(k)) else {
-                    continue;
-                };
-                c.round_rect(
-                    [inner + 6.0, ry + bh / 2.0 - 9.0],
-                    [18.0, 18.0],
-                    5.0,
-                    rgba(0x4fb4ff, 0.25 * a),
-                    rgba(0x4fb4ff, a),
-                    1.0,
-                );
-                c.text_centered(
-                    inner + 15.0,
-                    ry + bh / 2.0 - 3.0,
-                    6.0,
-                    rgba(0x4fb4ff, a),
-                    &r.id.to_string(),
-                );
-                let mut bx = inner + iw - 5.0;
-                if active {
-                    bx = button(
-                        c,
-                        bx,
-                        by,
-                        "close",
-                        Hit::SocialAction(i, Action::CloseRoom),
-                        a,
-                    ) - 4.0;
-                    bx = button(c, bx, by, "join", Hit::SocialAction(i, Action::Join), a) - 4.0;
-                }
-                let state = match (&r.map, r.in_match) {
-                    (Some(m), true) => format!("playing {m}"),
-                    (Some(m), false) => m.clone(),
-                    (None, _) => "no map yet".into(),
-                };
-                let what = format!("{}  {} in it  {state}", r.host, r.players);
-                c.text(
-                    inner + 31.0,
-                    ry + crate::mobile::pick(5.0, 9.0),
-                    8.0,
-                    rgba(0xffffff, a),
-                    &Canvas::fit(8.0, bx - inner - 34.0, &r.title),
-                );
-                c.text(
-                    inner + 31.0,
-                    ry + crate::mobile::pick(16.0, 29.0),
-                    6.5,
-                    rgba(SOFT_TEXT, a),
-                    &Canvas::fit(6.5, bx - inner - 34.0, &what),
-                );
+            Row::AdminInput | Row::AdminPlayer(_) | Row::AdminRoom(_) => {
+                moderation::draw_row(c, s, *r, [inner, ry, iw, bh], sel, bg, a);
             }
             Row::Global => {}
         }
@@ -2663,13 +2547,21 @@ fn chat_lines(
         }
         // The run's row stands for several lines: each is taken down on its own, opened.
         let one_line = !matches!(row.kind, ChatKind::MedalRun { .. });
-        if deletable && one_line && c.hovered(inner, ly - 1.0, iw, h) {
+        if deletable
+            && one_line
+            && c.hovered(inner, ly - 1.0, iw, h)
+            && let Some(line) = lines.get(row.entry)
+            && let Some(at) = line.at
+        {
             button(
                 c,
                 inner + iw,
                 ly + (h - 12.0) / 2.0 - 1.0,
                 "delete",
-                Hit::SocialDeleteChat(row.entry),
+                Hit::SocialDeleteChat {
+                    at,
+                    from: name_id(&line.from),
+                },
                 a,
             );
         }
@@ -3757,6 +3649,11 @@ mod tests {
     }
 
     #[test]
+    fn wrapping_keeps_chinese_punctuation_attached_to_its_text() {
+        assert_eq!(wrap("你好世界你好。世界", 8), ["你好世界你", "好。世界"]);
+    }
+
+    #[test]
     fn wraps_at_spaces_and_cuts_long_words() {
         assert_eq!(
             wrap("hello there friend", 11),
@@ -3914,7 +3811,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         s.cursor = 1;
-        assert_eq!(invites(&s), vec![Hit::SocialAction(1, Action::Invite)]);
+        let host = Target::Friend(name_id("host"));
+        assert_eq!(invites(&s), vec![Hit::SocialAction(host, Action::Invite)]);
         s.cursor = 2;
         assert!(
             invites(&s).is_empty(),
@@ -3922,7 +3820,8 @@ mod tests {
         );
         // The host invites anyone.
         s.can_invite = true;
-        assert_eq!(invites(&s), vec![Hit::SocialAction(2, Action::Invite)]);
+        let vic = Target::Friend(name_id("vic"));
+        assert_eq!(invites(&s), vec![Hit::SocialAction(vic, Action::Invite)]);
     }
 
     #[test]

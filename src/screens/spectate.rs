@@ -265,6 +265,7 @@ impl Screen for Spectate {
             g.view.hidden = frame.hidden;
             g.view.hud = state.cfg.hud;
             g.view.hud_area = state.cfg.playfield_area;
+            g.set_visual_offset(frame.visual_offset);
             g.update(frame.now, sound(&state.audio), state.play_offset);
         }
         // Defense: the team's lives and gold, as the room has them.

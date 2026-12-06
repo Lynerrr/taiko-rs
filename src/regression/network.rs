@@ -1971,6 +1971,15 @@ fn the_social_link_declares_mapping_before_the_account_check_answers() {
 
 #[test]
 fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
+    join_and_edit_a_mapping_session(false);
+}
+
+#[test]
+fn a_mapping_guest_keeps_the_previous_asset_in_a_legacy_folder() {
+    join_and_edit_a_mapping_session(true);
+}
+
+fn join_and_edit_a_mapping_session(existing_legacy_set: bool) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     // Music longer than one piece, as any song is.
@@ -1994,6 +2003,15 @@ fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
     let _ = std::fs::remove_dir_all(&custom);
     s.set_custom_dir(custom.clone());
     s.cfg.online_token = "t".into();
+    let legacy = songs.dir.join("1 Artist - Song");
+    let folder = if existing_legacy_set {
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("audio.mp3"), b"local arrangement").unwrap();
+        std::fs::write(legacy.join("audio.mp3.replaced"), b"older arrangement").unwrap();
+        legacy.clone()
+    } else {
+        custom.join("1 Artist - Song")
+    };
 
     // A server without the feature: the invite (were it sent) leads nowhere.
     s.join_mapping(9);
@@ -2039,9 +2057,7 @@ fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
         wait_for(&mut s, &mut now, joined),
         "the editor opens on the session"
     );
-    let folder = custom.join("1 Artist - Song");
     assert_eq!(std::fs::read(folder.join("audio.mp3")).unwrap(), music);
-    assert!(!songs.dir.join("1 Artist - Song").exists());
     {
         let view = &mut s.scene.screen_mut::<MapEditor>().unwrap().view;
         assert_eq!(
@@ -2082,6 +2098,19 @@ fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
     let view = &s.scene.screen_as::<MapEditor>().unwrap().view;
     assert!(view.ed.chart.objects.iter().any(|o| o.time == 8000.0));
     assert!(view.link.is_none() && view.relink.is_none());
+    if existing_legacy_set {
+        assert_eq!(
+            std::fs::read(folder.join("audio.mp3.replaced")).unwrap(),
+            b"older arrangement"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("audio.mp3.replaced.2")).unwrap(),
+            b"local arrangement"
+        );
+        assert!(!custom.exists());
+    } else {
+        assert!(!legacy.exists());
+    }
     let _ = std::fs::remove_dir_all(&custom);
 }
 
@@ -5636,4 +5665,41 @@ fn ineligible_multiplayer_matches_do_not_submit_scores() {
             );
         }
     }
+}
+
+#[test]
+fn screenshot_uploads_and_downloads_time_out_when_the_body_stalls() {
+    use std::io::{BufRead, Write};
+    let stalled = |call: &dyn Fn(&str) -> Result<(), String>| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/shot", listener.local_addr().unwrap());
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\na")
+                .unwrap();
+            let _ = waiting.recv_timeout(std::time::Duration::from_secs(2));
+        });
+        let result = call(&url);
+        let _ = release.send(());
+        server.join().unwrap();
+        result.unwrap_err().to_lowercase()
+    };
+    let timeout = std::time::Duration::from_millis(150);
+    let upload = stalled(&|url| {
+        crate::shots::upload_shot_to(url, "test-token", b"image", timeout).map(drop)
+    });
+    let download = stalled(&|url| crate::shots::fetch_shot_from(url, timeout).map(drop));
+    let timed_out = |error: &str| error.contains("timeout") || error.contains("timed out");
+    assert!(timed_out(&upload), "upload error: {upload}");
+    assert!(timed_out(&download), "download error: {download}");
 }

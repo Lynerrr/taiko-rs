@@ -91,6 +91,26 @@ fn each_catalog_key_matches_a_client_translation_call() {
 }
 
 #[test]
+fn every_settings_translation_has_a_simplified_chinese_entry() {
+    let mut keys = BTreeSet::new();
+    for source in [
+        include_str!("../settings.rs"),
+        include_str!("../screens/settings.rs"),
+    ] {
+        add_keys(source.parse().unwrap(), &mut keys);
+    }
+    let missing = crate::lang::with(crate::lang::Lang::ZhCn, || {
+        keys.iter()
+            .filter(|(context, english)| crate::lang::translation(context, english).is_none())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        missing.is_empty(),
+        "missing Settings translations: {missing:#?}"
+    );
+}
+
+#[test]
 fn positional_arguments_are_used_by_the_catalog_for_legacy_calls() {
     crate::lang::with(crate::lang::Lang::ZhCn, || {
         assert_eq!(

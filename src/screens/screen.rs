@@ -219,6 +219,11 @@ pub(crate) trait Screen: Any + Send {
     fn update_corner(&self) -> bool {
         false
     }
+    /// The player's profile pill sits in its top right corner, without what's new or a restart
+    /// to update (`update_corner` has those).
+    fn account_corner(&self) -> bool {
+        false
+    }
     /// Which menu screen it is, for telling when the menus change (`State::menu_screen`).
     fn menu_screen(&self) -> Option<u8> {
         None
@@ -306,6 +311,7 @@ struct Shadow {
     previews_remote: bool,
     idle_allowed: bool,
     update_corner: bool,
+    account_corner: bool,
     menu_screen: Option<u8>,
     keeps_preset_keys: bool,
     finger_scrolls: bool,
@@ -365,6 +371,7 @@ impl Shadow {
             previews_remote: screen.previews_remote(),
             idle_allowed: screen.idle_allowed(),
             update_corner: screen.update_corner(),
+            account_corner: screen.account_corner(),
             menu_screen: screen.menu_screen(),
             keeps_preset_keys: screen.keeps_preset_keys(),
             finger_scrolls: screen.finger_scrolls(),
@@ -497,6 +504,9 @@ impl Screen for Shadow {
     }
     fn update_corner(&self) -> bool {
         self.update_corner
+    }
+    fn account_corner(&self) -> bool {
+        self.account_corner
     }
     fn menu_screen(&self) -> Option<u8> {
         self.menu_screen

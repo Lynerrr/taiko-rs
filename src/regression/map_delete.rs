@@ -252,6 +252,7 @@ fn the_song_menu_offers_deleting_a_difficulty_and_its_set() {
     select(&mut s, now, &path);
     let open = |s: &mut State| {
         s.select.menu = Some(ui::SongMenu {
+            cursor: None,
             row: s.select.cursor(),
             header: false,
             skin: false,
@@ -311,6 +312,33 @@ fn a_custom_sets_deleted_difficulty_is_noted_in_its_marker() {
         vec![hash],
         "the website still having it doesn't bring it back"
     );
+}
+
+#[test]
+fn a_map_restored_from_the_bin_is_listed_after_rescanning() {
+    let set = set("delete-rescan-restore");
+    let (mut s, mut now) = client(&set);
+    let path = &set.paths[0];
+    select(&mut s, now, path);
+    press(&mut s, KeyCode::Delete, now);
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(!listed(&s, path));
+    assert!(s.select.gone.contains(path));
+    std::fs::rename(in_bin(&s, path).unwrap(), path).unwrap();
+    let scanned = library::scan(
+        std::slice::from_ref(&set.songs.dir),
+        &std::sync::atomic::AtomicUsize::new(0),
+        &mut |_| {},
+    );
+    let (tx, rx) = mpsc::channel();
+    tx.send(Scanned::Done(scanned)).unwrap();
+    s.scan = Some((rx, Arc::default()));
+    s.scan_checking = true;
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    assert!(listed(&s, path));
+    assert!(!s.select.gone.contains(path));
 }
 
 #[test]

@@ -77,7 +77,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
         .select
         .selected()
         .and_then(|i| state.stars.get(i, rate));
-    state.preview.potential = state.selected_potential(rate);
+    update_preview_pp(state, rate);
     // The map the panel shows, and whether it's marked EPIC (its pill by the status).
     let shown_path = state
         .preview_target()
@@ -109,8 +109,7 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
         let t = state.mob.slide_board(canvas.dt_ms);
         let step = pw + 24.0;
         // The page buttons sit under both pages, in what's left below the preview.
-        const PAGE_BUTTON_H: f32 = 22.0;
-        let panel_h = panel_end - panel_top - PAGE_BUTTON_H - 8.0;
+        let panel_h = preview_panel_height(panel_top, panel_end, PAGE_BUTTON_H);
         let clip = [x - 2.0, panel_top - 2.0, pw + 4.0, panel_h + 4.0];
         if t < 1.0 {
             let start = canvas.shapes.len();
@@ -175,72 +174,9 @@ pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: 
         if t > 0.0 {
             style::panel(canvas, page_x, panel_top, pw, panel_h);
         }
-        // Inside the frame, with room right of the rows for their scroll bar.
         let (panel_x, panel_w) = (x, pw);
-        let (x, pw) = (page_x + 10.0, pw - 28.0);
-        if let Some(i) = state.select.selected().filter(|_| t > 0.0) {
-            let top = panel_top + 10.0;
-            let room = panel_end - 10.0 - top - BOARD_HEAD;
-            let fits = (room / BOARD_ROW).floor().max(0.0) as usize;
-            if fits > 0
-                && let Some(hash) = state.known_hash_of(i)
-            {
-                let relax = state.cfg.mods.relax();
-                if state.board_for != (hash, state.board_online, relax) {
-                    state.board_for = (hash, state.board_online, relax);
-                    state.board_scroll = 0;
-                }
-                state.board_rect = Some([x, top + BOARD_HEAD, pw + 18.0, fits as f32 * BOARD_ROW]);
-                // TJA charts have online boards only on a server with TJA boards.
-                if state.board_online && state.has_online_board(&state.library[i]) {
-                    let board = state.online_board(hash, relax).cloned();
-                    let total = board
-                        .as_ref()
-                        .and_then(|b| b.as_ref().ok())
-                        .map_or(0, Vec::len);
-                    state.board_max = total.saturating_sub(fits);
-                    state.board_scroll = state.board_scroll.min(state.board_max);
-                    draw_online_leaderboard(
-                        canvas,
-                        [x, top],
-                        pw,
-                        board.as_ref(),
-                        &state.cfg.online_user,
-                        fits,
-                        state.board_scroll,
-                        relax,
-                    );
-                    state.online_leaderboard = match board {
-                        Some(Ok(rows)) => rows
-                            .into_iter()
-                            .skip(state.board_scroll)
-                            .take(fits)
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                } else {
-                    let all = scores::top(&state.scores, hash, usize::MAX, relax);
-                    state.board_max = all.len().saturating_sub(fits);
-                    state.board_scroll = state.board_scroll.min(state.board_max);
-                    let rows: Vec<&scores::ScoreRow> = all
-                        .iter()
-                        .skip(state.board_scroll)
-                        .take(fits)
-                        .copied()
-                        .collect();
-                    state.leaderboard = rows.iter().map(|r| r.file.clone()).collect();
-                    draw_leaderboard(
-                        canvas,
-                        x,
-                        top,
-                        pw,
-                        &rows,
-                        state.board_scroll,
-                        all.len(),
-                        relax,
-                    );
-                }
-            }
+        if t > 0.0 {
+            state.board_rect = draw_board_page(state, canvas, [page_x, panel_top, pw, panel_h]);
         }
         canvas.clip_since(board_start, clip[0], clip[1], clip[2], clip[3]);
         let play = if state.picking_lobby_map {

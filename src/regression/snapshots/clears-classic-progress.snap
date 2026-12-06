@@ -3,8 +3,9 @@ text  778,7    what's new
 text  101,27   search...
 text   34,28   < MENU
 text  650,28   1 songs, 5 maps  |  taiko only
-text  312,29   Progress
-text  386,29   Sort: artist
+text  256,29   Progress
+text  330,29   Collections
+text  422,29   artist
 text   45,58   low-od
 text  494,60   basics
 text  408,63   5 diffs
@@ -61,9 +62,10 @@ text  517,443  Mods
 text  619,443  Random
 text  750,443  Play
 hit    24,22     61x20   ToMenu
-hit   376,22     92x20   SortList
-hit   302,22     68x20   ClearProgress
-hit    91,20    205x24   TextField
+hit   412,22     56x20   SortList
+hit   320,22     86x20   CollectionPick
+hit   246,22     68x20   ClearProgress
+hit    91,20    149x24   TextField
 hit    24,52    444x34   SongHeader(0)
 hit    44,86    424x22   SongRow(0)
 hit    44,108   424x22   SongRow(1)

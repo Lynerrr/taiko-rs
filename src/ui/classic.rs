@@ -73,7 +73,7 @@ impl Select {
                 format!("Mods ({})", self.mods_label.len() / 2),
             ]
         };
-        let sort = self.sort.name();
+        let sort = self.sort.label();
         let then = match self.tabs.order {
             Order::Sort => String::new(),
             o => format!(", {}", o.label()),
@@ -85,7 +85,10 @@ impl Select {
             String::new()
         };
         let mut buttons = vec![(
-            vec![format!("Sort: {sort}{then}{more}"), format!("{sort}{more}")],
+            vec![
+                tr!("Sort: {sort}{then}{more}", "並び替え: {sort}{then}{more}", "Сортировка: {sort}{then}{more}"; [] [sort, then, more]),
+                format!("{sort}{more}"),
+            ],
             Hit::SortList,
             filters > 0 || self.lens_ui.is_some(),
         )];
@@ -95,17 +98,17 @@ impl Select {
                 (mods.clone(), Hit::ModsButton, !self.mods_label.is_empty()),
             );
         }
-        if !self.collections.is_empty() {
-            let name = self
-                .collection
-                .and_then(|c| self.collections.get(c))
-                .map_or("all", |c| c.name.as_str());
-            buttons.push((
-                vec![format!("Collection: {name}"), name.to_string()],
-                Hit::CollectionPick,
-                self.collection.is_some(),
-            ));
-        }
+        let collection = self
+            .collection
+            .and_then(|i| self.collections.get(i))
+            .map(|c| c.name.as_str());
+        let labels = collection
+            .map(|name| vec![
+                tr!("Collection: {name}", "コレクション: {name}", "Коллекция: {name}"; [] [name]),
+                name.to_string(),
+            ])
+            .unwrap_or_else(|| vec![tr!("Collections", "コレクション", "Коллекции").to_string()]);
+        buttons.push((labels, Hit::CollectionPick, self.collection.is_some()));
         if self.clear_lamps {
             buttons.push((
                 vec![tr!("Progress", "進捗", "Прогресс").to_string()],
@@ -159,18 +162,8 @@ impl Select {
             edge,
             1.0,
         );
-        // The filters on, as tokens at the start of the box: the text goes after them.
-        let token_room = search_w * 0.6;
-        let mut tokens_w = 0.0;
-        for (_, text, _) in self.tabs.active(self.shown_source()).tokens() {
-            let tw = Canvas::text_width(7.0, &text) + 18.0;
-            if tokens_w + tw > token_room {
-                break;
-            }
-            tokens_w += tw + 4.0;
-        }
-        let text_x = left + 10.0 + tokens_w;
-        let room = search_w - 20.0 - tokens_w;
+        let text_x = left + 10.0;
+        let room = search_w - 20.0;
         let caret = "";
         let (search, search_col) = if self.filter.is_empty() {
             let (long, short) = if self.searching {
@@ -208,7 +201,7 @@ impl Select {
             c.text(text_x, row + 7.0, 10.0, rgba(search_col, 1.0), &search);
         }
         c.hit(left, row, search_w, 24.0, Hit::TextField);
-        self.draw_tokens(c, left + 6.0, row + 4.0, token_room);
+        self.draw_tokens(c, 24.0, row + 28.0, lw);
 
         if let Some(n) = self.scanning {
             c.text_centered(
@@ -818,7 +811,13 @@ impl Select {
                             c.text_right(right - 1.0, y + 5.0, 9.0, rgba(0xEB452C, a), g);
                             c.text_right(right + 1.0, y + 5.0, 9.0, rgba(0x4fb4ff, a), g);
                         }
-                        c.text_right(right, y + 5.0, 9.0, rgba(grade_colour(g), a), g);
+                        c.text_right(
+                            right,
+                            y + 5.0,
+                            9.0,
+                            rgba(crate::style::role::grade(g), a),
+                            g,
+                        );
                     }
                     if self.clear_lamps {
                         let lamp = e.known_hash().and_then(|hash| self.clears.get(hash));

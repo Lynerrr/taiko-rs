@@ -4,10 +4,6 @@
 //! config.txt; `config.txt` itself stays a text file (players edit it by hand) and so do the
 //! replays (the database keeps their file names).
 //!
-//! This is the only module that writes SQL. Each kind of data is read whole and written either
-//! a row at a time (a new score, a play) or whole (the rest, as their files were), so the code
-//! around it keeps its in-memory sets and maps as before.
-//!
 //! The schema's versions are the `store/N.sql` files, applied in order and counted in SQLite's
 //! `user_version`. A database from a newer build (a higher version than this build knows) is
 //! not touched: `open` refuses it.
@@ -202,6 +198,14 @@ impl Store {
     }
 
     pub fn add_score(&self, row: &ScoreRow) -> Result<(), String> {
+        self.insert_score(row, false)
+    }
+
+    pub(crate) fn add_score_if_missing(&self, row: &ScoreRow) -> Result<(), String> {
+        self.insert_score(row, true)
+    }
+
+    fn insert_score(&self, row: &ScoreRow, recovering: bool) -> Result<(), String> {
         let replay = row
             .file
             .file_name()
@@ -211,7 +215,8 @@ impl Store {
             .execute(
                 "INSERT INTO scores (map_hash, date, score, accuracy, max_combo, miss, rate,
                                      player, replay, mods, pp)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+                 WHERE NOT ?12 OR NOT EXISTS (SELECT 1 FROM scores WHERE replay = ?9)",
                 params![
                     row.map_hash as i64,
                     row.date as i64,
@@ -224,6 +229,7 @@ impl Store {
                     replay,
                     row.mods,
                     row.pp,
+                    recovering,
                 ],
             )
             .map(drop)
@@ -625,6 +631,9 @@ pub fn open_in(dir: &Path, now: u64) -> Result<(Store, bool), String> {
     let mut store = Store::open(&dir.join(FILE))?;
     let imported = import::import(&mut store, dir, now)
         .map_err(|e| format!("couldn't bring the old files in ({e})"))?;
+    if let Err(error) = crate::scores::recover_index(&store, dir) {
+        eprintln!("{FILE}: couldn't recover scores from the local index ({error})");
+    }
     Ok((store, imported))
 }
 

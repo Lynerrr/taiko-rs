@@ -83,8 +83,8 @@ impl Screen for MpPlay {
             ..
         } = key;
         // Drum keys during a match go straight to the game.
-        if let Some(game) = state.play.as_deref_mut()
-            && let Some(k) = state.cfg.keys.iter().position(|&k| k == code)
+        if let Some(k) = state.drum_slot(code)
+            && let Some(game) = state.play.as_deref_mut()
         {
             if !repeat && game.replay().is_none() {
                 game.press(k, at, sound(&state.audio), state.play_offset);

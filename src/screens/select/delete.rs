@@ -401,14 +401,7 @@ pub(crate) fn draw_delete_ask(c: &mut Canvas, ask: &DeleteAsk) {
     let bw = (w - 32.0).min(480.0);
     let (bx, inner) = ((w - bw) / 2.0, bw - 32.0);
     let (top, bh) = (128.0, 212.0);
-    c.round_rect(
-        [bx, top],
-        [bw, bh],
-        10.0,
-        rgba(0x15151d, 0.98),
-        rgba(style::DANGER, 0.8),
-        1.5,
-    );
+    style::modal_frame(c, [bx, top, bw, bh], style::DANGER);
     let title = if ask.set {
         tr!(
             "Delete this beatmapset?",

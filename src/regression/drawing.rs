@@ -105,6 +105,34 @@ fn frames(mods: &[&str], player: Player, times: &[f64]) -> String {
 const TIMES: [f64; 3] = [500.0, 4000.0, 9000.0];
 
 #[test]
+fn a_framed_playfield_dims_only_the_outside_of_its_background() {
+    use crate::layout::{self, Area, AreaBackdrop};
+
+    let mut c = Canvas::default();
+    c.clear(800.0);
+    let area = Area {
+        x: 0.25,
+        y: 0.25,
+        w: 0.5,
+        h: 0.5,
+    };
+    let (start, _) = layout::begin(&mut c, area, AreaBackdrop::SeeThrough, false);
+    let bars: Vec<_> = c.shapes[..start]
+        .iter()
+        .map(|shape| (shape.center, shape.half, shape.fill[3]))
+        .collect();
+    assert_eq!(
+        bars,
+        [
+            ([400.0, 60.0], [400.0, 60.0], 0.85),
+            ([400.0, 420.0], [400.0, 60.0], 0.85),
+            ([100.0, 240.0], [100.0, 120.0], 0.85),
+            ([700.0, 240.0], [100.0, 120.0], 0.85),
+        ]
+    );
+}
+
+#[test]
 fn the_playfield_without_mods() {
     assert_snapshot(
         "drawing-playfield-no-mods",

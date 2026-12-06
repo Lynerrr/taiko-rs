@@ -46,13 +46,31 @@ pub fn parse_index(text: &str, base: &Path) -> Vec<ScoreRow> {
         .collect()
 }
 
+pub(crate) fn recover_index(store: &crate::store::Store, data: &Path) -> Result<(), String> {
+    let base = data.join(REPLAYS);
+    let text = match std::fs::read_to_string(base.join(INDEX)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut recorded: std::collections::HashSet<_> = store
+        .scores(&base)?
+        .into_iter()
+        .map(|row| row.file)
+        .collect();
+    for row in parse_index(&text, &base) {
+        if row.file.is_file() && recorded.insert(row.file.clone()) {
+            store.add_score_if_missing(&row)?;
+        }
+    }
+    Ok(())
+}
+
 /// Saves a replay and adds it to the index, with its pp.
 pub fn save(replay: &Replay, pp: Option<f64>) -> Result<ScoreRow, String> {
     let dir = dir().ok_or("no data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = format!("{}-{:016x}.json", replay.date, replay.map_hash);
-    let file = dir.join(&name);
-    std::fs::write(&file, replay.to_json()?).map_err(|e| e.to_string())?;
+    let file = write_replay(&dir, replay, &replay.to_json()?)?;
     let row = ScoreRow::of(replay, file, pp);
     let index = index_path().ok_or("no data folder")?;
     let mut f = std::fs::OpenOptions::new()
@@ -86,9 +104,36 @@ pub fn keep_failed(last: &Path) -> Result<PathBuf, String> {
     let replay = load_replay(last)?;
     let dir = dir().ok_or("no data folder")?.join(FAILED);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join(format!("{}-{:016x}.json", replay.date, replay.map_hash));
-    std::fs::copy(last, &file).map_err(|e| e.to_string())?;
-    Ok(file)
+    let bytes = std::fs::read(last).map_err(|e| e.to_string())?;
+    write_replay(&dir, &replay, &bytes)
+}
+
+fn write_replay(dir: &Path, replay: &Replay, bytes: &[u8]) -> Result<PathBuf, String> {
+    let stem = format!("{}-{:016x}", replay.date, replay.map_hash);
+    for suffix in 1.. {
+        let name = if suffix == 1 {
+            format!("{stem}.json")
+        } else {
+            format!("{stem}-{suffix}.json")
+        };
+        let path = dir.join(name);
+        let mut file = match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error.to_string());
+        }
+        return Ok(path);
+    }
+    unreachable!()
 }
 
 /// Works out the pp of saved scores from before pp (on a background thread): (replay file, pp)

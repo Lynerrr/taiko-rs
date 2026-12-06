@@ -5,6 +5,34 @@ use super::testing::*;
 use super::*;
 
 #[test]
+fn short_audio_does_not_end_the_game_before_the_last_note() {
+    let mut g = modded("NF");
+    g.track_ms = 1_000.0;
+    let now = Instant::now();
+    g.update(now, None, 0.0);
+    let start = g.time();
+    let at = |t| now + std::time::Duration::from_secs_f64((t - start) / 1000.0);
+    let last = g.map().notes.last().unwrap().time;
+    assert!(last > 2_000.0);
+    assert!(
+        !g.update(at(1_750.0), None, 0.0),
+        "the audio is already over"
+    );
+    assert!(
+        !g.update(at(last), None, 0.0),
+        "the final note is still playable"
+    );
+    let drum = if g.map().notes.last().unwrap().kind == Kind::Don {
+        1
+    } else {
+        0
+    };
+    g.press(drum, at(last), None, 0.0);
+    assert_eq!(g.stats().great, 1);
+    assert!(g.update(at(last + 650.0), None, 0.0));
+}
+
+#[test]
 fn the_outro_can_be_skipped_only_once_every_note_is_judged() {
     let mut g = modded("");
     assert!(!g.can_skip_outro());

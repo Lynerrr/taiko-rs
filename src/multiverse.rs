@@ -20,7 +20,7 @@ pub fn get() -> [Universe; COUNT] {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The configured note colours of plays without Multiverse (Settings > Skin), for threads not
+/// The configured note colours of plays without Multiverse (Settings > View), for threads not
 /// building a frame (`game::Look`).
 pub fn set_note_colours(colours: Colours) {
     *NOTE_COLOURS.write().unwrap_or_else(|e| e.into_inner()) = colours;

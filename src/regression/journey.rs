@@ -2078,6 +2078,41 @@ fn a_marathons_wheel_holds_goes_on_and_ends_by_key() {
     assert!(!s.journey.in_play);
 }
 
+#[test]
+fn skipping_a_marathon_map_cancels_its_start_now_request() {
+    let (mut s, _songs, mut now) = marathon("marathon-tab-cancels-start", harness::config());
+    let first = s.journey.current().unwrap().item.map_hash;
+    press(&mut s, KeyCode::Enter, now);
+    press(&mut s, KeyCode::Tab, now);
+    assert_ne!(s.journey.current().unwrap().item.map_hash, first);
+    for _ in 0..32 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+        assert_eq!(
+            scene_name(&s),
+            "Marathon",
+            "the new map waits for its wheel"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+}
+
+#[test]
+fn quitting_the_marathon_wheel_stops_its_music() {
+    let (mut s, _songs, now) = marathon("marathon-end-stops-music", harness::config());
+    assert!(!s.journey.in_play);
+    let output = audio::Engine::silent_for_tests(48_000);
+    output.play_loop(super::gameplay::silent_track(1.0), 0.0);
+    output.stamp_for_tests(now, 500.0);
+    assert_eq!(output.position_ms(now), Some(500.0));
+    s.audio = Some(output);
+    press(&mut s, KeyCode::Escape, now);
+    assert!(s.journey.marathon.as_ref().unwrap().ended.is_some());
+    assert_eq!(s.audio.as_ref().unwrap().position_ms(now), None);
+}
+
 /// A marathon's combo carries on from map to map until a miss, a play that isn't the player's
 /// own, or a map left partway; its best is kept.
 #[test]

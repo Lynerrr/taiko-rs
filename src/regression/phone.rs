@@ -42,6 +42,43 @@ fn client(tag: &str) -> (State, Songs, Instant) {
 }
 
 #[test]
+fn the_phone_drum_divider_spans_the_enlarged_face() {
+    let (mut s, _songs, now) = client("phone-drum-divider");
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    let c = phone_frame(&mut s, now + Duration::from_millis(16));
+    let divider = c
+        .shapes
+        .iter()
+        .find(|shape| {
+            shape.half[0] == 0.5
+                && shape.fill == render::rgba(0xffffff, 0.2)
+                && shape.center[0] < 100.0
+        })
+        .expect("drum face divider");
+    assert!((divider.half[1] - 28.0 * 1.45).abs() < 0.001);
+}
+
+#[test]
+fn phone_sort_opens_the_shared_filter_panel() {
+    let (mut s, _songs, mut now) = client("phone-shared-lens");
+    phone_frame(&mut s, now);
+    assert!(s.hits.iter().any(|area| area.hit == hit::Hit::SortList));
+    s.click(hit::Hit::SortList, None);
+    settle_on(&mut s, &mut now, PHONE_W);
+    let reset = hit::Hit::Lens(ui::lens::LensItem::Reset);
+    assert!(s.hits.iter().any(|area| area.hit == reset));
+    assert!(s.select.picker.is_none());
+    s.click(hit::Hit::SortList, None);
+    phone_frame(&mut s, now);
+    assert!(
+        s.hits
+            .iter()
+            .any(|area| area.hit == hit::Hit::CollectionPick)
+    );
+}
+
+#[test]
 fn phone_song_select_and_mods() {
     let (mut s, _songs, mut now) = client("phone-select");
     assert_snapshot("phone-song-select", &shot(&mut s, &mut now));
@@ -87,9 +124,10 @@ fn phone_results() {
     r.pp = Some(123.4);
     s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
     assert_snapshot("phone-results", &shot(&mut s, &mut now));
-    // Logged in, liked: the vote's panel right of the stats, the rows a thumb can hit.
+    // Logged in, liked: the vote is a tab of the right column, its rows ones a thumb can hit.
     let mut r = ui::Results::new(s.library[0].label(), stats, game::Windows::new(5.0));
     r.shown = now - Duration::from_secs(10);
+    r.tab = Some(ui::Tab::Rate);
     r.vote_on = Some(crate::online::PlayedMap {
         hash: s.library[0].hash(),
         name: s.library[0].label(),

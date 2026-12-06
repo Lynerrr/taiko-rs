@@ -538,6 +538,7 @@ impl Screen for PlayScreen {
         // Offset advice is for live play (and its line would sit on the replay timeline).
         game.view.show_offset_hint =
             state.cfg.show_offset_hint && state.cfg.show_map_info && !watching;
+        game.view.replaying = watching;
         game.view.offset_key = state
             .cfg
             .hotkeys
@@ -740,6 +741,7 @@ impl Screen for PlayScreen {
                 results.job = Some(results_job(e.path.clone(), play, None, None));
                 None
             };
+            let mut submit_key = None;
             if game.record() {
                 if failed {
                     let e = &state.library[self.entry];
@@ -768,7 +770,8 @@ impl Screen for PlayScreen {
                         if settled.pp.is_none() && results.no_pp.is_none() {
                             results.no_pp = Some("the map couldn't be rated");
                         }
-                        results.total_due = settled.submitted;
+                        results.total_due = settled.submit_key.is_some();
+                        submit_key = settled.submit_key;
                         results.replay = settled.replay_file;
                         results.rank = settled.rank;
                     }
@@ -802,6 +805,7 @@ impl Screen for PlayScreen {
                 self.entry,
                 self.from,
                 self.to,
+                submit_key,
             ));
         }
         None
@@ -813,7 +817,7 @@ pub(crate) struct SettledPlay {
     pub(crate) pp: Option<f64>,
     pub(crate) replay_file: Option<PathBuf>,
     pub(crate) rank: Option<(usize, usize)>,
-    pub(crate) submitted: bool,
+    pub(crate) submit_key: Option<String>,
 }
 
 /// Starts background play-mark and pp preparation for an eligible play, or clears any stale ones.
@@ -964,7 +968,16 @@ pub(crate) fn settle_passed_play(
     // only to a server with TJA boards, else they stay on this computer.
     let submitted =
         ranked_play && !state.cfg.online_token.is_empty() && (!is_tja || state.tja_boards);
-    if submitted {
+    let submit_key = if submitted {
+        let key = score_outbox::new_key();
+        let mut waiting_mark = state.play_mark.take();
+        let play_mark = match waiting_mark.as_ref().map(Receiver::try_recv) {
+            Some(Ok(mark)) => {
+                waiting_mark = None;
+                mark
+            }
+            _ => None,
+        };
         let play = online::ScoreSubmit {
             map: net::MapInfo {
                 hash: replay.map_hash,
@@ -994,11 +1007,11 @@ pub(crate) fn settle_passed_play(
             replay_version: replay.version,
             inputs: replay.inputs.clone(),
             rolls: Some(roll_ticks),
-            operation_key: None,
+            operation_key: Some(key.clone()),
             tja: None,
             from_journey,
             timeline: replay.timeline.clone(),
-            play_mark: None,
+            play_mark,
             stars: None,
             pp_version: online::PP_VERSION,
             scroll_speed: Some(replay.scroll_speed),
@@ -1025,28 +1038,35 @@ pub(crate) fn settle_passed_play(
                 })
             },
         };
+        let unsent = score_outbox::Unsent {
+            server: state.cfg.online_server.clone(),
+            player: state.cfg.online_user.clone(),
+            queued: score_outbox::unix_now(),
+            play: play.fit(),
+            prepare_from: Some(path.into_os_string()),
+        };
+        state.score_outbox.push(unsent.clone());
         state.submits.push(submit_score(
-            state.cfg.online_server.clone(),
+            unsent,
             state.cfg.online_token.clone(),
-            state.cfg.online_user.clone(),
-            play.fit(),
-            path,
-            replay.pp_play(),
-            state.play_mark.take(),
+            waiting_mark,
+            false,
         ));
         // Counted with the play itself.
         state.playing = None;
         state
             .online_boards
             .remove(&(replay.map_hash, game_mods.relax()));
+        Some(key)
     } else {
         state.play_mark = None;
-    }
+        None
+    };
     let mut replay_file = None;
     let mut rank = None;
     match scores::save(&replay, pp) {
         Ok(row) => {
-            replay_file = Some(row.file.clone());
+            let file = row.file.clone();
             state.scores.push(row);
             let all = scores::top(
                 &state.scores,
@@ -1054,11 +1074,9 @@ pub(crate) fn settle_passed_play(
                 usize::MAX,
                 game_mods.relax(),
             );
-            let pos = all
-                .iter()
-                .position(|r| r.date == replay.date && r.score == replay.score)
-                .map(|p| p + 1);
+            let pos = all.iter().position(|r| r.file == file).map(|p| p + 1);
             rank = pos.map(|r| (r, all.len()));
+            replay_file = Some(file);
         }
         Err(e) => eprintln!("couldn't save the replay: {e}"),
     }
@@ -1066,6 +1084,6 @@ pub(crate) fn settle_passed_play(
         pp,
         replay_file,
         rank,
-        submitted,
+        submit_key,
     })
 }

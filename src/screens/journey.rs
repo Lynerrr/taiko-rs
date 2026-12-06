@@ -434,7 +434,7 @@ fn draw_settings(state: &State, c: &mut Canvas, w: f32, h: f32) {
     c.round_rect(
         [x, y],
         [pw, ph],
-        10.0,
+        style::radius::MODAL,
         rgba(style::PANEL_COLD, 0.99),
         rgba(style::tone::EDGE, 1.0),
         1.5,

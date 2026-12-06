@@ -34,7 +34,7 @@ fn words(item: Item) -> &'static str {
         Item::DrumMenus => "navigate controller keys tab song select menu барабан меню навигация",
         Item::UnfocusedVolume => "quiet alt tab focus background window lower тихо фон окно",
         Item::MasterVolume | Item::MusicVolume | Item::FxVolume => {
-            "sound loud quiet mute audio звук громко тихо мьют音"
+            "sound loud quiet mute audio звук громко тихо мьют ミュート 静音"
         }
         Item::MessageSound => "ping chat звук пинг",
         Item::LobbyAlerts => {
@@ -119,12 +119,17 @@ fn words(item: Item) -> &'static str {
         | Item::NotifyOnline
         | Item::NotifyPlaying => "notification ping friends оповещения пинг друзья",
         Item::DiscordPresence => "rich presence статус",
+        Item::StaffMode => "admin moderator nominator moderation tools админ модератор номинатор",
+        Item::Advanced(_) => "more expert technical hidden extra ещё эксперт технические скрытые",
         Item::IdleScreen => "afk away screensaver idle timeout отошел заставка простой",
         Item::CrashReports => "crash report bug telemetry вылет краш отчет баг",
         Item::Update | Item::UpdateChannel | Item::CheckUpdates | Item::Changelog => {
             "version release dev latest версия релиз новое"
         }
-        Item::Splash | Item::Guide => "intro startup tutorial заставка запуск обучение",
+        Item::Splash => "intro startup tutorial заставка запуск обучение",
+        Item::Guide => {
+            "intro startup tutorial help hotkeys shortcuts keys заставка запуск обучение помощь горячие клавиши"
+        }
         Item::EpilepsyWarning => {
             "epilepsy photosensitive seizure flashing lights startup warning эпилепсия вспышки мигание предупреждение запуск"
         }
@@ -198,7 +203,10 @@ fn found(text: &str, word: &str) -> Option<u32> {
 /// How far down the list a setting goes for `word`; None if it doesn't have it.
 fn rank(entry: &Entry, key: &str, word: &str) -> Option<u32> {
     found(&entry.label, word)
-        .or_else(|| (!key.is_empty() && key.split('+').any(|part| part == word)).then_some(2))
+        .or_else(|| {
+            (!key.is_empty() && (key == word || key.split('+').any(|part| part == word)))
+                .then_some(2)
+        })
         .or_else(|| found(&entry.words, word).map(|tier| 3 + tier.min(1)))
         .or_else(|| found(&entry.section, word).map(|_| 5))
         .or_else(|| found(&entry.help, word).map(|_| 6))
@@ -276,6 +284,25 @@ mod tests {
     }
 
     #[test]
+    fn settings_search_finds_a_complete_key_chord() {
+        let matches = find(
+            "ctrl+q",
+            &|item| {
+                if item == Item::Hotkey(0) {
+                    "Ctrl+Q".into()
+                } else {
+                    String::new()
+                }
+            },
+            &|_| true,
+        );
+        assert_eq!(
+            matches.iter().map(|&i| ITEMS[i].1).collect::<Vec<_>>(),
+            [Item::Hotkey(0)]
+        );
+    }
+
+    #[test]
     fn a_setting_is_found_by_its_name_in_any_language_whichever_is_on() {
         for query in ["music volume", "громкость музыки", "音楽の音量", "MUSIC"]
         {
@@ -294,6 +321,19 @@ mod tests {
         assert_eq!(first("мат"), Some(Item::ChatFilter));
         assert_eq!(first("volume nonsense"), None);
         assert_eq!(first("ёлка"), None);
+    }
+
+    #[test]
+    fn audio_settings_are_found_by_mute_in_japanese_and_chinese() {
+        for query in ["ミュート", "静音"] {
+            let matches = find(query, &|_| String::new(), &|_| true);
+            for item in [Item::MasterVolume, Item::MusicVolume, Item::FxVolume] {
+                assert!(
+                    matches.iter().any(|&i| ITEMS[i].1 == item),
+                    "{query}: {item:?}"
+                );
+            }
+        }
     }
 
     #[test]

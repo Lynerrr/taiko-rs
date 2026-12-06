@@ -372,7 +372,11 @@ impl crate::State {
                 y + height - 20.0,
                 7.0,
                 rgba(0x9a9ab0, 1.0),
-                "Ctrl+F2: unplayed  |  Ctrl+Shift+F2: failed  |  Esc: close",
+                tr!(
+                    "Ctrl+F2: unplayed  |  Ctrl+Shift+F2: failed  |  Esc: close",
+                    "Ctrl+F2: 未プレイ  |  Ctrl+Shift+F2: 未クリア  |  Esc: 閉じる",
+                    "Ctrl+F2: несыгранные  |  Ctrl+Shift+F2: проваленные  |  Esc: закрыть"
+                ),
             );
         }
     }

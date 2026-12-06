@@ -211,7 +211,7 @@ pub(crate) fn run(
         cursor_hidden: false,
         window: None,
         #[cfg(not(target_os = "android"))]
-        ime: false,
+        ime_area: None,
         instance: None,
         render_thread: None,
         proxy: event_loop.create_proxy(),
@@ -265,5 +265,34 @@ pub(crate) fn info(path: &std::path::Path) {
             t.elapsed().as_secs_f64() * 1000.0
         ),
         Err(e) => println!("  audio error: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn info_handles_empty_osu_and_tja_files_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("taiko-info-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let osu = dir.join("Empty.osu");
+        std::fs::write(
+            &osu,
+            "osu file format v14\n\n[General]\nMode: 1\n\n[HitObjects]\n",
+        )
+        .unwrap();
+        assert!(beatmap::load(&osu).is_err());
+        info(&osu);
+        let tja = dir.join("Empty.tja");
+        std::fs::write(
+            &tja,
+            "TITLE:Empty\nBPM:120\nCOURSE:Oni\n#START\n0000,\n#END\n",
+        )
+        .unwrap();
+        let course = tja_maps::course_path(&tja, taiko_logic::tja::CourseKind::Oni);
+        assert!(beatmap::load(&course).is_err());
+        info(&course);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

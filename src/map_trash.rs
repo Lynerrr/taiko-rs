@@ -178,8 +178,31 @@ fn free_slot(bin: &Path) -> std::io::Result<PathBuf> {
     unreachable!()
 }
 
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, to)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        if std::fs::symlink_metadata(from)?
+            .file_type()
+            .is_symlink_dir()
+        {
+            std::os::windows::fs::symlink_dir(target, to)
+        } else {
+            std::os::windows::fs::symlink_file(target, to)
+        }
+    }
+}
+
 fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(from)?.is_dir() {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    if kind.is_symlink() {
+        copy_link(from, to)
+    } else if kind.is_dir() {
         std::fs::create_dir_all(to)?;
         for e in std::fs::read_dir(from)? {
             let e = e?;
@@ -207,6 +230,13 @@ fn same_tree(original: &Path, copy: &Path) -> bool {
     ) else {
         return false;
     };
+    if a.is_symlink() || b.is_symlink() {
+        return a.is_symlink()
+            && b.is_symlink()
+            && std::fs::read_link(original).is_ok_and(|target| {
+                std::fs::read_link(copy).is_ok_and(|copy_target| copy_target == target)
+            });
+    }
     if a.is_dir() != b.is_dir() {
         return false;
     }
@@ -230,7 +260,7 @@ fn put_back(copy: &Path, original: &Path) -> std::io::Result<()> {
         }
         Ok(())
     } else if std::fs::symlink_metadata(original).is_err() {
-        std::fs::copy(copy, original).map(drop)
+        copy_all(copy, original)
     } else {
         Ok(())
     }
@@ -262,6 +292,39 @@ mod tests {
 
     fn from_note(moved: &Path) -> String {
         std::fs::read_to_string(moved.parent().unwrap().join(FROM_NOTE)).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trash_copy_preserves_links_instead_of_copying_their_targets() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("taiko-trash-links-{}", std::process::id()));
+        let set = dir.join("set");
+        let untouched = dir.join("outside");
+        std::fs::create_dir_all(&set).unwrap();
+        std::fs::create_dir_all(&untouched).unwrap();
+        std::fs::write(untouched.join("audio"), b"outside").unwrap();
+        symlink(&untouched, set.join("dir-link")).unwrap();
+        symlink(untouched.join("audio"), set.join("audio-link")).unwrap();
+        symlink("missing", set.join("broken")).unwrap();
+        let binned = into_folder(&dir.join("Trash"), &set, false).unwrap();
+        assert!(!set.exists());
+        assert_eq!(std::fs::read(untouched.join("audio")).unwrap(), b"outside");
+        assert_eq!(
+            std::fs::read_link(binned.join("dir-link")).unwrap(),
+            untouched
+        );
+        assert_eq!(
+            std::fs::read_link(binned.join("audio-link")).unwrap(),
+            untouched.join("audio")
+        );
+        assert_eq!(
+            std::fs::read_link(binned.join("broken")).unwrap(),
+            Path::new("missing")
+        );
+        put_back(&binned, &set).unwrap();
+        assert!(same_tree(&set, &binned));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

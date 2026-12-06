@@ -1,6 +1,5 @@
-//! The main menu: a lane like the one in a song. The sections ride it as notes, the kat keys
-//! bring one to the hit circle and a don key hits it. It's a layer over song select, so the
-//! music and the background just carry on.
+//! The main menu shares song select's music and background so the camera can move between them
+//! without restarting the preview.
 
 use crate::game::{DON, KAT};
 use crate::hit::{Canvas, Hit};
@@ -13,21 +12,17 @@ pub enum Item {
     Journey,
     Multiplayer,
     Download,
-    Medals,
     Editor,
     Settings,
-    Exit,
 }
 
-pub const ITEMS: [Item; 8] = [
+pub const ITEMS: [Item; 6] = [
     Item::Play,
     Item::Journey,
     Item::Editor,
     Item::Multiplayer,
     Item::Download,
-    Item::Medals,
     Item::Settings,
-    Item::Exit,
 ];
 
 /// The editor's "NEW!" sticker and glow stay until this Unix time (2026-12-31 00:00 UTC).
@@ -150,6 +145,22 @@ const DISCORD_FACE: [&str; 12] = [
     "...#........#...",
 ];
 
+const EXIT_FACE: [&str; 12] = [
+    "................",
+    "................",
+    "...##......##...",
+    "....##....##....",
+    ".....##..##.....",
+    "......####......",
+    "......####......",
+    ".....##..##.....",
+    "....##....##....",
+    "...##......##...",
+    "................",
+    "................",
+];
+const EXIT_GREY: u32 = 0x4a4a60;
+
 const HEART: [&str; 12] = [
     "..####....####..",
     ".######..######.",
@@ -257,42 +268,6 @@ const PENCIL: Icon = [
     "..#.............",
     "................",
 ];
-const MEDAL: Icon = [
-    "..###......###..",
-    "...###....###...",
-    "....###..###....",
-    ".....######.....",
-    "......####......",
-    ".....######.....",
-    "...##########...",
-    "..####....####..",
-    "..###......###..",
-    ".###...##...###.",
-    ".###...##...###.",
-    "..###......###..",
-    "..####....####..",
-    "...##########...",
-    ".....######.....",
-    "................",
-];
-const CROSS: Icon = [
-    "................",
-    ".##..........##.",
-    ".###........###.",
-    "..###......###..",
-    "...###....###...",
-    "....###..###....",
-    ".....######.....",
-    "......####......",
-    "......####......",
-    ".....######.....",
-    "....###..###....",
-    "...###....###...",
-    "..###......###..",
-    ".###........###.",
-    ".##..........##.",
-    "................",
-];
 
 impl Item {
     fn name(self) -> &'static str {
@@ -301,10 +276,8 @@ impl Item {
             Item::Journey => tr!("JOURNEY", "ジャーニー", "JOURNEY"),
             Item::Multiplayer => tr!("MULTIPLAYER", "マルチ", "МУЛЬТИПЛЕЕР"),
             Item::Download => tr!("DOWNLOAD", "ダウンロード", "ЗАГРУЗКА"),
-            Item::Medals => tr!("MEDALS", "メダル", "МЕДАЛИ"),
             Item::Editor => tr!("EDITOR", "エディタ", "РЕДАКТОР"),
             Item::Settings => tr!("SETTINGS", "設定", "НАСТРОЙКИ"),
-            Item::Exit => tr!("EXIT", "終了", "ВЫХОД"),
         }
     }
 
@@ -331,12 +304,6 @@ impl Item {
                 "Найти и скачать новые карты"
             )
             .into(),
-            Item::Medals => tr!(
-                "What you've earned, and what's next",
-                "獲得したメダルと次の目標",
-                "Что уже получено и что дальше"
-            )
-            .into(),
             Item::Editor => tr!(
                 "Make your own maps and share them",
                 "自分の譜面を作って公開しよう",
@@ -349,7 +316,6 @@ impl Item {
                 "Звук, клавиши, скин, оффсет"
             )
             .into(),
-            Item::Exit => tr!("Close taiko.rs", "taiko.rsを閉じる", "Закрыть taiko.rs").into(),
         }
     }
 
@@ -358,9 +324,7 @@ impl Item {
             Item::Play | Item::Download => DON,
             Item::Journey => 0x22c8b8,
             Item::Multiplayer | Item::Settings => KAT,
-            Item::Medals => 0xE8B020,
             Item::Editor => 0x9b6cff,
-            Item::Exit => 0x6f6f86,
         }
     }
 
@@ -375,10 +339,8 @@ impl Item {
             Item::Journey => &INFINITY,
             Item::Multiplayer => &PEOPLE,
             Item::Download => &ARROW,
-            Item::Medals => &MEDAL,
             Item::Editor => &PENCIL,
             Item::Settings => &crate::style::GEAR,
-            Item::Exit => &CROSS,
         }
     }
 
@@ -477,8 +439,6 @@ pub struct Frame<'a> {
     pub song: Option<&'a str>,
     pub maps: usize,
     pub paused: bool,
-    /// How long the game has been running and how long of it was in songs (seconds).
-    pub session: (f64, f64),
     /// Hit notes glitch as they spin, and the screen with them (the player's setting).
     pub glitch: bool,
     /// The camera is on its way to or from song select (`menu_shift`): the background routes and
@@ -681,7 +641,6 @@ impl Menu {
             self.draw_routes(c, f, eggs);
         }
         crate::settings::brand_with(c, |c, x, y, size| eggs.draw_logo(c, x, y, size));
-        draw_session(c, f.session);
         // The light from the screen's edges is the screen's, not the menu's: carried off with the
         // camera it would slide in across song select.
         if !f.shifting {
@@ -704,9 +663,7 @@ impl Menu {
         self.draw_title(c, f.maps);
         draw_footer(c, f);
         // The whole screen glitches with a hit note, over as its turn is.
-        let spin = self
-            .spin
-            .filter(|(_, i)| self.glitch && ITEMS[*i] != Item::Exit);
+        let spin = self.spin.filter(|_| self.glitch);
         if let Some(k) = spin.and_then(|(_, i)| self.spinning(i)) {
             c.glitch = Some([1.0 - k, (self.clock / GLITCH_MS) as u32 as f32 % 4096.0]);
         }
@@ -786,8 +743,6 @@ impl Menu {
         (1.0 - (self.clock - self.beat_at) / BEAT_MS).clamp(0.0, 1.0) * self.kiai
     }
 
-    /// A frame of the kiai: eases in and out of it, and on each beat in it the drum plays itself
-    /// (rim, face, other rim, face) and the circle throws sparks.
     fn feel_kiai(&mut self, on: bool, beat: Option<(f64, f64)>, dt_ms: f32) {
         approach(
             &mut self.kiai,
@@ -1113,8 +1068,6 @@ impl Menu {
         }
         for (i, item) in ITEMS.iter().enumerate() {
             let x = left + (i as f32 + 0.5) * slot;
-            // In a kiai they hop on the beat, every other one higher.
-            // On every beat they bounce, every other one higher; in a kiai, higher still.
             let high = i as i64 % 2 == self.beat_no.rem_euclid(2);
             // Outside a kiai they float: a slow wave with the music (one rise and fall every two
             // beats, each note a little behind the one before), or with the clock when none
@@ -1150,8 +1103,7 @@ impl Menu {
                     grown,
                     k,
                     pressed,
-                    // Exit asks a calm question: it turns, but stays whole.
-                    (self.glitch && *item != Item::Exit).then_some((self.clock / GLITCH_MS) as u32),
+                    self.glitch.then_some((self.clock / GLITCH_MS) as u32),
                 ),
                 None => draw_note(c, &self.arts[i], x, note_y() - hop, grown, 1.0),
             }
@@ -1274,7 +1226,7 @@ impl Menu {
             x - 0.5,
             lane_mid() - 28.0 * k,
             1.0,
-            56.0,
+            56.0 * k,
             rgba(0xffffff, 0.2),
         );
     }
@@ -1377,35 +1329,6 @@ impl Menu {
             self.new_chip(c, x, title_y() + 4.0, 12.0);
         }
     }
-}
-
-/// `secs` as the menu shows it: "45s", "12m", "1h 02m".
-fn time_text(secs: f64) -> String {
-    let s = secs.max(0.0) as u64;
-    match (s / 3600, s / 60 % 60) {
-        (0, 0) => format!("{s}s"),
-        (0, m) => format!("{m}m"),
-        (h, m) => format!("{h}h {m:02}m"),
-    }
-}
-
-/// How long the game has been running, and how much of that was in songs.
-fn draw_session(c: &mut Canvas, (running, playing): (f64, f64)) {
-    let (running, playing) = (time_text(running), time_text(playing));
-    let text = tr!(
-        "Running {running}   In songs {playing}",
-        "起動 {running}   プレイ {playing}",
-        "Запущено {running}   В песнях {playing}"; [] [running, playing]);
-    let (w, h) = (Canvas::text_width(7.0, &text), Canvas::text_height(7.0));
-    c.round_rect(
-        [18.0, 47.5],
-        [w + 8.0, h + 4.0],
-        3.0,
-        rgba(0x0b0b10, 0.6),
-        rgba(0x0b0b10, 0.0),
-        0.0,
-    );
-    c.text(22.0, 50.0, 7.0, rgba(0xc8c8d8, 1.0), &text);
 }
 
 /// A note `r` units in radius, its pixels a whole number of screen pixels: it grows in steps,
@@ -1698,13 +1621,14 @@ fn pixel_button(
     ([x, y, w, h], hover)
 }
 
-/// The ways to our Discord server and to supporting the game, side by side in the corner:
-/// how much width they take.
+/// Leaving the game, the way to our Discord server and supporting the game, side by side in
+/// the corner: how much width they take.
 fn draw_corner_buttons(c: &mut Canvas, right: f32, bottom: f32) -> f32 {
     let gap = 4.0;
+    let (exit, on_exit) = pixel_button(c, right, bottom, &EXIT_FACE, EXIT_GREY, Hit::MenuExit);
     let (discord, on_discord) = pixel_button(
         c,
-        right,
+        exit[0] - gap,
         bottom,
         &DISCORD_FACE,
         DISCORD_BLURPLE,
@@ -1718,7 +1642,9 @@ fn draw_corner_buttons(c: &mut Canvas, right: f32, bottom: f32) -> f32 {
         SUPPORT_RED,
         Hit::Support,
     );
-    let label = if on_discord {
+    let label = if on_exit {
+        Some(tr!("Exit (Esc)", "終了 (Esc)", "Выход (Esc)"))
+    } else if on_discord {
         Some("Discord")
     } else if on_support {
         Some(tr!(
@@ -1800,14 +1726,6 @@ fn draw_footer(c: &mut Canvas, f: &Frame) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn times_read_at_a_glance() {
-        assert_eq!(super::time_text(45.9), "45s");
-        assert_eq!(super::time_text(12.0 * 60.0), "12m");
-        assert_eq!(super::time_text(3720.0), "1h 02m");
-        assert_eq!(super::time_text(-1.0), "0s");
-    }
-
     use super::*;
 
     /// `pixel_ring` as it was drawn when every cell took a hypot to place it.
@@ -1917,8 +1835,8 @@ mod tests {
     fn the_short_way_round_and_back_to_the_same_note() {
         let mut m = Menu::new();
         m.pick(ITEMS.len() - 1);
-        assert_eq!(m.selected, -1, "Exit is one step back from Play");
-        assert_eq!(m.current(), Item::Exit);
+        assert_eq!(m.selected, -1, "Settings is one step back from Play");
+        assert_eq!(m.current(), Item::Settings);
         m.step(2);
         assert_eq!(m.current(), Item::Journey);
         m.pick(1);
@@ -1974,14 +1892,6 @@ mod tests {
             assert_eq!(m.spinning(5), Some(0.5));
         }
         assert_eq!(frame(&mut m, 16.0).glitch, None);
-    }
-
-    #[test]
-    fn exit_turns_without_glitching_the_screen() {
-        let mut m = Menu::new();
-        m.pick(ITEMS.iter().position(|i| *i == Item::Exit).unwrap());
-        m.hit();
-        assert_eq!(frame(&mut m, SPIN_MS / 2.0).glitch, None);
     }
 
     #[test]
@@ -2144,7 +2054,6 @@ mod tests {
             song: None,
             maps: 0,
             paused: false,
-            session: (0.0, 0.0),
             glitch: m.glitch,
             shifting,
             away: None,
@@ -2248,7 +2157,7 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0][0] + w[0][2] <= w[1][0] + 0.01)
         );
-        assert!(first[0][0] > drum_w() && first[6][0] + first[6][2] <= 853.3 - panel_x());
+        assert!(first[0][0] > drum_w() && first[5][0] + first[5][2] <= 853.3 - panel_x());
         m.step(3);
         let c = frame(&mut m, 16.0);
         assert_eq!(note_spots(&c), first, "choosing doesn't move the notes");
@@ -2362,6 +2271,7 @@ mod tests {
     fn the_corner_faces_are_16_by_12() {
         assert!(DISCORD_FACE.iter().all(|row| row.len() == 16));
         assert!(HEART.iter().all(|row| row.len() == 16));
+        assert!(EXIT_FACE.iter().all(|row| row.len() == 16));
         assert!(DISCORD_INVITE.starts_with("https://discord.gg/"));
     }
 }

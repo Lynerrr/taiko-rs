@@ -1,5 +1,4 @@
-//! Admins' chat commands ("/ban troll", "/mute troll 30m"): typed in any chat box of the F9
-//! panel or in its ADMIN tab, sent as `Up::Admin` (the server checks every one).
+//! Parses slash commands for the friends panel. The server checks permissions for admin requests.
 
 use crate::online::AdminOp;
 
@@ -14,34 +13,52 @@ pub enum Command {
     Help,
 }
 
-/// The commands, for /help.
-pub const HELP: &str = "/ban /unban /kick /mute name 30m|2h|1d /unmute /rename old new /nominator name on|off /rmpfp /purge /lookup /watch /announce text /delplay id /delboard [map hash] /pp id value|reset /roomkick room name /closeroom room";
+pub const HELP: &str = "/ban /unban /kick /mute name 30m|2h|1d /unmute /rename old new /nominator name on|off /rmpfp /purge /lookup /watch /announce text /delplay id /delboard [map hash] /pp id value|reset /roomkick room name /closeroom room /overview";
+
+/// Every command `parse` knows.
+const COMMANDS: [&str; 19] = [
+    "/ban",
+    "/unban",
+    "/kick",
+    "/mute",
+    "/unmute",
+    "/rename",
+    "/nominator",
+    "/rmpfp",
+    "/purge",
+    "/lookup",
+    "/watch",
+    "/announce",
+    "/delplay",
+    "/delboard",
+    "/pp",
+    "/roomkick",
+    "/closeroom",
+    "/overview",
+    "/help",
+];
 
 /// Whether `text` is meant as an admin command (else it's a chat line, `/np` included).
 pub fn is_command(text: &str) -> bool {
     let word = text.split_whitespace().next().unwrap_or("");
-    matches!(
-        word.to_ascii_lowercase().as_str(),
-        "/ban"
-            | "/unban"
-            | "/kick"
-            | "/mute"
-            | "/unmute"
-            | "/rename"
-            | "/nominator"
-            | "/rmpfp"
-            | "/purge"
-            | "/lookup"
-            | "/watch"
-            | "/announce"
-            | "/delplay"
-            | "/delboard"
-            | "/pp"
-            | "/roomkick"
-            | "/closeroom"
-            | "/overview"
-            | "/help"
-    )
+    COMMANDS.contains(&word.to_ascii_lowercase().as_str())
+}
+
+/// The command a chat line starts with ("/bna troll": "/bna"), known or not; None for text
+/// that only starts with a slash ("/o\", "/ hi", "/5").
+pub fn command_word(text: &str) -> Option<&str> {
+    let word = text.split_whitespace().next()?;
+    let name = word.strip_prefix('/')?;
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())).then_some(word)
+}
+
+/// A switch's word: on/off, true/false, yes/no or 1/0 (None: none of them).
+fn switch(word: &str) -> Option<bool> {
+    match word.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Some(true),
+        "off" | "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// A mute's length: "30m", "2h", "1d", or plain minutes.
@@ -126,11 +143,16 @@ pub fn parse(text: &str) -> Result<Command, String> {
             })
         }
         "/nominator" => {
-            need(1, "/nominator name [on|off]")?;
-            let on = !matches!(
-                args.get(1).map(|s| s.to_ascii_lowercase()).as_deref(),
-                Some("off" | "0" | "no")
-            );
+            need(2, "/nominator name on|off")?;
+            let on = switch(args[1]).ok_or_else(|| {
+                let word = args[1];
+                tr!(
+                    "\"{word}\" isn't on or off (usage: /nominator name on|off)",
+                    "\"{word}\" は on か off ではありません (使い方: /nominator name on|off)",
+                    "\"{word}\" — не on и не off (как надо: /nominator name on|off)";
+                    [] [word]
+                )
+            })?;
             op(AdminOp::Nominator { name: name(0), on })
         }
         "/rmpfp" => {
@@ -173,11 +195,19 @@ pub fn parse(text: &str) -> Result<Command, String> {
             let pp = if args[1].eq_ignore_ascii_case("reset") {
                 None
             } else {
-                Some(
-                    args[1]
-                        .parse::<f64>()
-                        .map_err(|_| "pp is a number, or reset".to_string())?,
-                )
+                let pp = args[1]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|pp| pp.is_finite() && *pp >= 0.0)
+                    .ok_or_else(|| {
+                        tr!(
+                            "pp is a number from 0 up, or reset",
+                            "pp は 0 以上の数か reset です",
+                            "pp — число от 0 и больше или reset"
+                        )
+                        .to_string()
+                    })?;
+                Some(pp)
             };
             op(AdminOp::SetPp { id: id(0)?, pp })
         }
@@ -310,9 +340,71 @@ mod tests {
     }
 
     #[test]
+    fn nominator_takes_only_a_clear_on_or_off() {
+        let nominator = |text: &str| match parse(text) {
+            Ok(Command::Op(AdminOp::Nominator { on, .. })) => Ok(on),
+            Ok(other) => panic!("{text}: {other:?}"),
+            Err(e) => Err(e),
+        };
+        for word in ["on", "ON", "true", "yes", "1"] {
+            assert_eq!(nominator(&format!("/nominator ann {word}")), Ok(true));
+        }
+        for word in ["off", "False", "false", "no", "0"] {
+            assert_eq!(nominator(&format!("/nominator ann {word}")), Ok(false));
+        }
+        for text in [
+            "/nominator ann nope",
+            "/nominator ann revoke",
+            "/nominator ann",
+        ] {
+            assert!(nominator(text).is_err(), "{text} must not grant");
+        }
+    }
+
+    #[test]
+    fn pp_must_be_a_real_number_from_zero_up() {
+        for value in [
+            "NaN", "nan", "inf", "-inf", "infinity", "-5", "-0.1", "1e400",
+        ] {
+            assert!(parse(&format!("/pp 12 {value}")).is_err(), "/pp 12 {value}");
+        }
+        assert_eq!(
+            parse("/pp 12 0"),
+            Ok(Command::Op(AdminOp::SetPp {
+                id: 12,
+                pp: Some(0.0)
+            }))
+        );
+    }
+
+    #[test]
     fn only_admin_commands_are_taken_from_chat() {
         assert!(is_command("/ban troll") && is_command("  /help"));
         assert!(!is_command("/np") && !is_command("hello /ban") && !is_command(""));
+    }
+
+    #[test]
+    fn help_lists_every_command() {
+        let listed: Vec<&str> = HELP
+            .split_whitespace()
+            .filter(|w| w.starts_with('/'))
+            .collect();
+        for command in COMMANDS.iter().filter(|&&c| c != "/help") {
+            assert!(listed.contains(command), "/help leaves out {command}");
+            assert!(
+                !matches!(parse(command), Err(e) if e.starts_with("no such command")),
+                "{command} parses"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slash_word_is_a_command_but_a_slash_face_is_not() {
+        assert_eq!(command_word("/bna troll"), Some("/bna"));
+        assert_eq!(command_word("  /Hello"), Some("/Hello"));
+        for text in ["/o\\", "/ hi", "/5", "hi /ban", "", "/"] {
+            assert_eq!(command_word(text), None, "{text}");
+        }
     }
 
     #[test]

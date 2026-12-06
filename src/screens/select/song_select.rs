@@ -22,6 +22,44 @@ fn source_digit(code: KeyCode) -> Option<usize> {
     .position(|&k| k == code)
 }
 
+impl State {
+    /// The song menu has every key while it's open: the arrows walk its items and Enter does the
+    /// one they're on; any other key only closes it, so nothing reaches the list under it (Enter
+    /// there would start the map).
+    fn song_menu_key(&mut self, code: KeyCode, window: Option<&Window>) {
+        if matches!(
+            code,
+            KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        ) {
+            return;
+        }
+        let count = self.select.menu_items(&self.library).len();
+        let Some(menu) = self.select.menu.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::ArrowDown if count > 0 => {
+                menu.cursor = Some(menu.cursor.map_or(0, |k| (k + 1) % count));
+            }
+            KeyCode::ArrowUp if count > 0 => {
+                menu.cursor = Some(menu.cursor.map_or(count - 1, |k| (k + count - 1) % count));
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => match menu.cursor.filter(|&k| k < count) {
+                Some(k) => self.click(hit::Hit::SongMenu(k), window),
+                None => self.select.menu = None,
+            },
+            _ => self.select.menu = None,
+        }
+    }
+}
+
 impl SongSelect {
     pub(crate) fn scene() -> Scene {
         Scene::Other(Box::new(SongSelect))
@@ -65,8 +103,8 @@ impl Screen for SongSelect {
             }
             return;
         }
-        // Any key closes the row menu; Esc does nothing else.
-        if state.select.menu.take().is_some() && code == KeyCode::Escape {
+        if state.select.menu.is_some() {
+            state.song_menu_key(code, window);
             return;
         }
         if state.select.lens_ui.is_some() {
@@ -82,11 +120,7 @@ impl Screen for SongSelect {
             return;
         }
         if let Some(cursor) = state.select.picker {
-            if state.select.list == ui::PickList::Sorts {
-                state.list_key(code, cursor);
-            } else {
-                state.collections_list_key(code, cursor);
-            }
+            state.collections_list_key(code, cursor);
             return;
         }
         if state.mp.is_some()
@@ -407,13 +441,6 @@ fn draw_menu(state: &mut State, canvas: &mut Canvas, frame: &Frame, layer: Layer
             song: song.as_deref(),
             maps: state.library.len(),
             paused,
-            session: (
-                frame
-                    .now
-                    .saturating_duration_since(state.started)
-                    .as_secs_f64(),
-                state.session_play_ms / 1000.0,
-            ),
             glitch: state.cfg.menu_glitch,
             shifting: !matches!(layer, Layer::Whole),
             away: match layer {
@@ -442,10 +469,10 @@ pub(crate) const DICE_ROLL_MS: f32 = 300.0;
 /// The mods' badges on the lane of actions (`action_mod_badges`): their height, the least room
 /// they are drawn in, how many show at most (the rest counted on a `+N` chip), the room between
 /// two of them, and between the group and Random and Play.
-const MOD_BADGE_H: f32 = 13.0;
+const MOD_BADGE_H: f32 = style::BADGE_ROW_H;
 const MOD_BADGES_MIN: f32 = 24.0;
 const MOD_BADGES_SHOWN: usize = 4;
-const MOD_BADGE_GAP: f32 = 5.0;
+const MOD_BADGE_GAP: f32 = style::BADGE_ROW_GAP;
 const MOD_GROUP_GAP: f32 = 10.0;
 /// The least Play gets on a narrow column, for Mods and Random to keep their words.
 const PLAY_MIN_W: f32 = 90.0;
@@ -453,9 +480,6 @@ const PLAY_MIN_W: f32 = 90.0;
 const ACTIONS_INSET: f32 = crate::ui::FOOT_ROW_INSET;
 const ACTIONS_GAP: f32 = 6.0;
 
-/// The mods that are on as badges from `x` along `y` within `room` (the lane of actions), each
-/// in its mod select column's colour: at most `MOD_BADGES_SHOWN`, the rest (and any past the
-/// room) counted on a last `+N` chip. Hands back their width.
 /// How wide every mod's badge comes out side by side (`action_mod_badges` with room for all).
 fn all_badges_width(mods: mods::Mods) -> f32 {
     let size = style::text::CAPTION;
@@ -469,49 +493,15 @@ fn all_badges_width(mods: mods::Mods) -> f32 {
         + list.len().saturating_sub(1) as f32 * MOD_BADGE_GAP
 }
 
+/// The mods that are on as badges from `x` along `y` within `room` (the lane of actions), each
+/// in its mod select column's colour: at most `MOD_BADGES_SHOWN`, the rest (and any past the
+/// room) counted on a last `+N` chip. Hands back their width.
 fn action_mod_badges(c: &mut Canvas, x: f32, y: f32, mods: mods::Mods, room: f32) -> f32 {
-    let colour = |m: mods::Mod| {
-        mods::GROUPS
-            .iter()
-            .find(|g| g.2.contains(&m))
-            .map_or(style::ink::SECONDARY, |g| g.1)
-    };
-    let size = style::text::CAPTION;
-    let width = |label: &str| Canvas::text_width(size, label) + 10.0;
-    let list: Vec<mods::Mod> = mods.iter().collect();
-    // As many as fit with the chip for the rest (none needed when all of them show).
-    let fits = |n: usize| {
-        let more = list.len() - n;
-        let chips: f32 = list[..n].iter().map(|m| width(m.acronym())).sum::<f32>()
-            + if more > 0 {
-                width(&format!("+{more}"))
-            } else {
-                0.0
-            };
-        let count = n + usize::from(more > 0);
-        chips + count.saturating_sub(1) as f32 * MOD_BADGE_GAP <= room
-    };
-    let shown = (0..=list.len().min(MOD_BADGES_SHOWN))
-        .rev()
-        .find(|&n| fits(n))
-        .unwrap_or(0);
-    let more = list.len() - shown;
-    let mut at = x;
-    let mut badge = |c: &mut Canvas, label: &str, col: u32| {
-        let w = width(label);
-        style::badge(c, [at, y, w, MOD_BADGE_H], col);
-        let ty = Canvas::text_y_mid(y + MOD_BADGE_H / 2.0, size);
-        let ink = rgba(style::badge_ink(col), 1.0);
-        c.text_centered(at + w / 2.0, ty, size, ink, label);
-        at += w + MOD_BADGE_GAP;
-    };
-    for &m in &list[..shown] {
-        badge(c, m.acronym(), colour(m));
-    }
-    if more > 0 {
-        badge(c, &format!("+{more}"), style::ink::SECONDARY);
-    }
-    (at - x - MOD_BADGE_GAP).max(0.0)
+    let chips: Vec<(&str, u32)> = mods
+        .iter()
+        .map(|m| (m.acronym(), style::mod_colour(m)))
+        .collect();
+    style::badge_row(c, [x, y], &chips, room, MOD_BADGES_SHOWN)
 }
 
 /// Over the lane of actions' mods (under the pointer), every mod that's on by name, above the
@@ -959,11 +949,7 @@ fn draw_songs(
         .select
         .selected()
         .and_then(|i| state.stars.get(i, rate));
-    state.preview.potential = state.selected_potential(rate);
-    state.preview.sim_pp = match (state.preview.sim, state.select.selected()) {
-        (Some(sim), Some(i)) => state.simulated_pp(i, sim, rate),
-        _ => None,
-    };
+    update_preview_pp(state, rate);
     // The map the panel shows, and whether it's marked EPIC (its pill by the status).
     let shown_path = state
         .preview_target()
@@ -998,9 +984,8 @@ fn draw_songs(
         // lane runs on off the screen's right edge.
         let bare = !state.select.legacy;
         // Under both pages: Legacy's one button, or the lane the menu's look puts the actions on.
-        const PAGE_BUTTON_H: f32 = 22.0;
         let actions_h = if bare { ACTIONS_H } else { PAGE_BUTTON_H };
-        let panel_h = panel_end - panel_top - actions_h - style::space::SECTION;
+        let panel_h = preview_panel_height(panel_top, panel_end, actions_h);
         let clip = [x - 2.0, panel_top - 2.0, pw + 4.0, panel_h + 4.0];
         // The column leans against the pointer a little, the other way to what's behind: all of
         // it as one, the actions' lane at its foot with the rest. What's under the pointer is
@@ -1108,73 +1093,10 @@ fn draw_songs(
         if t > 0.0 && !bare {
             style::panel(canvas, page_x, panel_top, pw, panel_h);
         }
-        // Inside the frame, with room right of the rows for their scroll bar.
         let (panel_x, panel_w) = (x, pw);
-        let (x, pw) = (page_x + 10.0, pw - 28.0);
-        if let Some(i) = state.select.selected().filter(|_| t > 0.0 && !bare) {
-            let top = panel_top + 10.0;
-            let room = panel_end - 10.0 - top - BOARD_HEAD;
-            let fits = (room / BOARD_ROW).floor().max(0.0) as usize;
-            if fits > 0
-                && let Some(hash) = state.known_hash_of(i)
-            {
-                let relax = state.cfg.mods.relax();
-                if state.board_for != (hash, state.board_online, relax) {
-                    state.board_for = (hash, state.board_online, relax);
-                    state.board_scroll = 0;
-                }
-                let rows = [x, top + BOARD_HEAD, pw + 18.0, fits as f32 * BOARD_ROW];
-                state.board_rect = Some(space.rect_to_screen(rows));
-                // TJA charts have online boards only on a server with TJA boards.
-                if state.board_online && state.has_online_board(&state.library[i]) {
-                    let board = state.online_board(hash, relax).cloned();
-                    let total = board
-                        .as_ref()
-                        .and_then(|b| b.as_ref().ok())
-                        .map_or(0, Vec::len);
-                    state.board_max = total.saturating_sub(fits);
-                    state.board_scroll = state.board_scroll.min(state.board_max);
-                    draw_online_leaderboard(
-                        canvas,
-                        [x, top],
-                        pw,
-                        board.as_ref(),
-                        &state.cfg.online_user,
-                        fits,
-                        state.board_scroll,
-                        relax,
-                    );
-                    state.online_leaderboard = match board {
-                        Some(Ok(rows)) => rows
-                            .into_iter()
-                            .skip(state.board_scroll)
-                            .take(fits)
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                } else {
-                    let all = scores::top(&state.scores, hash, usize::MAX, relax);
-                    state.board_max = all.len().saturating_sub(fits);
-                    state.board_scroll = state.board_scroll.min(state.board_max);
-                    let rows: Vec<&scores::ScoreRow> = all
-                        .iter()
-                        .skip(state.board_scroll)
-                        .take(fits)
-                        .copied()
-                        .collect();
-                    state.leaderboard = rows.iter().map(|r| r.file.clone()).collect();
-                    draw_leaderboard(
-                        canvas,
-                        x,
-                        top,
-                        pw,
-                        &rows,
-                        state.board_scroll,
-                        all.len(),
-                        relax,
-                    );
-                }
-            }
+        if t > 0.0 && !bare {
+            state.board_rect = draw_board_page(state, canvas, [page_x, panel_top, pw, panel_h])
+                .map(|rows| space.rect_to_screen(rows));
         }
         canvas.clip_since(board_start, clip[0], clip[1], clip[2], clip[3]);
         let play = if state.picking_lobby_map {
@@ -1368,6 +1290,92 @@ fn draw_songs(
         state.select_zone = state.select_zone.within(&state.select_rows);
         drum_nav::draw(canvas, state.select_zone, &state.select_rows);
     }
+}
+
+const PAGE_BUTTON_H: f32 = 22.0;
+
+fn preview_panel_height(top: f32, bottom: f32, actions_height: f32) -> f32 {
+    bottom - top - actions_height - style::space::SECTION
+}
+
+fn update_preview_pp(state: &mut State, rate: f64) {
+    state.preview.potential = state.selected_potential(rate);
+    state.preview.sim_pp = match (state.preview.sim, state.select.selected()) {
+        (Some(sim), Some(i)) => state.simulated_pp(i, sim, rate),
+        _ => None,
+    };
+}
+
+fn draw_board_page(
+    state: &mut State,
+    canvas: &mut Canvas,
+    [page_x, panel_top, panel_w, panel_h]: [f32; 4],
+) -> Option<[f32; 4]> {
+    let i = state.select.selected()?;
+    let top = panel_top + 10.0;
+    let x = page_x + 10.0;
+    let pw = panel_w - 28.0;
+    let room = panel_h - 20.0 - BOARD_HEAD;
+    let fits = (room / BOARD_ROW).floor().max(0.0) as usize;
+    if fits == 0 {
+        return None;
+    }
+    let hash = state.known_hash_of(i)?;
+    let relax = state.cfg.mods.relax();
+    if state.board_for != (hash, state.board_online, relax) {
+        state.board_for = (hash, state.board_online, relax);
+        state.board_scroll = 0;
+    }
+    // TJA charts have online boards only on a server with TJA boards.
+    if state.board_online && state.has_online_board(&state.library[i]) {
+        let board = state.online_board(hash, relax).cloned();
+        let total = board
+            .as_ref()
+            .and_then(|b| b.as_ref().ok())
+            .map_or(0, Vec::len);
+        state.board_max = total.saturating_sub(fits);
+        state.board_scroll = state.board_scroll.min(state.board_max);
+        draw_online_leaderboard(
+            canvas,
+            [x, top],
+            pw,
+            board.as_ref(),
+            &state.cfg.online_user,
+            fits,
+            state.board_scroll,
+            relax,
+        );
+        state.online_leaderboard = match board {
+            Some(Ok(rows)) => rows
+                .into_iter()
+                .skip(state.board_scroll)
+                .take(fits)
+                .collect(),
+            _ => Vec::new(),
+        };
+    } else {
+        let all = scores::top(&state.scores, hash, usize::MAX, relax);
+        state.board_max = all.len().saturating_sub(fits);
+        state.board_scroll = state.board_scroll.min(state.board_max);
+        let rows: Vec<&scores::ScoreRow> = all
+            .iter()
+            .skip(state.board_scroll)
+            .take(fits)
+            .copied()
+            .collect();
+        state.leaderboard = rows.iter().map(|r| r.file.clone()).collect();
+        draw_leaderboard(
+            canvas,
+            x,
+            top,
+            pw,
+            &rows,
+            state.board_scroll,
+            all.len(),
+            relax,
+        );
+    }
+    Some([x, top + BOARD_HEAD, pw + 18.0, fits as f32 * BOARD_ROW])
 }
 
 /// The routes behind song select past the menu's own (and those too, `base`) in the frame at

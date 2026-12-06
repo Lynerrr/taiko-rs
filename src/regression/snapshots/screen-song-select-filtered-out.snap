@@ -14,14 +14,15 @@ text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text  174,61   search...
-text   35,63   Ranked
-text   93,63   not played
+text   34,61   search...
+text  226,63   Collections
 text  318,63   Sort: artist +2
 text  434,63   Mods
-text   75,64   x
-text  157,64   x
 text  721,71   Leaderboard >
+text   29,87   Ranked
+text   87,87   not played
+text   69,88   x
+text  151,88   x
 text  174,200  No maps match.
 text   57,222  Ctrl+Backspace clears the search and filters
 text  641,421  Play
@@ -32,9 +33,10 @@ hit   344,20    105x22   Tab(2)
 hit   457,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
 hit   308,56    110x20   SortList
-hit    24,54    278x24   TextField
-hit    30,58     54x16   LensToken(Status)
-hit    88,58     78x16   LensToken(Unplayed)
+hit   216,56     86x20   CollectionPick
+hit    24,54    186x24   TextField
+hit    24,82     54x16   LensToken(Status)
+hit    82,82     78x16   LensToken(Unplayed)
 hit   709,64    102x20   BoardPage
 hit   480,414   350x22   Key(Enter)
 hit   472,221     8x48   SplitList

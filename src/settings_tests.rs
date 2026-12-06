@@ -442,6 +442,7 @@ fn on_a_map_with_a_skin(s: &mut State) -> std::path::PathBuf {
         .unwrap();
     s.library[i].path = dir.join("map.osu");
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         previous: None,
         row: s.select.cursor(),
         header: true,
@@ -476,6 +477,7 @@ fn a_maps_skin_is_turned_off_and_back_on_from_its_menu() {
     assert_eq!(s.skin_map, None);
 
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         previous: None,
         row: s.select.cursor(),
         header: false,
@@ -519,6 +521,7 @@ fn a_map_without_a_skin_offers_no_switch() {
     let row = s.select.cursor();
     assert!(!s.menu_has_skin(row));
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         previous: None,
         row,
         header: true,
@@ -541,6 +544,7 @@ fn beatmap_skins_stay_off_after_a_restart() {
 fn the_screen_glitches_between_menus_only_and_only_with_the_setting_on() {
     let mut s = layout_tests::state();
     s.cfg.animations = true;
+    s.cfg.menu_glitch = true;
     s.play_when_scanned = false;
     let at = Instant::now();
     let glitch = |s: &mut State, ms: u64| {
@@ -570,11 +574,11 @@ fn the_screen_glitches_between_menus_only_and_only_with_the_setting_on() {
 }
 
 #[test]
-fn the_menu_glitch_setting_stays_off_after_a_restart() {
+fn the_menu_glitch_setting_is_kept_after_a_restart() {
     let mut cfg = config::Config::default();
-    assert!(cfg.menu_glitch);
-    // A config from before the setting has it on too.
-    assert!(config::Config::parse_text("animations = true\n").menu_glitch);
+    assert!(!cfg.menu_glitch, "off on fresh settings");
+    cfg.menu_glitch = true;
+    assert!(config::Config::parse_text(&cfg.to_text()).menu_glitch);
     cfg.menu_glitch = false;
     assert!(!config::Config::parse_text(&cfg.to_text()).menu_glitch);
 }
@@ -637,6 +641,7 @@ fn a_songs_menu_likes_it() {
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     s.scene = SongSelect::scene();
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         previous: None,
         row: s.select.cursor(),
         header: true,
@@ -750,6 +755,64 @@ fn a_watched_play_is_watched_to_its_end_before_the_view_waits_for_the_next() {
         panic!("still watching")
     };
     assert!(v.game.is_none() && v.play.is_some() && v.next.is_none() && v.ending.is_none());
+}
+
+/// The visual offset makes up for the viewer's own screen, so it moves the notes of a friend
+/// being watched or a player spectated just as it does those of their own play.
+#[test]
+fn a_watched_or_spectated_play_is_drawn_with_the_viewers_visual_offset() {
+    let mut s = layout_tests::state();
+    s.cfg.visual_offset_ms = 40.0;
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let game = || {
+        let map = beatmap::calibration_map(500.0, 0, 64);
+        let track = Arc::new(Track {
+            samples: Vec::new(),
+            rate: 1.0,
+            stream: None,
+        });
+        Box::new(Play::new(Game::new(map, track, None)))
+    };
+    let mut v = WatchView::new("bob".into());
+    v.play = Some(watched_play());
+    v.game = Some(game());
+    v.clock = (1_000.0, Instant::now(), false);
+    s.scene = crate::screens::watch::Watch::scene(Box::new(v));
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let watched = s
+        .scene
+        .screen_as::<crate::screens::watch::Watch>()
+        .and_then(|w| w.view.game.as_ref())
+        .map(|g| g.view.visual_offset);
+    assert_eq!(watched, Some(s.visual_offset()), "watching a friend");
+    assert_ne!(watched, Some(0.0));
+
+    s.mp = Some(layout_tests::session(false));
+    s.scene = screens::spectate::Spectate::scene(Box::new(SpectateView {
+        rx: Job::idle(),
+        loaded: None,
+        start: Instant::now(),
+        from: None,
+        rate: 1.0,
+        mods: Mods::NONE,
+        map: watched_play().map,
+        players: vec![(1, "a".into())],
+        games: vec![(1, game())],
+        focus: Some(0),
+        pending: std::collections::HashMap::new(),
+        skipped: std::collections::HashSet::new(),
+        skip_done: false,
+        zones: Vec::new(),
+        zones_at: None,
+        ended: None,
+    }));
+    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
+    let spectated = s
+        .scene
+        .screen_as::<screens::spectate::Spectate>()
+        .and_then(|sp| sp.view.games.first())
+        .map(|(_, g)| g.view.visual_offset);
+    assert_eq!(spectated, Some(s.visual_offset()), "spectating a room");
 }
 
 #[test]
@@ -954,38 +1017,41 @@ fn the_guide_counts_as_seen_once_closed_and_old_configs_havent_seen_it() {
         "a config without the line: not seen"
     );
     let mut s = layout_tests::state();
-    s.guide.read[guide::OFFSET_PAGE] = true;
-    s.guide.page = Some(2);
+    s.guide.page = Some(guide::OFFSET_PAGE);
+    s.tick_guide();
     s.guide_action(guide::Action::Next);
     assert!(!s.cfg.guide_seen, "still reading");
     s.guide_action(guide::Action::Close);
     assert!(s.cfg.guide_seen);
 }
 
-/// As if the page has been up for `ms`.
-fn guide_up_for(s: &mut State, ms: u64) {
-    s.guide.shown = s
-        .guide
-        .page
-        .map(|p| (p, Instant::now() - Duration::from_millis(ms)));
-    s.tick_guide();
-}
-
+/// A first start's guide is short: the drum, the offset and finding a song, and nothing holds a
+/// new player on a page. Skipping from the first page still shows the offset's once.
 #[test]
-fn a_new_player_cant_leave_the_guide_without_reading_it() {
+fn a_new_players_guide_is_short_and_never_holds_them() {
     let key = |s: &mut State, code| s.key_inner(code, false, None, Instant::now(), None);
+    let mut s = layout_tests::state();
+    assert!(!s.cfg.guide_seen);
+    s.guide.page = Some(0);
+    s.tick_guide();
+    let mut seen = vec![0];
+    while let Some(page) = s.guide.page {
+        key(&mut s, KeyCode::Enter);
+        s.tick_guide();
+        match s.guide.page {
+            Some(next) => {
+                assert_ne!(next, page, "Enter moves on at once");
+                seen.push(next);
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen, guide::ONBOARDING, "the short guide's pages");
+    assert!(s.cfg.guide_seen);
+
     let mut s = layout_tests::state();
     s.guide.page = Some(0);
     s.tick_guide();
-    for code in [KeyCode::Escape, KeyCode::Enter] {
-        key(&mut s, code);
-        assert_eq!(s.guide.page, Some(0), "{code:?} waits");
-    }
-    s.guide_action(guide::Action::Page(3));
-    assert_eq!(s.guide.page, Some(0), "so do the dots");
-    assert!(!s.cfg.guide_seen);
-
-    guide_up_for(&mut s, 5000);
     key(&mut s, KeyCode::Escape);
     assert_eq!(
         s.guide.page,
@@ -994,32 +1060,24 @@ fn a_new_player_cant_leave_the_guide_without_reading_it() {
     );
     s.tick_guide();
     key(&mut s, KeyCode::Escape);
-    assert_eq!(s.guide.page, Some(guide::OFFSET_PAGE), "and it waits too");
-    key(&mut s, KeyCode::ArrowLeft);
-    assert_eq!(s.guide.page, Some(0), "going back is free");
-    key(&mut s, KeyCode::Enter);
-    assert_eq!(
-        s.guide.page,
-        Some(guide::OFFSET_PAGE),
-        "a page already read doesn't wait again"
-    );
-
-    guide_up_for(&mut s, 5000);
-    key(&mut s, KeyCode::Escape);
-    assert_eq!(s.guide.page, None);
+    assert_eq!(s.guide.page, None, "and then it goes, at once");
     assert!(s.cfg.guide_seen);
+
+    // The dots are the short guide's.
+    let mut s = layout_tests::state();
+    s.guide.page = Some(0);
+    s.guide_action(guide::Action::Page(2));
+    assert_eq!(s.guide.page, Some(guide::ONBOARDING[2]));
 }
 
 #[test]
-fn the_guide_can_calibrate_straight_away_and_doesnt_wait_when_seen_before() {
+fn the_guide_can_calibrate_straight_away_and_comes_back_to_the_next_page() {
     let mut s = layout_tests::state();
     s.guide.page = Some(guide::OFFSET_PAGE);
     s.tick_guide();
     s.guide_action(guide::Action::Calibrate);
-    assert_eq!(
-        s.guide.page, None,
-        "the hold is on leaving, not on calibrating"
-    );
+    assert_eq!(s.guide.page, None);
+    assert_eq!(s.guide.after, Some(guide::ONBOARDING[2]));
 
     let mut s = layout_tests::state();
     s.cfg.guide_seen = true;
@@ -1030,13 +1088,13 @@ fn the_guide_can_calibrate_straight_away_and_doesnt_wait_when_seen_before() {
 }
 
 #[test]
-fn the_clock_of_the_guide_waits_for_the_splash() {
+fn a_guide_page_under_the_splash_isnt_read_yet() {
     let mut s = layout_tests::state();
     s.guide.page = Some(0);
     s.splash = splash::Splash::new(Some(48000), true, false);
     assert!(s.splash.is_some());
     s.tick_guide();
-    assert_eq!(s.guide.shown, None);
+    assert!(!s.guide.read[0]);
 }
 
 #[test]
@@ -1078,7 +1136,7 @@ fn calibrating_from_the_guide_comes_back_to_it() {
     s.guide.page = Some(guide::OFFSET_PAGE);
     s.guide_action(guide::Action::Calibrate);
     assert_eq!(s.guide.page, None);
-    assert_eq!(s.guide.after, Some(guide::OFFSET_PAGE + 1));
+    assert_eq!(s.guide.after, Some(guide::ONBOARDING[2]));
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert!(
         s.scene
@@ -1089,7 +1147,7 @@ fn calibrating_from_the_guide_comes_back_to_it() {
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert_eq!(
         s.guide.page,
-        Some(guide::OFFSET_PAGE + 1),
+        Some(guide::ONBOARDING[2]),
         "back on the next page"
     );
 }
@@ -1103,6 +1161,13 @@ fn typed_numbers_take_units_and_commas() {
     assert_eq!(parse_number("unlimited"), Some(0.0));
     assert_eq!(parse_number("fast"), None);
     assert_eq!(parse_number(""), None);
+}
+
+#[test]
+fn localized_off_words_are_accepted_in_numeric_settings() {
+    for off in ["off", " ВЫКЛ ", "нет", "オフ"] {
+        assert_eq!(parse_number(off), Some(0.0), "{off}");
+    }
 }
 
 #[test]
@@ -1780,6 +1845,7 @@ fn sets_loved_on_the_server_count_as_loved() {
     s.select.filter.clear();
     s.select.refilter(&s.library);
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         previous: None,
         row: 0,
         header: false,
@@ -2186,8 +2252,10 @@ fn the_leaderboard_scrolls_with_the_wheel() {
     assert_eq!(s.board_scroll, 0);
 }
 
+/// Everything on the results is on one screen: the wheel, the arrows and the page keys move
+/// nothing, and no button scrolls; the way back and Retry are on screen.
 #[test]
-fn the_results_scroll_down_to_the_pp_and_back() {
+fn the_results_fit_on_one_screen_with_nothing_to_scroll() {
     let mut s = select_with_scores();
     let mut r = ui::Results::new(
         "map".into(),
@@ -2198,36 +2266,47 @@ fn the_results_scroll_down_to_the_pp_and_back() {
         game::Windows::new(5.0),
     );
     r.no_pp = Some("no pp here");
+    r.shown = Instant::now() - Duration::from_secs(10);
     s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
-    let scroll = |s: &State| match s
-        .scene
-        .screen_as::<crate::screens::results::ResultsScreen>()
-    {
-        Some(r) => r.results.scroll_to,
-        _ => panic!("left the results"),
+    let hits = |s: &mut State| {
+        let mut c = Canvas::default();
+        s.build_frame(&mut c, Instant::now(), 853.3);
+        assert!(
+            s.scene
+                .screen_is::<crate::screens::results::ResultsScreen>(),
+            "left the results"
+        );
+        s.hits.iter().map(|h| (h.hit, h.rect)).collect::<Vec<_>>()
     };
-    // One notch takes it all the way, either way.
-    s.wheel(-1);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL);
-    s.wheel(-5);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL, "no further than the pp");
-    s.wheel(1);
-    assert_eq!(scroll(&s), 0.0);
-    s.key(KeyCode::ArrowDown, false, None, Instant::now(), None);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL);
-    s.key(KeyCode::Home, false, None, Instant::now(), None);
-    assert_eq!(scroll(&s), 0.0);
-    // The hint under the buttons goes there too.
-    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    s.click(crate::hit::Hit::Key(KeyCode::PageDown), None);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL);
-    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    assert!(
-        s.hits
+    let before = hits(&mut s);
+    for key in [KeyCode::Escape, KeyCode::Enter] {
+        let (_, [x, y, w, h]) = *before
             .iter()
-            .any(|h| h.hit == crate::hit::Hit::Key(KeyCode::PageUp)),
-        "and back up"
-    );
+            .find(|h| h.0 == crate::hit::Hit::Key(key))
+            .unwrap_or_else(|| panic!("no {key:?} button"));
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 853.3 && y + h <= 480.0,
+            "{key:?} off screen"
+        );
+    }
+    for scroll in [KeyCode::PageDown, KeyCode::PageUp] {
+        assert!(
+            !before.iter().any(|h| h.0 == crate::hit::Hit::Key(scroll)),
+            "a {scroll:?} button"
+        );
+    }
+    s.wheel(-1);
+    assert_eq!(hits(&mut s), before, "the wheel moved something");
+    s.wheel(3);
+    for key in [
+        KeyCode::ArrowDown,
+        KeyCode::PageDown,
+        KeyCode::End,
+        KeyCode::Home,
+    ] {
+        s.key(key, false, None, Instant::now(), None);
+    }
+    assert_eq!(hits(&mut s), before, "a key moved something");
 }
 
 #[test]
@@ -2236,7 +2315,7 @@ fn one_click_on_a_main_menu_note_opens_it() {
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     s.scene = SongSelect::scene();
     s.main_menu = Some(menu::Menu::new());
-    s.click(crate::hit::Hit::MenuItem(6), None);
+    s.click(crate::hit::Hit::MenuItem(5), None);
     let m = s.main_menu.as_ref().unwrap();
     assert_eq!(m.current(), menu::Item::Settings);
     assert!(m.is_leaving(), "no second click at the circle needed");
@@ -2748,7 +2827,8 @@ fn a_screen_opened_from_the_main_menu_fades_in() {
     assert_eq!(frame_off(&mut s), None);
     // Exit only asks, over the menu: nothing fades.
     s.close_settings();
-    s.menu_open(menu::Item::Exit);
+    s.click(crate::hit::Hit::MenuExit, None);
+    assert!(s.quit_asked);
     assert_eq!(s.screen_fade, None);
 }
 
@@ -2761,10 +2841,10 @@ fn pointing_at_a_main_menu_note_selects_it() {
     s.main_menu = Some(menu::Menu::new());
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     assert!(s.on_menu());
-    // Along the panel's middle, the first spot on Medals.
+    // Along the panel's middle, the first spot on Download.
     let medals = menu::ITEMS
         .iter()
-        .position(|&i| i == menu::Item::Medals)
+        .position(|&i| i == menu::Item::Download)
         .unwrap();
     let y = 240.0 - 30.0;
     let x = (0..853)
@@ -2772,7 +2852,10 @@ fn pointing_at_a_main_menu_note_selects_it() {
         .find(|&x| s.hit_at(x, y) == Some(crate::hit::Hit::MenuItem(medals)))
         .expect("a note there");
     point(&mut s, x + 20.0, y);
-    assert_eq!(s.main_menu.as_ref().unwrap().current(), menu::Item::Medals);
+    assert_eq!(
+        s.main_menu.as_ref().unwrap().current(),
+        menu::Item::Download
+    );
     // The keys move on from it, and a pointer left where it is doesn't take it back.
     s.menu_step(1);
     let (mx, my) = s.mouse;

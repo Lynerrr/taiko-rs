@@ -1,6 +1,6 @@
 //! A running log of what the audio clock says, to find out why a player's offset moves over a
-//! session: dev builds on Windows (or TAIKO_AUDIO_LOG=1 on any build), in audio-log.txt in the
-//! config folder. One line every 2 s, and one for each play, offset change and calibration.
+//! session: dev builds on Windows (or when TAIKO_AUDIO_LOG is set), in audio-log.txt in the
+//! data folder. One line every 2 s, and one for each play, offset change and calibration.
 //!
 //! TAIKO_AUDIO_STALL=N also holds up the audio callback for 60 ms every N seconds: it makes the
 //! engine run dry on purpose, to see what the device position does through it.

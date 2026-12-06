@@ -48,16 +48,35 @@ pub fn shot_jpeg(w: u32, h: u32, rgb: Vec<u8>) -> Result<Vec<u8>, String> {
     Err("that screenshot is too big to send".into())
 }
 
+const SHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn agent(timeout: std::time::Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into()
+}
+
 /// Uploads a JPEG with the game's `token`; the id it's known by now.
 pub fn upload_shot(token: &str, jpeg: Vec<u8>) -> Result<u128, String> {
-    crate::offline::internet()?;
-    let reply = ureq::post(format!("{WEBSITE}/shot"))
+    upload_shot_to(&format!("{WEBSITE}/shot"), token, &jpeg, SHOT_TIMEOUT)
+}
+
+pub(crate) fn upload_shot_to(
+    url: &str,
+    token: &str,
+    jpeg: &[u8],
+    timeout: std::time::Duration,
+) -> Result<u128, String> {
+    crate::offline::url(url)?;
+    let reply = agent(timeout)
+        .post(url)
         .config()
         .http_status_as_error(false)
         .build()
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "image/jpeg")
-        .send(&jpeg[..]);
+        .send(jpeg);
     let mut reply = reply.map_err(|e| e.to_string())?;
     let ok = reply.status().is_success();
     let text = reply
@@ -75,9 +94,13 @@ pub type Pixels = (u32, u32, Vec<u8>);
 
 /// Fetches a screenshot.
 pub fn fetch_shot(id: u128) -> Result<Pixels, String> {
-    crate::offline::internet()?;
+    fetch_shot_from(&shot_url(id), SHOT_TIMEOUT)
+}
+
+pub(crate) fn fetch_shot_from(url: &str, timeout: std::time::Duration) -> Result<Pixels, String> {
+    crate::offline::url(url)?;
     use std::io::Read;
-    let mut reply = ureq::get(shot_url(id)).call().map_err(|e| e.to_string())?;
+    let mut reply = agent(timeout).get(url).call().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     reply
         .body_mut()

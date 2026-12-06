@@ -94,7 +94,7 @@ impl From<crate::game::Sound> for Sfx {
 /// One sound per `Sfx`.
 pub type Sounds = [Arc<[f32]>; 14];
 
-enum Cmd {
+pub(crate) enum Cmd {
     /// `base`: the song frame the track's first sample belongs at (a partial decode).
     Play {
         track: Arc<Track>,
@@ -352,7 +352,8 @@ fn open_output_stream(
             stamp.clone(),
             volume.clone(),
             callbacks.clone(),
-            config.sample_rate,
+            // Prepared music, hitsounds and the game clock still use the original rate.
+            preferred_rate.unwrap_or(config.sample_rate),
             channels,
             initial,
         );
@@ -422,9 +423,10 @@ pub struct Engine {
     recovery: StreamRecovery,
     buffer_frames: u32,
     stamp: Arc<Mutex<Stamp>>,
-    /// The last Play / Seek sent.
+    /// The last change invalidating the callback's clock stamp.
     epoch: AtomicU64,
     volume: Arc<[AtomicU32; 3]>,
+    /// The sample rate of prepared audio and the game clock, kept across device changes.
     pub rate: u32,
     pub description: String,
     #[cfg(test)]
@@ -512,6 +514,13 @@ impl Engine {
     }
 
     #[cfg(test)]
+    pub(crate) fn commands_for_tests(&self) -> Receiver<Cmd> {
+        let (tx, rx) = mpsc::channel();
+        *self.commands.lock().unwrap() = tx;
+        rx
+    }
+
+    #[cfg(test)]
     pub(crate) fn stamp_for_tests(&self, now: Instant, ms: f64) {
         let mut stamp = self.stamp.lock().unwrap();
         stamp.playing = true;
@@ -586,7 +595,6 @@ impl Engine {
                 self.stream = Some(opened.stream);
                 self.stream_broken = opened.broken;
                 self.callback_count = opened.callbacks;
-                self.rate = opened.rate;
                 self.description = opened.description;
                 self.recovery.on_rebuild_succeeded();
                 eprintln!(
@@ -663,13 +671,16 @@ impl Engine {
     }
 
     pub fn stop(&self) {
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
             p.track = None;
             p.looping = false;
             p.paused = false;
+            p.epoch = epoch;
         }
         self.send(Cmd::Stop);
+        self.send(Cmd::Epoch(epoch));
     }
 
     /// The next song played fades in over `in_ms` while the one playing now fades out over
@@ -787,10 +798,13 @@ fn build<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
+    let output_rate = config.sample_rate;
     device
         .build_output_stream(
             config,
-            move |out: &mut [T], callback: &OutputCallbackInfo| mixer.render(out, callback),
+            move |out: &mut [T], callback: &OutputCallbackInfo| {
+                mixer.render(out, callback, output_rate)
+            },
             move |e| {
                 eprintln!("audio stream error: {e}");
                 if is_fatal_stream_error(e.kind()) {
@@ -895,6 +909,8 @@ struct Mixer {
     callback_count: Arc<AtomicU64>,
     channels: usize,
     rate: u32,
+    output_remainder: u64,
+    output_samples: [(f32, f32); 2],
     steady: SteadyLatency,
     track: Option<Arc<Track>>,
     /// Song frame of the track's first sample.
@@ -967,6 +983,8 @@ impl Mixer {
             callback_count,
             channels,
             rate,
+            output_remainder: 0,
+            output_samples: [(0.0, 0.0); 2],
             steady: SteadyLatency::new(),
             track: initial.and_then(|i| i.track.clone()),
             base: initial.map_or(0, |i| i.base),
@@ -987,6 +1005,12 @@ impl Mixer {
     }
 
     fn apply(&mut self, cmd: Cmd) {
+        if matches!(
+            cmd,
+            Cmd::Play { .. } | Cmd::Seek(_) | Cmd::Stop | Cmd::Pause(_)
+        ) {
+            self.output_samples = [(0.0, 0.0); 2];
+        }
         match cmd {
             Cmd::Play {
                 track,
@@ -1177,6 +1201,7 @@ impl Mixer {
         &mut self,
         out: &mut [T],
         callback: &OutputCallbackInfo,
+        output_rate: u32,
     ) {
         self.callback_count.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
@@ -1188,7 +1213,7 @@ impl Mixer {
         let reported = timestamp.playback.duration_since(timestamp.callback);
         let latency = if cfg!(windows) {
             self.steady
-                .of(reported, out.len() / self.channels, self.rate)
+                .of(reported, out.len() / self.channels, output_rate)
         } else {
             self.steady.callbacks = self.steady.callbacks.saturating_add(1);
             reported
@@ -1210,9 +1235,19 @@ impl Mixer {
             };
         }
 
+        self.mix_into(out, output_rate);
+        if crate::audiolog::STALL.load(Ordering::Relaxed) != 0 {
+            std::thread::sleep(Duration::from_millis(
+                crate::audiolog::STALL.swap(0, Ordering::Relaxed) as u64,
+            ));
+        }
+    }
+
+    fn mix_into<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], output_rate: u32) {
         let channels = self.channels;
         let focus_to = f32::from_bits(self.volume[2].load(Ordering::Relaxed));
-        let secs = (out.len() / channels.max(1)) as f32 / self.rate.max(1) as f32;
+        let output_frames = out.len() / channels;
+        let secs = output_frames as f32 / output_rate as f32;
         self.focus = focus_step(self.focus, focus_to, secs);
         let music_vol = f32::from_bits(self.volume[0].load(Ordering::Relaxed)) * self.focus;
         let fx_vol = f32::from_bits(self.volume[1].load(Ordering::Relaxed)) * self.focus;
@@ -1224,7 +1259,10 @@ impl Mixer {
             let at = self.frame - self.base;
             s.want(at);
             if !self.paused {
-                let n = (out.len() / channels.max(1) * 2).min(self.stream_buf.len());
+                let input_frames = (self.output_remainder
+                    + output_frames as u64 * u64::from(self.rate))
+                    / u64::from(output_rate);
+                let n = (input_frames as usize * 2).min(self.stream_buf.len());
                 streamed_frames = s.read(at.max(0), &mut self.stream_buf[..n]);
                 if at >= 0 && streamed_frames == 0 && (at as usize) < s.frames() {
                     s.stalls.fetch_add(1, Ordering::Relaxed);
@@ -1233,30 +1271,23 @@ impl Mixer {
         }
         let mut frames_read = 0;
         for frame in out.chunks_mut(channels) {
-            if !self.pending.is_empty() {
-                self.start_due();
-            }
-            let (mut l, mut r) = self.mix_music_frame(music_vol, &mut frames_read, streamed_frames);
-            for v in &mut self.voices {
-                let buf = &self.sounds[v.sound as usize];
-                let fade = if v.fade == 0 {
-                    1.0
-                } else {
-                    v.fade as f32 / CHOKE_FRAMES as f32
-                };
-                if let Some(s) = buf.get(v.pos) {
-                    l += s * fx_vol * v.volume * fade;
-                    r += s * fx_vol * v.volume * fade;
+            let (l, r) = if output_rate == self.rate {
+                self.mix_frame(music_vol, fx_vol, &mut frames_read, streamed_frames)
+            } else {
+                self.output_remainder += u64::from(self.rate);
+                while self.output_remainder >= u64::from(output_rate) {
+                    self.output_remainder -= u64::from(output_rate);
+                    let mixed =
+                        self.mix_frame(music_vol, fx_vol, &mut frames_read, streamed_frames);
+                    self.output_samples = [self.output_samples[1], mixed];
                 }
-                v.pos += 1;
-                if v.fade > 0 {
-                    v.fade -= 1;
-                    if v.fade == 0 {
-                        v.pos = buf.len();
-                    }
-                }
-            }
-            let (l, r) = self.limiter.apply(l, r);
+                let [(prev_l, prev_r), (next_l, next_r)] = self.output_samples;
+                let mix = self.output_remainder as f32 / output_rate as f32;
+                (
+                    prev_l + (next_l - prev_l) * mix,
+                    prev_r + (next_r - prev_r) * mix,
+                )
+            };
             match channels {
                 1 => frame[0] = T::from_sample((l + r) * 0.5),
                 _ => {
@@ -1271,11 +1302,39 @@ impl Mixer {
         let sounds = &self.sounds;
         self.voices
             .retain(|v| v.pos < sounds[v.sound as usize].len());
-        if crate::audiolog::STALL.load(Ordering::Relaxed) != 0 {
-            std::thread::sleep(Duration::from_millis(
-                crate::audiolog::STALL.swap(0, Ordering::Relaxed) as u64,
-            ));
+    }
+
+    fn mix_frame(
+        &mut self,
+        music_vol: f32,
+        fx_vol: f32,
+        frames_read: &mut usize,
+        streamed_frames: usize,
+    ) -> (f32, f32) {
+        if !self.pending.is_empty() {
+            self.start_due();
         }
+        let (mut l, mut r) = self.mix_music_frame(music_vol, frames_read, streamed_frames);
+        for v in &mut self.voices {
+            let buf = &self.sounds[v.sound as usize];
+            let fade = if v.fade == 0 {
+                1.0
+            } else {
+                v.fade as f32 / CHOKE_FRAMES as f32
+            };
+            if let Some(s) = buf.get(v.pos) {
+                l += s * fx_vol * v.volume * fade;
+                r += s * fx_vol * v.volume * fade;
+            }
+            v.pos += 1;
+            if v.fade > 0 {
+                v.fade -= 1;
+                if v.fade == 0 {
+                    v.pos = buf.len();
+                }
+            }
+        }
+        self.limiter.apply(l, r)
     }
 }
 
@@ -1738,6 +1797,45 @@ mod tests {
             looping: false,
         });
         assert_eq!(mixer.mix_music_frame(1.0, &mut 0, 0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_different_device_rate_keeps_music_and_hits_on_the_same_clock() {
+        let mut mixer = mixer();
+        mixer.volume[0].store(1.0f32.to_bits(), Ordering::Relaxed);
+        mixer.volume[1].store(1.0f32.to_bits(), Ordering::Relaxed);
+        mixer.volume[2].store(1.0f32.to_bits(), Ordering::Relaxed);
+        mixer.sounds = Arc::new(std::array::from_fn(|_| Arc::from([0.2; 240])));
+        let mut track = Track {
+            samples: vec![0.0; 960],
+            rate: 1.0,
+            stream: None,
+        };
+        track.samples[240 * 2..].fill(0.3);
+        mixer.apply(Cmd::Play {
+            track: Arc::new(track),
+            start_frame: 0,
+            base: 0,
+            looping: false,
+        });
+        mixer.apply(Cmd::SfxAt(240, Sfx::Don, 1.0));
+        let mut out = [0.0f32; 960 * 2];
+        mixer.mix_into(&mut out[..758], 96_000);
+        mixer.mix_into(&mut out[758..], 96_000);
+        assert_eq!(mixer.frame, 480, "the device and game cover the same time");
+        assert_eq!(out[479 * 2], 0.0, "no audio before the beat");
+        assert_eq!(out[483 * 2], 0.5, "music and the hitsound start together");
+    }
+
+    #[test]
+    fn stopped_engine_ignores_the_previous_callbacks_clock_stamp() {
+        let engine = Engine::silent_for_tests(48_000);
+        let now = Instant::now();
+        engine.play(silence(48_000), 0.0);
+        engine.stamp_for_tests(now, 500.0);
+        assert_eq!(engine.position_ms(now), Some(500.0));
+        engine.stop();
+        assert_eq!(engine.position_ms(now), None);
     }
 
     #[test]

@@ -668,7 +668,7 @@ pub(super) struct App {
     /// The window takes input methods (Japanese, ...): only while text is being typed, so a
     /// song's keys never wait on one.
     #[cfg(not(target_os = "android"))]
-    pub(super) ime: bool,
+    pub(super) ime_area: Option<[f64; 4]>,
     /// Kept to make a surface for each new window (Android, after coming back from the background).
     pub(super) instance: Option<wgpu::Instance>,
     pub(super) render_thread: Option<JoinHandle<()>>,
@@ -740,6 +740,11 @@ impl App {
             }
             WindowEvent::Ime(ime) => {
                 let mut s = lock(&self.state);
+                #[cfg(not(target_os = "android"))]
+                if s.ime_cursor_area().is_none() {
+                    s.ime_preedit.clear();
+                    return;
+                }
                 match ime {
                     winit::event::Ime::Preedit(text, _) => s.ime_preedit = text,
                     winit::event::Ime::Commit(text) => {
@@ -839,25 +844,7 @@ impl App {
             }
             WindowEvent::CursorLeft { .. } => lock(&self.state).mouse_left(),
             WindowEvent::Focused(false) => {
-                // Losing focus mid-song (alt-tab, notification) pauses instead of failing the map.
-                let mut guard = lock(&self.state);
-                let s = &mut *guard;
-                s.focused = false;
-                s.apply_volume();
-                // A word left half composed is dropped with the focus: kept, it would hold every
-                // key for the input method (`ime_has_key`) after coming back.
-                s.ime_preedit.clear();
-                // Releases (keys, buttons, Alt) happen in the other window: nothing stays held.
-                s.retry_hold = None;
-                s.input_drag = false;
-                s.cancel_restart();
-                s.right_scroll = false;
-                s.modifiers_alt = false;
-                if let (true, Some(game), false) =
-                    (s.scene.is_play(), s.play.as_deref_mut(), s.auto)
-                {
-                    game.pause(sound(&s.audio));
-                }
+                lock(&self.state).focus_lost();
             }
             _ => {}
         }
@@ -914,22 +901,22 @@ impl App {
     fn update_ime(&mut self) {
         let Some(window) = &self.window else { return };
         let mut s = lock(&self.state);
-        let want = s.takes_text() && !s.quit_asked && s.splash.is_none();
-        if want != self.ime {
-            self.ime = want;
-            window.set_ime_allowed(want);
-            if want {
-                // Its candidates go by where the composed text is shown (`ime_preedit`).
-                let scale = window.inner_size().height as f64 / render::VIRTUAL_HEIGHT as f64;
-                let x = window.inner_size().width as f64 / 2.0;
-                window.set_ime_cursor_area(
-                    winit::dpi::PhysicalPosition::new(x, 344.0 * scale),
-                    winit::dpi::PhysicalSize::new(1.0, 24.0 * scale),
-                );
-            } else {
-                s.ime_preedit.clear();
-            }
+        let area = s.ime_cursor_area();
+        if area.is_some() != self.ime_area.is_some() {
+            window.set_ime_allowed(area.is_some());
         }
+        if area != self.ime_area
+            && let Some([x, y, width, height]) = area
+        {
+            window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x, y),
+                winit::dpi::PhysicalSize::new(width, height),
+            );
+        }
+        if area.is_none() {
+            s.ime_preedit.clear();
+        }
+        self.ime_area = area;
     }
 
     /// A window size picked in settings: out of fullscreen if need be, then that size.
@@ -1295,6 +1282,8 @@ impl State {
             pictures: pictures::Pictures::default(),
             card_pictures: crate::card_pictures::CardPictures::default(),
             admin: false,
+            nominator: false,
+            staff_mode: false,
             crash,
             crash_sent,
             cfg,
@@ -1395,7 +1384,6 @@ impl State {
             pp_backfill_started: false,
             submits: Vec::new(),
             score_outbox: score_outbox::Outbox::load(),
-            resending: Default::default(),
             resend_at: Instant::now(),
             submit_keys: false,
             tja_boards: false,
@@ -1458,6 +1446,10 @@ impl State {
             bg_changed: None,
             sprites_upload: None,
             skin_loader: None,
+            skin_names_job: Job::idle(),
+            skin_names: Vec::new(),
+            skin_choice_step: 0,
+            skin_preview_pending: false,
             skin_key: None,
             skin_map: None,
             skin_map_seen: None,
@@ -1519,6 +1511,7 @@ impl State {
             quit_asked: false,
             support: None,
             quit_asked_at: None,
+            confirm: None,
             screenshot_due: false,
             smooth: std::env::var_os("TAIKO_STATS")
                 .is_some()
@@ -1530,6 +1523,7 @@ impl State {
             want_size: None,
             touch_used: false,
             touch_drum_key: false,
+            pad_drum: None,
             touch_mouse: None,
             touch_flash: [None; 4],
             surface_swap: None,

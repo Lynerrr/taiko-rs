@@ -171,6 +171,7 @@ fn only_an_admin_marks_maps_epic_and_the_server_hears_it() {
     let (mut s, _songs, mut now, i) = client("epic-menu");
     let open_menu = |s: &mut State| {
         s.select.menu = Some(ui::SongMenu {
+            cursor: None,
             previous: None,
             row: s.select.cursor(),
             header: false,
@@ -240,6 +241,15 @@ fn only_an_admin_marks_maps_epic_and_the_server_hears_it() {
 
     let k = row[0].0;
     s.click(Hit::SongMenu(k), None);
+    // Asked first, naming the difficulty.
+    let asked = s.confirm.as_ref().map(|m| m.target.clone());
+    assert_eq!(asked, Some(s.library[i].shown_label()));
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "nothing before it's confirmed"
+    );
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Enter, now);
     assert!(wait_for(&mut s, &mut now, |s| s.epic_call.is_idle()));
     match heard.lock().unwrap().as_slice() {
         [

@@ -49,12 +49,19 @@ fn the_pads_do_not_play_a_window_in_the_background() {
 }
 
 #[test]
-fn a_drum_without_a_key_ignores_its_pad_button() {
+fn an_unbound_keyboard_key_does_not_disable_the_matching_pad_drum() {
     let mut s = crate::settings_tests::in_a_song(false);
+    s.cfg.keys[0] = config::NO_KEY;
     s.cfg.keys[1] = config::NO_KEY;
+    s.cfg.preset_keys = [keys::Chord::plain(config::NO_KEY); 2];
     let before = s.game().unwrap().presses();
     s.pad_button(L2, true, Instant::now(), None);
-    assert_eq!(s.game().unwrap().presses(), before);
+    let after = s.game().unwrap().presses();
+    assert_ne!(after[1], before[1], "L2 still plays the left centre");
+    assert_eq!(
+        after[0], before[0],
+        "the other unbound drum receives no press"
+    );
 }
 
 #[test]

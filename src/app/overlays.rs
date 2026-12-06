@@ -1,6 +1,4 @@
-//! What is over the screen and takes the keyboard before it: the layers a key walks top-down
-//! until one takes it. Each layer says whether it took the key; the first that does ends the
-//! key's way, so a layer never has to ask whether one above it is open.
+//! Overlays draw back to front and take input front to back.
 
 use crate::*;
 
@@ -16,6 +14,8 @@ pub(crate) enum Layer {
     Crash,
     /// What the main menu's heart says before it opens Boosty.
     Support,
+    /// The question before a moderation action.
+    Confirm,
     /// The splash: any key skips it.
     Splash,
     /// The guide's page asking for a drum key.
@@ -49,22 +49,21 @@ pub(crate) enum Layer {
     ModSelect,
 }
 
-/// Over everything: before a key counts for the play (its offset is brought up to date after
-/// these).
-pub(crate) const OVER_EVERYTHING: [Layer; 4] =
-    [Layer::Shot, Layer::Quit, Layer::Crash, Layer::Support];
-
-/// Over the screens, top first.
-pub(crate) const OVER_SCREENS: [Layer; 15] = [
+const LAYERS: [Layer; 20] = [
+    Layer::Shot,
     Layer::Splash,
-    Layer::GuideBinding,
-    Layer::Guide,
-    Layer::WindowKeys,
+    Layer::Quit,
+    Layer::Crash,
+    Layer::Support,
+    Layer::Confirm,
     Layer::Terms,
     Layer::Changelog,
     Layer::Unlock,
     Layer::Medals,
     Layer::Profile,
+    Layer::GuideBinding,
+    Layer::Guide,
+    Layer::WindowKeys,
     Layer::Clipboard,
     Layer::Social,
     Layer::Customization,
@@ -73,53 +72,190 @@ pub(crate) const OVER_SCREENS: [Layer; 15] = [
     Layer::ModSelect,
 ];
 
-/// The layers the wheel walks, top first, on every screen but the editor's (which take it
-/// before them, unless the friends overlay is open).
-pub(crate) const WHEEL_LAYERS: [Layer; 6] = [
-    Layer::WindowKeys,
-    Layer::Terms,
-    Layer::Changelog,
-    Layer::Medals,
-    Layer::Social,
-    Layer::ModSelect,
-];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrawPass {
+    Mods,
+    Overlays,
+    Top,
+}
 
-/// The layers the left button walks, top first, after the screenshot (over everything) and
-/// what the editors' own drags and the editor take before them.
-pub(crate) const BUTTON_LAYERS: [Layer; 6] = [
-    Layer::Social,
-    Layer::Splash,
-    Layer::Unlock,
-    Layer::Medals,
-    Layer::Profile,
-    Layer::ModSelect,
-];
-
-/// The layers drawn under the toasts, bottom first.
-pub(crate) const DRAW_UNDER_TOASTS: [Layer; 8] = [
-    Layer::WindowKeys,
-    Layer::Social,
-    Layer::Guide,
-    Layer::Profile,
-    Layer::Medals,
-    Layer::Unlock,
-    Layer::Changelog,
-    Layer::Terms,
-];
-
-/// The layers drawn over everything but the splash, bottom first.
-pub(crate) const DRAW_ON_TOP: [Layer; 3] = [Layer::Support, Layer::Crash, Layer::Quit];
+impl Layer {
+    fn draw_pass(self) -> DrawPass {
+        match self {
+            Self::Shot
+            | Self::Splash
+            | Self::Quit
+            | Self::Crash
+            | Self::Support
+            | Self::Confirm => DrawPass::Top,
+            Self::Customization | Self::PresetDeleting | Self::PresetNaming | Self::ModSelect => {
+                DrawPass::Mods
+            }
+            _ => DrawPass::Overlays,
+        }
+    }
+}
 
 impl State {
-    /// Draws `layers`, bottom first.
-    pub(crate) fn draw_layers(&mut self, layers: &[Layer], canvas: &mut Canvas, now: Instant) {
-        for &layer in layers {
+    pub(crate) fn draw_layers(&mut self, pass: DrawPass, canvas: &mut Canvas, now: Instant) {
+        for layer in LAYERS.into_iter().rev().filter(|l| l.draw_pass() == pass) {
             self.draw_layer(layer, canvas, now);
+        }
+    }
+
+    fn draw_mod_layer(&mut self, canvas: &mut Canvas, cur: usize) {
+        canvas.hits.clear();
+        let seed = if self.in_lobby() {
+            self.mp
+                .as_ref()
+                .and_then(|s| s.map.as_ref())
+                .and_then(|m| m.seed)
+                .unwrap_or(self.cfg.random_seed)
+        } else {
+            self.cfg.random_seed
+        };
+        if mobile::active() {
+            self.draw_mobile_mods(canvas, self.shown_mods());
+        } else {
+            ui::draw_mod_select(
+                canvas,
+                self.shown_mods(),
+                self.cfg.favourite_mods,
+                &self.cfg.mod_presets,
+                self.cfg.rate,
+                cur,
+                seed,
+            );
+        }
+    }
+
+    fn draw_mod_customization(&self, canvas: &mut Canvas) {
+        if self.customization_tab().is_none() {
+            return;
+        }
+        canvas.hits.clear();
+        if let Some(input) = &self.random_setup {
+            let w = canvas.width;
+            canvas.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
+            let phone = mobile::active();
+            canvas.text_centered(w / 2.0, 160.0, 14.0, rgba(0xffffff, 1.0), "Random seed");
+            canvas.input(
+                text_input::Field::Random,
+                [w / 2.0 - 180.0, 200.0, 360.0, 14.0],
+                12.0,
+                input,
+                "",
+                rgba(0xffffff, 1.0),
+                false,
+                true,
+            );
+            canvas.text_centered(
+                w / 2.0,
+                234.0,
+                7.0,
+                rgba(0x9a9ab0, 1.0),
+                "Same map + same seed = same colours. Retries keep the seed.",
+            );
+            if phone {
+                // Tapping the number brings up the keyboard.
+                canvas.hit(w / 2.0 - 220.0, 188.0, 440.0, 36.0, hit::Hit::TextField);
+                let (bw, bh, by) = (150.0, 46.0, 280.0);
+                let key = hit::Hit::Key;
+                canvas.button(
+                    w / 2.0 - 235.0,
+                    by,
+                    bw,
+                    bh,
+                    "Apply",
+                    12.0,
+                    key(KeyCode::Enter),
+                    true,
+                );
+                canvas.button(
+                    w / 2.0 - 75.0,
+                    by,
+                    bw,
+                    bh,
+                    "New seed",
+                    12.0,
+                    key(KeyCode::KeyR),
+                    false,
+                );
+                canvas.button(
+                    w / 2.0 + 85.0,
+                    by,
+                    bw,
+                    bh,
+                    "Cancel",
+                    12.0,
+                    key(KeyCode::Escape),
+                    false,
+                );
+            } else {
+                canvas.text_centered(
+                    w / 2.0,
+                    250.0,
+                    7.0,
+                    rgba(0x9a9ab0, 1.0),
+                    "Delete clears   R new seed   Ctrl+C / Ctrl+V copy / paste",
+                );
+                canvas.button(
+                    w / 2.0 - 100.0,
+                    280.0,
+                    90.0,
+                    24.0,
+                    "Apply",
+                    9.0,
+                    hit::Hit::Key(KeyCode::Enter),
+                    true,
+                );
+                canvas.button(
+                    w / 2.0 + 10.0,
+                    280.0,
+                    90.0,
+                    24.0,
+                    "Cancel",
+                    9.0,
+                    hit::Hit::Key(KeyCode::Escape),
+                    false,
+                );
+            }
+        }
+        if let Some(setup) = &self.universe_setup {
+            setup.draw(
+                canvas,
+                &self.cfg.universes,
+                &self.cfg.universe_presets,
+                game::FIRST_FOCUS,
+            );
+        }
+        if let Some(setup) = &self.shapeshift_setup {
+            setup.draw_panel(canvas, &self.cfg.shapeshift, game::rail_outline);
+        }
+        if let Some(setup) = &self.tact_setup {
+            setup.draw_panel(canvas, self.cfg.tact);
+        }
+        if let Some(setup) = &self.od_setup {
+            setup.draw_panel(canvas, self.cfg.od_override);
+        }
+        if let Some(tab) = self.customization_tab() {
+            ui::draw_customization_tabs(canvas, &mods::customizable(self.cfg.mods), tab);
         }
     }
 
     fn draw_layer(&mut self, layer: Layer, canvas: &mut Canvas, now: Instant) {
         match layer {
+            Layer::Shot => self.draw_shot_view(canvas),
+            Layer::Splash if self.splash.is_some() => {
+                let boot = self.boot_log();
+                // Some window managers never report focus.
+                let ready = self.focus_seen || self.started.elapsed() > Duration::from_secs(5);
+                if let Some(s) = &mut self.splash
+                    && !s.draw(canvas, now, self.audio.as_ref(), &boot, ready)
+                {
+                    self.splash = None;
+                }
+            }
             Layer::WindowKeys => {
                 if !self.in_song() {
                     self.volume.hold(now);
@@ -181,15 +317,23 @@ impl State {
             }
             Layer::Guide => {
                 if let Some(page) = self.guide.page.filter(|_| self.splash.is_none()) {
-                    let hold = self
-                        .guide_hold_left()
-                        .map(|left| left.as_secs_f32().ceil() as u32);
-                    guide::draw(canvas, page, self.guide.binding, hold, &self.cfg);
+                    guide::draw(canvas, page, self.guide.binding, &self.cfg);
                 }
             }
             Layer::Profile => {
                 if let Some(p) = &self.profile {
-                    p.draw(canvas);
+                    let own = self
+                        .mp_menu
+                        .account
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(&p.name));
+                    let session = own.then(|| {
+                        (
+                            now.saturating_duration_since(self.started).as_secs_f64(),
+                            self.session_play_ms / 1000.0,
+                        )
+                    });
+                    p.draw(canvas, session);
                 }
             }
             Layer::Medals => {
@@ -220,23 +364,41 @@ impl State {
                 self.draw_support(canvas, now);
             }
             Layer::Quit => self.draw_quit(canvas, now),
+            Layer::Confirm => self.draw_confirm(canvas),
+            Layer::Customization if self.mod_select.is_some() => {
+                self.draw_mod_customization(canvas);
+            }
+            Layer::PresetDeleting if self.mod_select.is_some() => {
+                if let Some(k) = self.preset_deleting
+                    && let Some(preset) = self.cfg.mod_presets.get(k)
+                {
+                    draw_preset_deleting(canvas, k, &preset.name);
+                }
+            }
+            Layer::PresetNaming if self.mod_select.is_some() => {
+                if let Some(name) = &self.preset_naming {
+                    draw_preset_naming(canvas, name);
+                }
+            }
+            Layer::ModSelect => {
+                if let Some(cur) = self.mod_select {
+                    self.draw_mod_layer(canvas, cur);
+                }
+            }
             _ => {}
         }
     }
 }
 
 impl State {
-    /// Walks `layers` top-down with the left button going down (`pressed`) or up; true when
-    /// one took it.
-    pub(crate) fn layers_button(
-        &mut self,
-        layers: &[Layer],
-        pressed: bool,
-        window: Option<&Window>,
-    ) -> bool {
-        layers
-            .iter()
-            .any(|&layer| self.layer_button(layer, pressed, window))
+    pub(crate) fn layers_button(&mut self, pressed: bool, window: Option<&Window>) -> bool {
+        LAYERS
+            .into_iter()
+            .any(|layer| self.layer_button(layer, pressed, window))
+    }
+
+    pub(crate) fn pointer_dialog_open(&self) -> bool {
+        self.quit_asked || self.confirm.is_some() || self.crash_shown() || self.support_shown()
     }
 
     /// Gives the left button to `layer`; true when it took it.
@@ -248,6 +410,45 @@ impl State {
                 }
                 if pressed {
                     self.close_shot();
+                }
+            }
+            Layer::Quit | Layer::Crash | Layer::Support | Layer::Terms | Layer::Changelog => {
+                use KeyCode::*;
+                let (visible, keys): (bool, &[KeyCode]) = match layer {
+                    Layer::Quit => (self.quit_asked, &[KeyY, KeyN]),
+                    Layer::Crash => (self.crash_shown(), &[KeyC, Escape]),
+                    Layer::Support => (self.support_shown(), &[Enter, Escape]),
+                    Layer::Terms => (self.terms_showing(), &[Enter, Escape]),
+                    Layer::Changelog => (self.changelog.is_some(), &[Escape]),
+                    _ => unreachable!(),
+                };
+                if !visible {
+                    return false;
+                }
+                let (x, y) = self.mouse_virtual();
+                if pressed
+                    && let Some(hit::Hit::Key(code)) = self.hit_at(x, y)
+                    && keys.contains(&code)
+                {
+                    self.button_key(code, window);
+                }
+            }
+            Layer::Confirm => {
+                if self.confirm.is_none() {
+                    return false;
+                }
+                let (x, y) = self.mouse_virtual();
+                if pressed && let Some(hit::Hit::Confirm(yes)) = self.hit_at(x, y) {
+                    self.confirm_answer(yes);
+                }
+            }
+            Layer::Guide => {
+                if self.guide.page.is_none() {
+                    return false;
+                }
+                let (x, y) = self.mouse_virtual();
+                if pressed && let Some(hit::Hit::Guide(action)) = self.hit_at(x, y) {
+                    self.click(hit::Hit::Guide(action), window);
                 }
             }
             Layer::Social => {
@@ -373,18 +574,34 @@ impl State {
 }
 
 impl State {
-    /// Walks `layers` top-down with the wheel turned `notches`; true when one took it.
-    pub(crate) fn layers_wheel(&mut self, layers: &[Layer], notches: i32) -> bool {
-        layers.iter().any(|&layer| self.layer_wheel(layer, notches))
+    pub(crate) fn layers_wheel(&mut self, notches: i32) -> bool {
+        LAYERS
+            .into_iter()
+            .any(|layer| self.layer_wheel(layer, notches))
     }
 
     /// Gives the wheel to `layer`; true when it took it.
     fn layer_wheel(&mut self, layer: Layer, notches: i32) -> bool {
         match layer {
+            Layer::Shot => return self.shot_view.is_some(),
+            Layer::Splash => return self.splash.is_some(),
+            Layer::Quit => return self.quit_asked,
+            Layer::Crash => return self.crash_shown(),
+            Layer::Support => return self.support_shown(),
+            Layer::Confirm => return self.confirm.is_some(),
+            Layer::Guide => return self.guide.page.is_some(),
+            Layer::Profile => return self.profile.is_some(),
+            Layer::Unlock => return self.unlock.showing() && !self.in_song(),
+            Layer::Customization => return self.customization_tab().is_some(),
+            Layer::PresetDeleting => return self.preset_deleting.is_some(),
+            Layer::PresetNaming => return self.preset_naming.is_some(),
             // Alt anywhere; with the pointer moved onto one of the volume's notes, also
             // without Alt.
             Layer::WindowKeys => {
-                if !(self.volume.hovering(Instant::now()) || self.modifiers_alt) {
+                let in_editor = !self.social.open
+                    && (self.scene.screen_is::<MapEditor>()
+                        || self.scene.screen_is::<EditorHome>());
+                if !(self.volume.hovering(Instant::now()) || self.modifiers_alt && !in_editor) {
                     return false;
                 }
                 self.turn_volume(notches);
@@ -419,7 +636,9 @@ impl State {
                 if !(vx >= px && vx <= px + pw && vy >= py && vy <= py + ph) {
                     return false;
                 }
-                self.social.wheel(notches, self.mp.is_some());
+                if !self.social.scroll_admin_log(notches, Some((vx, vy))) {
+                    self.social.wheel(notches, self.mp.is_some());
+                }
             }
             Layer::ModSelect => {
                 let Some(cur) = self.mod_select.filter(|_| !self.modifiers_alt) else {
@@ -432,19 +651,32 @@ impl State {
         true
     }
 
-    /// Walks `layers` top-down with a key; true when one took it.
-    pub(crate) fn layers_key(
+    pub(crate) fn top_layer_key(
         &mut self,
-        layers: &[Layer],
         code: KeyCode,
         repeat: bool,
         text: Option<&str>,
         at: Instant,
         window: Option<&Window>,
     ) -> bool {
-        layers
-            .iter()
-            .any(|&layer| self.layer_key(layer, code, repeat, text, at, window))
+        LAYERS
+            .into_iter()
+            .take_while(|l| l.draw_pass() == DrawPass::Top)
+            .any(|layer| self.layer_key(layer, code, repeat, text, at, window))
+    }
+
+    pub(crate) fn layers_key(
+        &mut self,
+        code: KeyCode,
+        repeat: bool,
+        text: Option<&str>,
+        at: Instant,
+        window: Option<&Window>,
+    ) -> bool {
+        LAYERS
+            .into_iter()
+            .skip_while(|l| l.draw_pass() == DrawPass::Top)
+            .any(|layer| self.layer_key(layer, code, repeat, text, at, window))
     }
 
     /// Gives a key to `layer`; true when it took it.
@@ -488,6 +720,14 @@ impl State {
                 }
                 if !repeat {
                     self.support_key(code);
+                }
+            }
+            Layer::Confirm => {
+                if self.confirm.is_none() {
+                    return false;
+                }
+                if !repeat {
+                    self.confirm_key(code);
                 }
             }
             Layer::Splash => {
@@ -760,7 +1000,27 @@ impl State {
         window: Option<&Window>,
     ) -> bool {
         if code == KeyCode::F9 && !repeat {
-            self.toggle_social();
+            if self.modifiers_ctrl && self.modifiers_shift && self.has_staff_tools() {
+                self.set_staff_mode(!self.staff_mode);
+                self.toast(
+                    if self.staff_mode {
+                        tr!(
+                            "staff mode on",
+                            "スタッフモード オン",
+                            "режим модерации включён"
+                        )
+                    } else {
+                        tr!(
+                            "staff mode off",
+                            "スタッフモード オフ",
+                            "режим модерации выключен"
+                        )
+                    }
+                    .into(),
+                );
+            } else {
+                self.toggle_social();
+            }
             return true;
         }
         if self.social.open && !self.social_keys() && code == KeyCode::Escape {
@@ -791,37 +1051,32 @@ impl State {
     }
 }
 
-/// How long a new player stays on the guide's welcome and offset pages before moving on.
-const GUIDE_HOLD: Duration = Duration::from_secs(4);
-
 /// The guide's own actions, wherever they come from (its keys, its buttons).
 impl State {
     pub(crate) fn guide_action(&mut self, action: guide::Action) {
         let Some(page) = self.guide.page else { return };
-        if self.guide_hold_left().is_some()
-            && matches!(
-                action,
-                guide::Action::Next | guide::Action::Close | guide::Action::Page(_)
-            )
-        {
-            return;
-        }
         self.guide.binding = None;
-        let closing = action == guide::Action::Close
-            || (action == guide::Action::Next && page + 1 == guide::pages());
+        let pages = guide::sequence(&self.cfg);
+        let at = pages.iter().position(|&p| p == page);
+        let next = at.and_then(|k| pages.get(k + 1)).copied();
+        let closing =
+            action == guide::Action::Close || (action == guide::Action::Next && next.is_none());
         match action {
             // A new player doesn't leave without the page that says to calibrate.
             _ if closing && !self.cfg.guide_seen && !self.guide.read[guide::OFFSET_PAGE] => {
                 self.guide.page = Some(guide::OFFSET_PAGE)
             }
             guide::Action::Bind(slot) => self.guide.binding = Some(slot),
-            guide::Action::Back => self.guide.page = Some(page.saturating_sub(1)),
-            guide::Action::Next if page + 1 < guide::pages() => self.guide.page = Some(page + 1),
-            guide::Action::Next | guide::Action::Close => self.guide.page = None,
-            guide::Action::Page(i) => self.guide.page = Some(i),
+            guide::Action::Back => {
+                let back = at.and_then(|k| k.checked_sub(1)).map(|k| pages[k]);
+                self.guide.page = Some(back.unwrap_or(page));
+            }
+            guide::Action::Next => self.guide.page = next,
+            guide::Action::Close => self.guide.page = None,
+            guide::Action::Page(d) => self.guide.page = Some(pages.get(d).copied().unwrap_or(page)),
             guide::Action::Calibrate => {
                 self.guide.page = None;
-                self.guide.after = Some(page + 1);
+                self.guide.after = Some(next.unwrap_or(page));
                 self.start_calibration_as(false);
             }
         }
@@ -832,28 +1087,9 @@ impl State {
         }
     }
 
-    /// What's left of the time a new player stays on this page of the guide.
-    pub(crate) fn guide_hold_left(&self) -> Option<Duration> {
-        let page = self.guide.page.filter(|&p| {
-            !self.cfg.guide_seen && (p == 0 || p == guide::OFFSET_PAGE) && !self.guide.read[p]
-        })?;
-        let shown = self
-            .guide
-            .shown
-            .filter(|s| s.0 == page)
-            .map_or(Duration::ZERO, |s| s.1.elapsed());
-        Some(GUIDE_HOLD.saturating_sub(shown)).filter(|left| !left.is_zero())
-    }
-
-    /// Times the page on screen: the clock starts once the splash is out of the way.
+    /// A page counts as read once it is on screen, the splash out of the way.
     pub(crate) fn tick_guide(&mut self) {
-        let page = self.guide.page.filter(|_| self.splash.is_none());
-        if page != self.guide.shown.map(|s| s.0) {
-            self.guide.shown = page.map(|p| (p, Instant::now()));
-        }
-        if let Some((p, since)) = self.guide.shown
-            && since.elapsed() >= GUIDE_HOLD
-        {
+        if let Some(p) = self.guide.page.filter(|_| self.splash.is_none()) {
             self.guide.read[p] = true;
         }
     }
@@ -903,17 +1139,11 @@ impl State {
             return;
         }
         let w = c.width;
+        c.hit(0.0, 0.0, w, render::VIRTUAL_HEIGHT, hit::Hit::Overlay);
         c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
         let (bw, bh) = (380.0f32.min(w - 32.0), 132.0);
         let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
-        c.round_rect(
-            [x, y],
-            [bw, bh],
-            10.0,
-            rgba(0x1d1d27, 1.0),
-            rgba(accent(), 1.0),
-            1.5,
-        );
+        style::modal_frame(c, [x, y, bw, bh], accent());
         c.text_centered(
             w / 2.0,
             y + 18.0,
@@ -1016,6 +1246,7 @@ impl State {
             return;
         };
         let w = c.width;
+        c.hit(0.0, 0.0, w, render::VIRTUAL_HEIGHT, hit::Hit::Overlay);
         c.rect(0.0, 0.0, w, render::VIRTUAL_HEIGHT, rgba(0x000000, 0.6));
         let bw = 400.0f32.min(w - 32.0);
         let room = bw - 32.0;
@@ -1023,14 +1254,7 @@ impl State {
         let below = if thanks.is_some() { 16.0 } else { 0.0 };
         let bh = 182.0 + below;
         let (x, y) = ((w - bw) / 2.0, (render::VIRTUAL_HEIGHT - bh) / 2.0);
-        c.round_rect(
-            [x, y],
-            [bw, bh],
-            10.0,
-            rgba(0x1d1d27, 1.0),
-            rgba(accent(), 1.0),
-            1.5,
-        );
+        style::modal_frame(c, [x, y, bw, bh], accent());
         c.text_centered(
             w / 2.0,
             y + 18.0,
@@ -1110,6 +1334,7 @@ impl State {
         // The main menu's look: one panel, the two answers as notes on it (Exit a don, Stay a kat),
         // the selector on the one Enter picks, or on the one under the pointer.
         let w = c.width;
+        c.hit(0.0, 0.0, w, render::VIRTUAL_HEIGHT, hit::Hit::Overlay);
         let slide = self.quit_slide(now);
         c.rect(
             0.0,
@@ -1226,7 +1451,7 @@ mod tests {
     /// left out of both lists.
     #[test]
     fn every_layer_is_walked_once() {
-        let all = [OVER_EVERYTHING.as_slice(), OVER_SCREENS.as_slice()].concat();
+        let all = LAYERS;
         for (i, layer) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(layer), "{layer:?} is walked twice");
         }
@@ -1236,6 +1461,7 @@ mod tests {
             | Layer::Quit
             | Layer::Crash
             | Layer::Support
+            | Layer::Confirm
             | Layer::Splash
             | Layer::GuideBinding
             | Layer::Guide
@@ -1252,7 +1478,7 @@ mod tests {
             | Layer::PresetNaming
             | Layer::ModSelect => 1,
         };
-        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 19);
+        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 20);
     }
 
     /// The overlays don't know which screen is under them: what differs by screen is asked of

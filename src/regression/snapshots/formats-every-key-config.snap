@@ -67,7 +67,7 @@ epilepsy_warning = false
 main_menu = false
 # song select as 1.0 drew it (Settings > System > Legacy menu)
 legacy_menu = true
-menu_notes = false
+menu_notes = true
 # dims the song's notes on the main menu's lane, 0 (none) to 1 (hidden)
 menu_notes_dim = 0.40
 guide_seen = true
@@ -121,7 +121,7 @@ skin_part = notes = <built-in>
 # draw maps with the skin images in their own folder
 map_skins = false
 # main menu notes glitch when hit, and the whole screen with them and between menus
-menu_glitch = false
+menu_glitch = true
 # interface colour: red (the default), pink, purple, blue, teal, green, yellow, orange or #rrggbb
 accent = #123456
 # Discord status ("Playing taiko.rs"); app id empty = the built-in one
@@ -157,8 +157,6 @@ notify_mentions = false
 notify_requests = false
 # multiplayer
 mp_name = tester
-mp_port = 7788
-mp_address = 10.0.0.2:7777
 # online server (accounts, lobbies) and the account logged in there
 online_server = example.org:7800
 online_user = someone

@@ -59,7 +59,7 @@ fn play_moves_the_camera_on_to_song_select_and_back() {
     let (mut s, _songs, mut now) = on_menu("menu-shift", true);
     let rest = run(&mut s, &mut now, 32);
     let play_note = left_of(&rest, Hit::MenuItem(0)).expect("the Play note on the menu");
-    let exit = text_x(&rest, "EXIT").expect("Exit's name on the menu");
+    let settings = text_x(&rest, "SETTINGS").expect("Settings' name on the menu");
 
     s.menu_click(0);
     run(&mut s, &mut now, 16);
@@ -77,10 +77,10 @@ fn play_moves_the_camera_on_to_song_select_and_back() {
         left_of(&half, Hit::MenuItem(0)).is_none(),
         "the menu, going, takes no clicks"
     );
-    let going = text_x(&half, "EXIT").expect("the menu, going");
+    let going = text_x(&half, "SETTINGS").expect("the menu, going");
     assert!(
-        going < exit - 100.0,
-        "the menu went left: {going} from {exit}"
+        going < settings - 100.0,
+        "the menu went left: {going} from {settings}"
     );
     let play = left_of(&half, Hit::Key(KeyCode::Enter)).expect("song select's Play");
 
@@ -244,10 +244,10 @@ fn back_from_song_select_moves_the_menu_at_once() {
     assert_eq!(shift_t(&s), None, "song select all there");
     press(&mut s, KeyCode::Escape, now);
     let first = run(&mut s, &mut now, 0);
-    let at = text_x(&first, "EXIT").expect("the menu, coming");
+    let at = text_x(&first, "SETTINGS").expect("the menu, coming");
     // A hundred milliseconds on, the menu has visibly come in.
     let later = run(&mut s, &mut now, 96);
-    let moved = text_x(&later, "EXIT").expect("the menu, coming") - at;
+    let moved = text_x(&later, "SETTINGS").expect("the menu, coming") - at;
     assert!(moved > 10.0, "the menu moved {moved} in 100 ms");
 }
 

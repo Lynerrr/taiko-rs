@@ -319,6 +319,7 @@ impl Screen for Calibration {
             window,
             ..
         } = key;
+        let drum = state.drum_slot(code);
         let Some(game) = state.play.as_deref_mut() else {
             return;
         };
@@ -326,7 +327,7 @@ impl Screen for Calibration {
         if let Some(run) = &mut self.offset {
             let base = state.cfg.offset_ms;
             if !state.clicked_key
-                && let Some(drum) = state.cfg.keys.iter().position(|&drum| drum == code)
+                && let Some(drum) = drum
             {
                 if !repeat {
                     run.press(
@@ -413,7 +414,7 @@ impl Screen for Calibration {
                 }
             }
         } else if !state.clicked_key
-            && let Some(drum) = state.cfg.keys.iter().position(|&drum| drum == code)
+            && let Some(drum) = drum
         {
             if !repeat {
                 game.press(

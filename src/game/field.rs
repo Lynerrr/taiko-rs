@@ -86,6 +86,8 @@ pub struct View {
     /// Someone else's play being watched: no pause menu (it holds while they pause) and no
     /// skip prompt (it follows their skips).
     pub watched: bool,
+    /// A replay or autoplay playing itself: Space holds it there, so no prompt says Space skips.
+    pub replaying: bool,
     /// Text shown at the top ("REPLAY - x", "SPECTATING - x").
     pub banner: Option<String>,
     /// A test play from the map editor: leaving goes back to it.
@@ -141,6 +143,7 @@ impl View {
             settled: std::cell::Cell::new([None; Part::ALL.len()]),
             visual_offset: 0.0,
             watched: false,
+            replaying: false,
             banner: None,
             test_play: false,
             marathon: false,
@@ -224,6 +227,7 @@ impl View {
 pub struct Play {
     pub game: Game,
     pub view: View,
+    pub(crate) replay_keep_pitch: Option<bool>,
 }
 
 impl Play {
@@ -235,7 +239,11 @@ impl Play {
 
     pub fn new(game: Game) -> Play {
         let view = View::for_play(&game);
-        Play { game, view }
+        Play {
+            game,
+            view,
+            replay_keep_pitch: None,
+        }
     }
 }
 

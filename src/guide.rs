@@ -20,18 +20,38 @@ pub struct Tour {
     pub binding: Option<usize>,
     /// The page to go back to once calibrating from it is done.
     pub after: Option<usize>,
-    /// The page on screen and since when.
-    pub shown: Option<(usize, std::time::Instant)>,
-    /// The pages that were up for all of `app::overlays::GUIDE_HOLD`.
+    /// The pages that have been on screen.
     pub read: [bool; PAGES],
-}
-/// How many pages this build's guide has: a phone's is its own, shorter one.
-pub fn pages() -> usize {
-    if crate::mobile::active() { 3 } else { PAGES }
 }
 
 /// The page with the button that starts calibrating.
 pub const OFFSET_PAGE: usize = 1;
+
+/// The pages of a first start's guide: the drum, the offset and finding a song. The rest, and
+/// every key, wait in the whole guide in Settings.
+pub const ONBOARDING: [usize; 3] = [0, OFFSET_PAGE, 3];
+
+/// How many keys each page of a first start's guide lists.
+const ONBOARDING_ROWS: usize = 3;
+
+/// A phone's guide is its own, shorter one.
+const PHONE_PAGES: usize = 3;
+
+/// Whether the guide up is a first start's short one (the whole guide once it has been seen).
+fn onboarding(cfg: &Config) -> bool {
+    !cfg.guide_seen && !crate::mobile::active()
+}
+
+/// The pages the guide goes through, in order.
+pub fn sequence(cfg: &Config) -> Vec<usize> {
+    if crate::mobile::active() {
+        (0..PHONE_PAGES).collect()
+    } else if onboarding(cfg) {
+        ONBOARDING.to_vec()
+    } else {
+        (0..PAGES).collect()
+    }
+}
 
 /// What the guide's buttons do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,6 +73,18 @@ struct Page {
     /// A line or two above the keys.
     intro: [&'static str; 2],
     rows: Vec<Row>,
+}
+
+/// Where the whole guide is, every key in it.
+fn guide_row() -> Row {
+    (
+        tr!("This guide", "このガイド", "Этот гид").replace(' ', "\u{a0}"),
+        tr!(
+            "is always in Settings > System",
+            "いつでも 設定 > システム から",
+            "всегда есть в настройках > Система"
+        ),
+    )
 }
 
 /// A key's name as it's printed on the key.
@@ -189,9 +221,9 @@ fn page(i: usize, cfg: &Config) -> Page {
                 (
                     "C".into(),
                     tr!(
-                        "calibrate now (later: Settings > Offset)",
-                        "今すぐ調整 (あとで 設定 > オフセット)",
-                        "калибровать сейчас (потом: настройки > Смещение)"
+                        "calibrate now (later: Settings > Audio)",
+                        "今すぐ調整 (あとで 設定 > オーディオ)",
+                        "калибровать сейчас (потом: настройки > Звук)"
                     ),
                 ),
                 (
@@ -229,17 +261,17 @@ fn page(i: usize, cfg: &Config) -> Page {
                 (
                     cap(tr!("Suggestion", "提案", "Подсказка")),
                     tr!(
-                        "Settings > Offset can suggest an offset during a song",
-                        "設定 > オフセット で曲中に提案を表示できます",
-                        "настройки > Смещение: подскажет оффсет прямо в песне"
+                        "Settings > Audio can suggest an offset during a song",
+                        "設定 > オーディオ で曲中に提案を表示できます",
+                        "настройки > Звук: подскажет оффсет прямо в песне"
                     ),
                 ),
                 (
                     cap(tr!("Reset", "リセット", "Сброс")),
                     tr!(
-                        "Settings > Offset clears every map's own offset",
-                        "設定 > オフセット で譜面ごとのオフセットを消せます",
-                        "настройки > Смещение: убрать оффсеты всех карт"
+                        "Settings > Audio clears every map's own offset",
+                        "設定 > オーディオ で譜面ごとのオフセットを消せます",
+                        "настройки > Звук: убрать оффсеты всех карт"
                     ),
                 ),
             ],
@@ -290,9 +322,9 @@ fn page(i: usize, cfg: &Config) -> Page {
                 (
                     cap(tr!("Vsync", "垂直同期", "Vsync")),
                     tr!(
-                        "Settings > Offset has its compensation and calibration",
-                        "補正と調整は 設定 > オフセット に",
-                        "компенсация и её калибровка: настройки > Смещение"
+                        "Settings > Audio > Advanced has its compensation",
+                        "補正は 設定 > オーディオ > 詳細設定 に",
+                        "компенсация: настройки > Звук > Дополнительно"
                     ),
                 ),
                 (
@@ -542,14 +574,7 @@ fn page(i: usize, cfg: &Config) -> Page {
                         "любую клавишу отсюда можно поменять: настройки > Управление"
                     ),
                 ),
-                (
-                    cap(tr!("This guide", "このガイド", "Этот гид")),
-                    tr!(
-                        "is always in Settings > System",
-                        "いつでも 設定 > システム から",
-                        "всегда есть в настройках > Система"
-                    ),
-                ),
+                guide_row(),
             ],
         },
     }
@@ -659,7 +684,7 @@ fn draw_picture(
                     },
                     1.0,
                 ),
-                name,
+                &Canvas::fit(8.0, w - 16.0, name),
             );
         }
         1 => {
@@ -835,24 +860,26 @@ fn draw_picture(
 const PICTURE_H: f32 = 108.0;
 
 /// Page `i` of the guide, over everything. With `hold`, seconds to wait before moving on.
-pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, hold: Option<u32>, cfg: &Config) {
+pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, cfg: &Config) {
     if crate::mobile::active() {
-        return draw_touch(c, i, hold, cfg);
+        return draw_touch(c, i, cfg);
     }
-    let p = page(i, cfg);
+    let mut p = page(i, cfg);
+    let pages = sequence(cfg);
+    let at = pages.iter().position(|&k| k == i).unwrap_or(0);
+    let last = at + 1 == pages.len();
+    if onboarding(cfg) {
+        p.rows.truncate(ONBOARDING_ROWS);
+        if last {
+            p.rows.push(guide_row());
+        }
+    }
     c.rect(0.0, 0.0, c.width, VIRTUAL_HEIGHT, rgba(0x000000, 0.7));
     c.hit(0.0, 0.0, c.width, VIRTUAL_HEIGHT, Hit::Overlay);
     let w = 600.0f32.min(c.width - 24.0);
     let (x, y, h) = ((c.width - w) / 2.0, 14.0, 452.0);
     let cx = c.width / 2.0;
-    c.round_rect(
-        [x, y],
-        [w, h],
-        8.0,
-        rgba(0x1d1d27, 1.0),
-        rgba(accent(), 1.0),
-        1.5,
-    );
+    crate::style::modal_frame(c, [x, y, w, h], accent());
     c.text_centered(
         cx,
         y + 12.0,
@@ -897,8 +924,8 @@ pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, hold: Option<u32>,
     // The way through: dots, back and on.
     let bottom = y + h - 32.0;
     const DOT: f32 = 12.0;
-    let dots_x = cx - PAGES as f32 * DOT / 2.0;
-    for d in 0..PAGES {
+    let dots_x = cx - pages.len() as f32 * DOT / 2.0;
+    for d in 0..pages.len() {
         let dx = dots_x + d as f32 * DOT;
         let size = pixel_size(6.0);
         c.rect(
@@ -906,13 +933,12 @@ pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, hold: Option<u32>,
             snap_to_grid(bottom - 13.0),
             size,
             size,
-            rgba(if d == i { accent() } else { 0x3a3a4e }, 1.0),
+            rgba(if d == at { accent() } else { 0x3a3a4e }, 1.0),
         );
         c.hit(dx, bottom - 18.0, DOT, 16.0, Hit::Guide(Action::Page(d)));
     }
     let bw = 112.0f32.min((w - 56.0) / 3.0);
-    let last = i + 1 == PAGES;
-    if i > 0 {
+    if at > 0 {
         c.button(
             x + 16.0,
             bottom,
@@ -925,11 +951,8 @@ pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, hold: Option<u32>,
         );
     } else {
         let skip = tr!("Skip (Esc)", "閉じる (Esc)", "Пропустить (Esc)");
-        let (label, hit) = match hold {
-            Some(s) => (format!("{skip} {s}"), Hit::Overlay),
-            None => (skip.to_string(), Hit::Guide(Action::Close)),
-        };
-        c.button(x + 16.0, bottom, bw, 22.0, &label, 8.0, hit, false);
+        let hit = Hit::Guide(Action::Close);
+        c.button(x + 16.0, bottom, bw, 22.0, skip, 8.0, hit, false);
     }
     if i == OFFSET_PAGE {
         c.button(
@@ -948,46 +971,27 @@ pub fn draw(c: &mut Canvas, i: usize, binding: Option<usize>, hold: Option<u32>,
     } else {
         tr!("Next >", "次へ >", "Далее >")
     };
-    match hold {
-        Some(s) => c.button(
-            x + w - 16.0 - bw,
-            bottom,
-            bw,
-            22.0,
-            &format!("{next} {s}"),
-            8.0,
-            Hit::Overlay,
-            false,
-        ),
-        None => c.button(
-            x + w - 16.0 - bw,
-            bottom,
-            bw,
-            22.0,
-            next,
-            8.0,
-            Hit::Guide(if last { Action::Close } else { Action::Next }),
-            true,
-        ),
-    }
+    c.button(
+        x + w - 16.0 - bw,
+        bottom,
+        bw,
+        22.0,
+        next,
+        8.0,
+        Hit::Guide(if last { Action::Close } else { Action::Next }),
+        true,
+    );
 }
 
 /// The guide on a phone: how a finger plays, the offset, and where things are.
-fn draw_touch(c: &mut Canvas, i: usize, hold: Option<u32>, cfg: &Config) {
+fn draw_touch(c: &mut Canvas, i: usize, cfg: &Config) {
     const SIZE: f32 = 12.0;
     c.rect(0.0, 0.0, c.width, VIRTUAL_HEIGHT, rgba(0x000000, 0.7));
     c.hit(0.0, 0.0, c.width, VIRTUAL_HEIGHT, Hit::Overlay);
     let w = 760.0f32.min(c.width);
     let (x, y, h) = ((c.width - w) / 2.0, 0.0, VIRTUAL_HEIGHT);
     let cx = c.width / 2.0;
-    c.round_rect(
-        [x, y],
-        [w, h],
-        8.0,
-        rgba(0x1d1d27, 1.0),
-        rgba(accent(), 1.0),
-        1.5,
-    );
+    crate::style::modal_frame(c, [x, y, w, h], accent());
     let (title, lines): (&str, Vec<&str>) = match i {
         0 => (
             tr!("Your drum", "太鼓のたたき方", "Твой барабан"),
@@ -1023,9 +1027,9 @@ fn draw_touch(c: &mut Canvas, i: usize, hold: Option<u32>, cfg: &Config) {
                     "Если ноты кажутся ранними или поздними, откалибруй: потапай в ритм."
                 ),
                 tr!(
-                    "You can do it later in Settings > Offset.",
-                    "あとで 設定 > オフセット からもできます。",
-                    "Потом это есть в Настройки > Смещение."
+                    "You can do it later in Settings > Audio.",
+                    "あとで 設定 > オーディオ からもできます。",
+                    "Потом это есть в Настройки > Звук."
                 ),
             ],
         ),
@@ -1113,34 +1117,23 @@ fn draw_touch(c: &mut Canvas, i: usize, hold: Option<u32>, cfg: &Config) {
         );
     } else {
         let skip = tr!("Skip", "閉じる", "Пропустить");
-        let (label, hit) = match hold {
-            Some(s) => (format!("{skip} {s}"), Hit::Overlay),
-            None => (skip.to_string(), Hit::Guide(Action::Close)),
-        };
-        c.button(x + 16.0, by, bw, bh, &label, SIZE, hit, false);
+        let hit = Hit::Guide(Action::Close);
+        c.button(x + 16.0, by, bw, bh, skip, SIZE, hit, false);
     }
     if i == OFFSET_PAGE {
         let label = tr!("Calibrate", "調整", "Калибровать");
         let hit = Hit::Guide(Action::Calibrate);
         c.button(cx - bw / 2.0, by, bw, bh, label, SIZE, hit, true);
     }
-    let last = i + 1 == pages();
+    let last = i + 1 == PHONE_PAGES;
     let next = if last {
         tr!("Done", "完了", "Готово")
     } else {
         tr!("Next >", "次へ >", "Далее >")
     };
     let nx = x + w - 16.0 - bw;
-    match hold {
-        Some(s) => {
-            let label = format!("{next} {s}");
-            c.button(nx, by, bw, bh, &label, SIZE, Hit::Overlay, false);
-        }
-        None => {
-            let hit = Hit::Guide(if last { Action::Close } else { Action::Next });
-            c.button(nx, by, bw, bh, next, SIZE, hit, true);
-        }
-    }
+    let hit = Hit::Guide(if last { Action::Close } else { Action::Next });
+    c.button(nx, by, bw, bh, next, SIZE, hit, true);
 }
 
 #[cfg(test)]
