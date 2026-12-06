@@ -713,6 +713,11 @@ pub struct Diff {
 /// that starts at the map's preview point.
 pub const CLIP_PREFIX: &str = "taiko-rs-preview-clip";
 
+/// Preview audio that starts at 0:00 of the track (e.g. catboy.best's 30 s clip or osu.direct's
+/// full track) is saved under this name so the preview seeks to the map's preview point instead of
+/// shifting 0:00 onto it.
+pub const FULL_PREVIEW_PREFIX: &str = "taiko-rs-preview-full";
+
 impl SetInfo {
     /// Whether `other` is the same set: the website's custom numbers aren't osu!'s.
     pub fn same(&self, other: &SetInfo) -> bool {
@@ -3580,8 +3585,9 @@ fn preview_osu_sources(beatmap: u32) -> Vec<(&'static str, String)> {
 
 /// Mirror URLs for a set's preview audio clip (never hits `b.ppy.sh`), ordered by adaptive mirror
 /// health. Dedicated short preview endpoints come first; `osu.direct`'s full-track audio endpoint
-/// is kept as a last-resort fallback.
-fn preview_clip_sources(set: u32, beatmap: u32) -> Vec<(&'static str, String)> {
+/// is kept as a last-resort fallback. The bool is `true` when the audio starts at the map's
+/// `PreviewTime` (`CLIP_PREFIX`) and `false` when it starts at 0:00 (`FULL_PREVIEW_PREFIX`).
+fn preview_clip_sources(set: u32, beatmap: u32) -> Vec<(&'static str, String, bool)> {
     preview_clip_sources_with(router(), set, beatmap)
 }
 
@@ -3589,15 +3595,17 @@ fn preview_clip_sources_with(
     router: &Mutex<MirrorRouter>,
     set: u32,
     beatmap: u32,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(&'static str, String, bool)> {
     let previews = [
         (
             "mirror.hinamizawa.ai",
             format!("https://mirror.hinamizawa.ai/v3/osu/music/preview/{set}"),
+            true,
         ),
         (
             "catboy.best",
             format!("https://catboy.best/preview/audio/{set}?set=1"),
+            false,
         ),
     ];
     let names: [&str; 2] = [previews[0].0, previews[1].0];
@@ -3605,14 +3613,15 @@ fn preview_clip_sources_with(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .ordered(&names, Instant::now());
-    let mut out: Vec<(&'static str, String)> = order
+    let mut out: Vec<(&'static str, String, bool)> = order
         .into_iter()
-        .map(|i| (previews[i].0, previews[i].1.clone()))
+        .map(|i| (previews[i].0, previews[i].1.clone(), previews[i].2))
         .collect();
     if beatmap > 0 {
         out.push((
             "osu.direct",
             format!("https://osu.direct/api/media/audio/{beatmap}"),
+            false,
         ));
     }
     out
@@ -3707,19 +3716,14 @@ fn fetch_preview_into(
     cached_cover: Option<&Path>,
     beatmap: u32,
     osu_sources: &[(&str, String)],
-    clip_sources: &[(&str, String)],
+    clip_sources: &[(&str, String, bool)],
     cover_sources: &[(&str, String)],
     router: &Mutex<MirrorRouter>,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let osu = dir.join(format!("{beatmap}.osu"));
     let have_osu = osu.is_file();
-    let have_clip = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with(CLIP_PREFIX))
-        })
-        .unwrap_or(false);
+    let have_clip = clip_in(dir).is_some();
     let cover = dir.join("cover.jpg");
     // Reuse the list card's cover when already cached, avoiding a duplicate background fetch.
     if !cover.is_file()
@@ -3808,7 +3812,7 @@ fn fetch_preview_into(
             s.spawn(move || -> Result<(), String> {
                 let agent = preview_agent();
                 let mut clip_errors = Vec::new();
-                for (name, url) in clip_sources {
+                for (name, url, starts_at_preview) in clip_sources {
                     match fetch_bytes(&agent, url) {
                         Ok((bytes, mime))
                             if !bytes.is_empty()
@@ -3826,7 +3830,12 @@ fn fetch_preview_into(
                             } else {
                                 "mp3"
                             };
-                            write_atomic(&dir.join(format!("{CLIP_PREFIX}.{ext}")), &bytes)
+                            let prefix = if *starts_at_preview {
+                                CLIP_PREFIX
+                            } else {
+                                FULL_PREVIEW_PREFIX
+                            };
+                            write_atomic(&dir.join(format!("{prefix}.{ext}")), &bytes)
                                 .map_err(|e| e.to_string())?;
                             return Ok(());
                         }
@@ -3982,13 +3991,14 @@ fn fetch_cover_from(
     Err(last_err)
 }
 
-/// The clip file in a preview folder.
+/// The preview audio file in a preview folder (either a `PreviewTime`-offset clip or a
+/// start-of-track fallback).
 pub fn clip_in(dir: &Path) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with(CLIP_PREFIX))
+        .find(|n| n.starts_with(CLIP_PREFIX) || n.starts_with(FULL_PREVIEW_PREFIX))
 }
 
 /// The beatmap set ID a library folder or map belongs to: "123456 Artist - Title" folders, as
@@ -4934,7 +4944,7 @@ mod tests {
         let mut urls: Vec<String> = Vec::new();
         urls.extend(osu_file_sources());
         urls.extend(preview_osu_sources(75).into_iter().map(|(_, u)| u));
-        urls.extend(preview_clip_sources(1, 75).into_iter().map(|(_, u)| u));
+        urls.extend(preview_clip_sources(1, 75).into_iter().map(|(_, u, _)| u));
         urls.extend(cover_sources(1, Some(75)).into_iter().map(|(_, u)| u));
         urls.extend(cover_sources(1, None).into_iter().map(|(_, u)| u));
         for m in MIRRORS {
@@ -5023,9 +5033,12 @@ mod tests {
         let default = preview_clip_sources_with(&router, 2645097, 5970506);
         assert_eq!(default[0].0, "mirror.hinamizawa.ai");
         assert!(default[0].1.contains("/v3/osu/music/preview/2645097"));
+        assert!(default[0].2, "hinamizawa preview starts at PreviewTime");
         assert_eq!(default[1].0, "catboy.best");
+        assert!(!default[1].2, "catboy preview starts at 0:00");
         // Full-track osu.direct audio stays last as a fallback.
         assert_eq!(default[2].0, "osu.direct");
+        assert!(!default[2].2, "osu.direct full audio starts at 0:00");
 
         // When hinamizawa enters cooldown, catboy.best moves ahead of it, while osu.direct stays last.
         router.lock().unwrap().record_failure(
@@ -5115,8 +5128,8 @@ mod tests {
         let router = Mutex::new(MirrorRouter::new(default_mirror_order(), None));
         let osu_sources = vec![("osu.direct", format!("{base}/osu"))];
         let clip_sources = vec![
-            ("catboy.best", format!("{base}/clip-fail")),
-            ("mirror.hinamizawa.ai", format!("{base}/clip-ok")),
+            ("catboy.best", format!("{base}/clip-fail"), false),
+            ("mirror.hinamizawa.ai", format!("{base}/clip-ok"), true),
         ];
         let cover_sources = vec![("osu.direct", format!("{base}/cover"))];
 
@@ -5146,10 +5159,84 @@ mod tests {
         let next_clips = preview_clip_sources_with(&router, 1, 75);
         assert_eq!(next_clips[0].0, "mirror.hinamizawa.ai");
         assert!(
-            !next_clips.iter().any(|(n, _)| *n == "catboy.best"),
+            !next_clips.iter().any(|(n, _, _)| *n == "catboy.best"),
             "blocked mirror must be skipped while healthy mirrors exist"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_of_track_preview_fallback_uses_full_preview_prefix() {
+        use std::io::{BufRead, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let mp3 = b"ID3\x04\x00start-of-track".to_vec();
+        let osu_body = b"osu file format v14\n[General]\nMode: 1\n".to_vec();
+        let mp3_reply = mp3.clone();
+        let osu_reply = osu_body.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                if path == "/osu" {
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        osu_reply.len()
+                    );
+                    let _ = out.write_all(&osu_reply);
+                } else {
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        mp3_reply.len()
+                    );
+                    let _ = out.write_all(&mp3_reply);
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "taiko-rs-preview-full-prefix-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let router = Mutex::new(MirrorRouter::new(default_mirror_order(), None));
+        let osu_sources = vec![("osu.direct", format!("{base}/osu"))];
+        let clip_sources = vec![("catboy.best", format!("{base}/mp3"), false)];
+        let cover_sources: Vec<(&str, String)> = Vec::new();
+
+        fetch_preview_into(
+            &dir,
+            None,
+            75,
+            &osu_sources,
+            &clip_sources,
+            &cover_sources,
+            &router,
+        )
+        .unwrap();
+
+        let saved = clip_in(&dir).expect("clip_in must find start-of-track preview");
+        assert_eq!(saved, format!("{FULL_PREVIEW_PREFIX}.mp3"));
+        assert!(!saved.starts_with(CLIP_PREFIX));
+        assert_eq!(std::fs::read(dir.join(&saved)).unwrap(), mp3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
