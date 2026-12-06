@@ -121,6 +121,28 @@ impl Screen for ResultsScreen {
         true
     }
 
+    fn mouse_button(&mut self, state: &mut State, pressed: bool) -> bool {
+        if !pressed
+            || self.results.entrance_settled()
+            || state.on_menu()
+            || state.settings_ui.dropdown.is_some()
+        {
+            return false;
+        }
+        let (vx, vy) = state.mouse_virtual();
+        if state
+            .readout_rect
+            .is_some_and(|r| vx >= r[0] && vx <= r[0] + r[2] && vy >= r[1] && vy <= r[1] + r[3])
+        {
+            return false;
+        }
+        if state.hit_at(vx, vy).is_none() {
+            self.results.skip_entrance();
+            return true;
+        }
+        false
+    }
+
     fn key(&mut self, state: &mut State, key: Key) {
         let Key {
             code,

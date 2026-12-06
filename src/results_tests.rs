@@ -1103,3 +1103,286 @@ fn the_vote_buttons_light_up_under_the_pointer() {
         "Not for me stays"
     );
 }
+
+/// Fresh results with a deterministic entrance timeline starting at `t = 0`.
+fn fresh_results() -> ui::Results {
+    let mut r = full_results();
+    r.shown = Instant::now();
+    r.pp = Some(345.0);
+    r.rank = Some((1, 8));
+    r.total = Some(ui::Total {
+        before: Some(1000.0),
+        after: 1012.4,
+        rank: Some(42),
+        settling: false,
+    });
+    r.breakdown = Some(pp::Breakdown {
+        pp: 345.0,
+        difficulty: 200.0,
+        accuracy: 145.0,
+        if_fc: 380.0,
+        if_ss: 420.0,
+        ss_difficulty: 220.0,
+        ss_accuracy: 200.0,
+        stars: 5.5,
+        max_combo: 1000,
+    });
+    r.vote_on = Some(crate::online::PlayedMap {
+        hash: 1,
+        name: "map".into(),
+        set_id: None,
+    });
+    r
+}
+
+fn draw_step(r: &ui::Results, width: f32, dt_ms: f32) -> Canvas {
+    render::set_animations(true);
+    let mut c = Canvas {
+        width,
+        dt_ms,
+        audit: true,
+        ..Default::default()
+    };
+    r.draw(&mut c);
+    c
+}
+
+#[test]
+fn results_entrance_progresses_from_start_through_mid_timeline_to_settled() {
+    let mut r = fresh_results();
+    assert!(!r.is_fast_entrance());
+    assert_eq!(r.entrance_duration_ms(), 600.0);
+
+    // t = 0: numbers start at 0, grade letter not stamped yet, reward callouts hidden.
+    let c0 = draw_step(&r, 853.3, 0.0);
+    assert!(!r.entrance_settled());
+    assert_eq!(r.entrance_ms(), 0.0);
+    let t0: Vec<&str> = c0.texts.iter().map(|(_, s)| s.as_str()).collect();
+    assert!(t0.contains(&"0.00%"), "acc starts at 0 at t=0: {t0:?}");
+    assert!(t0.contains(&"00000000"), "score starts at 0 at t=0: {t0:?}");
+    assert!(!t0.contains(&"A"), "grade letter waits until 120 ms");
+    assert!(
+        !t0.iter().any(|s| s.starts_with("+12.4")),
+        "Change callout waits until 460 ms"
+    );
+    assert!(
+        !t0.iter().any(|s| s.starts_with("#1 of 8")),
+        "#1 PB callout waits until 460 ms"
+    );
+    // Vote buttons are interactive immediately from t = 0.
+    assert!(
+        c0.hits
+            .iter()
+            .any(|h| h.hit == hit::Hit::Key(KeyCode::KeyL)),
+        "Like button clickable at t=0"
+    );
+
+    // t = 220 ms (mid-timeline): grade is visible, numbers are counting up, callouts still hidden.
+    let c_mid = draw_step(&r, 853.3, 220.0);
+    assert!(!r.entrance_settled());
+    assert!((r.entrance_ms() - 220.0).abs() < 0.01);
+    let t_mid: Vec<&str> = c_mid.texts.iter().map(|(_, s)| s.as_str()).collect();
+    assert!(t_mid.contains(&"A"), "grade letter visible at 220 ms");
+    assert!(
+        !t_mid.contains(&"0.00%") && !t_mid.contains(&"94.00%"),
+        "acc is mid-count-up at 220 ms: {t_mid:?}"
+    );
+    assert!(
+        !t_mid.iter().any(|s| s.starts_with("+12.4")),
+        "Change callout still hidden at 220 ms"
+    );
+
+    // t = 520 ms: numbers landed, reward callouts visible, still finishing up to 600 ms.
+    let c_late = draw_step(&r, 853.3, 300.0);
+    assert!(!r.entrance_settled());
+    let t_late: Vec<&str> = c_late.texts.iter().map(|(_, s)| s.as_str()).collect();
+    assert!(t_late.contains(&"94.00%"), "acc settled by 480 ms");
+    assert!(
+        t_late.iter().any(|s| s.starts_with("+12.4")),
+        "Change callout visible at 520 ms"
+    );
+    assert!(
+        t_late.iter().any(|s| s.starts_with("#1 of 8")),
+        "#1 PB callout visible at 520 ms"
+    );
+
+    // t = 600 ms: fully settled.
+    let c_done = draw_step(&r, 853.3, 80.0);
+    assert!(r.entrance_settled());
+    assert_eq!(r.entrance_ms(), 600.0);
+    assert!(c_done.texts.iter().any(|(_, s)| s == "00812345"));
+
+    // Switching tabs on a narrow layout must not replay the screen entrance.
+    let _ = draw_step(&r, 640.0, 16.0);
+    r.next_tab();
+    assert!(r.entrance_settled());
+    let _ = draw_step(&r, 640.0, 16.0);
+    assert!(r.entrance_settled());
+}
+
+#[test]
+fn results_fast_mode_skips_celebration_for_leaderboard_and_replay_scores() {
+    for is_opened in [true, false] {
+        let mut r = fresh_results();
+        if is_opened {
+            r.opened = Some(ui::Opened {
+                player: "friend".into(),
+                date: 0,
+                online: true,
+            });
+        } else {
+            r.watched = Some("friend".into());
+        }
+        assert!(r.is_fast_entrance());
+        assert_eq!(r.entrance_duration_ms(), 120.0);
+
+        // At t = 0: values and grade are already final (no count-up or delayed stamp).
+        let c0 = draw_step(&r, 853.3, 0.0);
+        assert!(!r.entrance_settled());
+        let t0: Vec<&str> = c0.texts.iter().map(|(_, s)| s.as_str()).collect();
+        assert!(t0.contains(&"94.00%"), "final acc immediately in fast mode");
+        assert!(
+            t0.contains(&"00812345"),
+            "final score immediately in fast mode"
+        );
+        assert!(t0.contains(&"A"), "grade immediately visible in fast mode");
+
+        // Mid fast-fade at 60 ms, settled by 120 ms.
+        let _ = draw_step(&r, 853.3, 60.0);
+        assert!(!r.entrance_settled());
+        let _ = draw_step(&r, 853.3, 60.0);
+        assert!(r.entrance_settled());
+        assert_eq!(r.entrance_ms(), 120.0);
+    }
+}
+
+#[test]
+fn results_click_on_empty_space_skips_entrance_to_settled() {
+    let mut s = crate::layout_tests::state();
+    s.cfg.animations = true;
+    s.splash = None;
+    let e = crate::layout_tests::entry(0, 0, false);
+    s.use_library(vec![e], None);
+    let r = Box::new(fresh_results());
+    s.scene = crate::screens::results::ResultsScreen::scene(r, 0, None);
+    let now = Instant::now();
+    s.build_frame(&mut Canvas::default(), now, 853.3);
+    assert!(
+        !results_of(&mut s).entrance_settled(),
+        "fresh results start animating"
+    );
+
+    // Click empty non-interactive margin space at (4.0, 240.0) in virtual units.
+    let k = (s.window_h / render::VIRTUAL_HEIGHT) as f64;
+    let (px, py) = (4.0 * k, 240.0 * k);
+    s.mouse_moved(px, py);
+    s.mouse = (px, py);
+    assert!(s.hit_at(4.0, 240.0).is_none(), "spot must be empty space");
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
+
+    assert!(
+        results_of(&mut s).entrance_settled(),
+        "empty-space click snaps entrance to settled"
+    );
+}
+
+#[test]
+fn results_hotkeys_work_immediately_at_t0_during_entrance() {
+    let setup = || {
+        let mut s = crate::layout_tests::state();
+        s.cfg.animations = true;
+        s.splash = None;
+        let e = crate::layout_tests::entry(0, 0, false);
+        s.use_library(vec![e], None);
+        let r = Box::new(fresh_results());
+        s.scene = crate::screens::results::ResultsScreen::scene(r, 0, None);
+        let now = Instant::now();
+        s.build_frame(&mut Canvas::default(), now, 640.0);
+        assert!(!results_of(&mut s).entrance_settled());
+        (s, now)
+    };
+
+    // L / N vote hotkeys work at t = 0.
+    let (mut s, now) = setup();
+    s.key(KeyCode::KeyL, false, None, now, None);
+    assert_eq!(results_of(&mut s).vote, Some(online::MapVote::Like));
+    s.key(KeyCode::KeyN, false, None, now, None);
+    assert_eq!(results_of(&mut s).vote, Some(online::MapVote::Dislike));
+
+    // Tab switches tabs at t = 0 on 4:3.
+    s.key(KeyCode::Tab, false, None, now, None);
+    assert_eq!(results_of(&mut s).tab, Some(ui::Tab::Timing));
+
+    // Esc leaves to Song Select immediately at t = 0.
+    s.key(KeyCode::Escape, false, None, now, None);
+    assert!(s.scene.is_select(), "Esc must work at t=0");
+
+    // Enter starts retry immediately at t = 0.
+    let (mut s, now) = setup();
+    s.key(KeyCode::Enter, false, None, now, None);
+    assert!(
+        !s.scene
+            .screen_is::<crate::screens::results::ResultsScreen>(),
+        "Enter must leave Results immediately at t=0"
+    );
+}
+
+#[test]
+fn vote_button_hover_interpolates_smoothly_over_dt() {
+    use crate::hit::Hit;
+    use crate::style::tone;
+    render::set_animations(true);
+    let r = full_results();
+    let mut r = r;
+    r.vote_on = Some(crate::online::PlayedMap {
+        hash: 1,
+        name: "map".into(),
+        set_id: None,
+    });
+    let like = Hit::Key(KeyCode::KeyL);
+    let draw = |mouse: (f32, f32), dt_ms: f32| {
+        let mut c = Canvas {
+            width: 853.3,
+            dt_ms,
+            audit: true,
+            ..Default::default()
+        };
+        c.mouse = mouse;
+        r.draw(&mut c);
+        c
+    };
+    let fill = |c: &Canvas| {
+        let rect = c.hits.iter().find(|h| h.hit == like).unwrap().rect;
+        c.boxes
+            .iter()
+            .map(|&b| &c.shapes[b])
+            .find(|sh| {
+                (sh.center[0] - sh.half[0].abs() - rect[0]).abs() < 0.5
+                    && (sh.center[1] - sh.half[1].abs() - rect[1]).abs() < 0.5
+                    && (sh.half[0].abs() * 2.0 - rect[2]).abs() < 0.5
+            })
+            .unwrap()
+            .fill
+    };
+    let rest = draw((-1000.0, -1000.0), 16.0);
+    let rest_fill = fill(&rest);
+    assert_eq!(rest_fill, rgba(tone::CONTROL, 1.0));
+    let [x, y, w, h] = rest.hits.iter().find(|h| h.hit == like).unwrap().rect;
+    let mid = draw((x + w / 2.0, y + h / 2.0), 26.0);
+    let mid_fill = fill(&mid);
+    let target_fill = rgba(tone::CONTROL_HOVER, 1.0);
+    assert!(
+        mid_fill[0] > rest_fill[0] && mid_fill[0] < target_fill[0],
+        "expected smooth mid-transition fill, got {mid_fill:?}"
+    );
+    let mut settled = mid;
+    for _ in 0..10 {
+        settled = draw((x + w / 2.0, y + h / 2.0), 30.0);
+    }
+    let end_fill = fill(&settled);
+    assert!(
+        (end_fill[0] - target_fill[0]).abs() < 0.01,
+        "expected hover fill to converge, got {end_fill:?} vs {target_fill:?}"
+    );
+}
