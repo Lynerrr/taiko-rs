@@ -29,6 +29,7 @@ pub(crate) enum SearchStyle {
         query_key: &'static str,
         amount_key: &'static str,
         server_sort: bool,
+        server_genre_lang: bool,
     },
     /// mirror.nekoha.moe: returns `{"beatmapsets": [...]}`, 1-based `page` of 100 (`mode=taiko`, named `status`).
     Nekoha,
@@ -58,6 +59,7 @@ const MIRRORS: [Mirror; 4] = [
             query_key: "query",
             amount_key: "amount",
             server_sort: true,
+            server_genre_lang: false,
         },
         set: "https://osu.direct/api/v2/s/",
         download: "https://osu.direct/api/d/",
@@ -78,6 +80,7 @@ const MIRRORS: [Mirror; 4] = [
             query_key: "q",
             amount_key: "amount",
             server_sort: true,
+            server_genre_lang: true,
         },
         set: "https://mirror.hinamizawa.ai/api/v2/s/",
         download: "https://mirror.hinamizawa.ai/api/d/",
@@ -90,6 +93,7 @@ const MIRRORS: [Mirror; 4] = [
             query_key: "q",
             amount_key: "limit",
             server_sort: false,
+            server_genre_lang: false,
         },
         set: "https://catboy.best/api/v2/s/",
         download: "https://catboy.best/d/",
@@ -664,6 +668,176 @@ impl SortKey {
     }
 }
 
+/// osu! beatmapset genre IDs used by the mirrors (`genre_id` / `genre` query param).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OsuGenre {
+    #[default]
+    Any,
+    VideoGame,
+    Anime,
+    Rock,
+    Pop,
+    Other,
+    Novelty,
+    HipHop,
+    Electronic,
+    Metal,
+    Classical,
+    Folk,
+    Jazz,
+}
+
+impl OsuGenre {
+    pub const ALL: [OsuGenre; 13] = [
+        OsuGenre::Any,
+        OsuGenre::Electronic,
+        OsuGenre::Anime,
+        OsuGenre::VideoGame,
+        OsuGenre::Rock,
+        OsuGenre::Pop,
+        OsuGenre::Metal,
+        OsuGenre::HipHop,
+        OsuGenre::Classical,
+        OsuGenre::Jazz,
+        OsuGenre::Folk,
+        OsuGenre::Novelty,
+        OsuGenre::Other,
+    ];
+
+    pub fn id(self) -> Option<u8> {
+        match self {
+            OsuGenre::Any => None,
+            OsuGenre::VideoGame => Some(2),
+            OsuGenre::Anime => Some(3),
+            OsuGenre::Rock => Some(4),
+            OsuGenre::Pop => Some(5),
+            OsuGenre::Other => Some(6),
+            OsuGenre::Novelty => Some(7),
+            OsuGenre::HipHop => Some(9),
+            OsuGenre::Electronic => Some(10),
+            OsuGenre::Metal => Some(11),
+            OsuGenre::Classical => Some(12),
+            OsuGenre::Folk => Some(13),
+            OsuGenre::Jazz => Some(14),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OsuGenre::Any => "Any",
+            OsuGenre::VideoGame => "Video Game",
+            OsuGenre::Anime => "Anime",
+            OsuGenre::Rock => "Rock",
+            OsuGenre::Pop => "Pop",
+            OsuGenre::Other => "Other",
+            OsuGenre::Novelty => "Novelty",
+            OsuGenre::HipHop => "Hip Hop",
+            OsuGenre::Electronic => "Electronic",
+            OsuGenre::Metal => "Metal",
+            OsuGenre::Classical => "Classical",
+            OsuGenre::Folk => "Folk",
+            OsuGenre::Jazz => "Jazz",
+        }
+    }
+}
+
+/// osu! beatmapset language IDs used by the mirrors (`language_id` / `language` query param).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OsuLanguage {
+    #[default]
+    Any,
+    English,
+    Japanese,
+    Chinese,
+    Instrumental,
+    Korean,
+    French,
+    German,
+    Swedish,
+    Spanish,
+    Italian,
+    Russian,
+    Polish,
+    Other,
+}
+
+impl OsuLanguage {
+    pub const ALL: [OsuLanguage; 14] = [
+        OsuLanguage::Any,
+        OsuLanguage::Instrumental,
+        OsuLanguage::Japanese,
+        OsuLanguage::English,
+        OsuLanguage::Korean,
+        OsuLanguage::Chinese,
+        OsuLanguage::Russian,
+        OsuLanguage::French,
+        OsuLanguage::German,
+        OsuLanguage::Spanish,
+        OsuLanguage::Italian,
+        OsuLanguage::Polish,
+        OsuLanguage::Swedish,
+        OsuLanguage::Other,
+    ];
+
+    pub fn id(self) -> Option<u8> {
+        match self {
+            OsuLanguage::Any => None,
+            OsuLanguage::English => Some(2),
+            OsuLanguage::Japanese => Some(3),
+            OsuLanguage::Chinese => Some(4),
+            OsuLanguage::Instrumental => Some(5),
+            OsuLanguage::Korean => Some(6),
+            OsuLanguage::French => Some(7),
+            OsuLanguage::German => Some(8),
+            OsuLanguage::Swedish => Some(9),
+            OsuLanguage::Spanish => Some(10),
+            OsuLanguage::Italian => Some(11),
+            OsuLanguage::Russian => Some(12),
+            OsuLanguage::Polish => Some(13),
+            OsuLanguage::Other => Some(14),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OsuLanguage::Any => "Any",
+            OsuLanguage::English => "English",
+            OsuLanguage::Japanese => "Japanese",
+            OsuLanguage::Chinese => "Chinese",
+            OsuLanguage::Instrumental => "Instrumental",
+            OsuLanguage::Korean => "Korean",
+            OsuLanguage::French => "French",
+            OsuLanguage::German => "German",
+            OsuLanguage::Swedish => "Swedish",
+            OsuLanguage::Spanish => "Spanish",
+            OsuLanguage::Italian => "Italian",
+            OsuLanguage::Russian => "Russian",
+            OsuLanguage::Polish => "Polish",
+            OsuLanguage::Other => "Other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SearchFilter {
+    pub genre: OsuGenre,
+    pub language: OsuLanguage,
+}
+
+impl SearchFilter {
+    pub fn is_any(self) -> bool {
+        self.genre == OsuGenre::Any && self.language == OsuLanguage::Any
+    }
+
+    pub fn matches(self, set: &SetInfo) -> bool {
+        self.genre.id().is_none_or(|g| set.genre_id == Some(g))
+            && self
+                .language
+                .id()
+                .is_none_or(|l| set.language_id == Some(l))
+    }
+}
+
 /// A beatmap set found on a mirror (only its taiko difficulties are kept), or a custom set on
 /// the taiko.rs website (`custom` is then set and `id` is the website's number, not osu!'s).
 #[derive(Clone, Debug, Default)]
@@ -680,6 +854,10 @@ pub struct SetInfo {
     pub rating: f32,
     /// ISO 8601, empty if never ranked.
     pub ranked_date: String,
+    /// osu! genre_id when reported by the mirror.
+    pub genre_id: Option<u8>,
+    /// osu! language_id when reported by the mirror.
+    pub language_id: Option<u8>,
     /// What the website says of a custom set (None: an osu! set).
     pub custom: Option<CustomSet>,
 }
@@ -773,6 +951,10 @@ struct ApiSet {
     rating: f32,
     #[serde(default)]
     ranked_date: Option<String>,
+    #[serde(default)]
+    genre_id: Option<u8>,
+    #[serde(default)]
+    language_id: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -833,6 +1015,8 @@ fn collect_taiko_sets(sets: Vec<ApiSet>) -> (Vec<SetInfo>, usize) {
                 favourite_count: s.favourite_count,
                 rating: s.rating,
                 ranked_date: s.ranked_date.unwrap_or_default(),
+                genre_id: s.genre_id,
+                language_id: s.language_id,
                 custom: None,
             })
         })
@@ -916,6 +1100,7 @@ const NEKOHA_PAGE: usize = 100;
 
 /// Page `page` of one status (or any) from the first mirror in `mirrors` that answers, ordered by
 /// `router`. Returns the matching taiko sets and whether that mirror may have another page.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn search_status_from(
     agent: &ureq::Agent,
     mirrors: &[Mirror],
@@ -923,23 +1108,38 @@ pub(crate) fn search_status_from(
     query: &str,
     status: Option<i32>,
     sort: (SortKey, bool),
+    filter: SearchFilter,
     page: usize,
 ) -> Result<(Vec<SetInfo>, bool), String> {
     let (sort, desc) = sort;
     let names: Vec<&str> = mirrors.iter().map(|m| m.name).collect();
-    let order = router
+    let mut order = router
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .ordered(&names, Instant::now());
+    // When genre or language filtering is active, prefer mirrors that support those query params
+    // server-side so the first page already returns matching sets.
+    if !filter.is_any() {
+        order.sort_by_key(|&idx| {
+            !matches!(
+                mirrors[idx].search_style,
+                SearchStyle::V2 {
+                    server_genre_lang: true,
+                    ..
+                }
+            )
+        });
+    }
     let mut errors = Vec::new();
     for idx in order {
         let m = &mirrors[idx];
         crate::offline::url(m.search)?;
-        let (req, page_size) = match m.search_style {
+        let (req, page_size, server_filtered) = match m.search_style {
             SearchStyle::V2 {
                 query_key,
                 amount_key,
                 server_sort,
+                server_genre_lang,
             } => {
                 let mut req = agent
                     .get(m.search)
@@ -951,13 +1151,21 @@ pub(crate) fn search_status_from(
                 if let Some(st) = status {
                     req = req.query("status", st.to_string());
                 }
+                if server_genre_lang {
+                    if let Some(g) = filter.genre.id() {
+                        req = req.query("genre", g.to_string());
+                    }
+                    if let Some(l) = filter.language.id() {
+                        req = req.query("language", l.to_string());
+                    }
+                }
                 if server_sort && let Some(key) = sort.server() {
                     req = req.query(
                         "sort",
                         format!("{key}:{}", if desc { "desc" } else { "asc" }),
                     );
                 }
-                (req, PAGE)
+                (req, PAGE, server_genre_lang)
             }
             SearchStyle::Nekoha => {
                 // Its pages are always 100 sets: ask for the one holding our 50-set page and
@@ -978,7 +1186,7 @@ pub(crate) fn search_status_from(
                         .query("sort", key)
                         .query("order", if desc { "desc" } else { "asc" });
                 }
-                (req, PAGE)
+                (req, PAGE, false)
             }
         };
         let reply = req.call().map_err(|e| {
@@ -997,7 +1205,7 @@ pub(crate) fn search_status_from(
                 parse_page_for(&body, m.search_style, page).map_err(|e| (e, FailureKind::Transient))
             });
         match result {
-            Ok((sets, count)) => {
+            Ok((mut sets, count)) => {
                 // An empty page proves little (a mirror ignoring a filter answers that too): it
                 // neither promotes the mirror nor clears its penalty.
                 if count > 0 {
@@ -1005,6 +1213,9 @@ pub(crate) fn search_status_from(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .record_success(m.name, Instant::now());
+                }
+                if !filter.is_any() && !server_filtered {
+                    sets.retain(|s| filter.matches(s));
                 }
                 return Ok((sets, count >= page_size));
             }
@@ -1027,10 +1238,20 @@ fn search_status(
     status: Option<i32>,
     sort: SortKey,
     desc: bool,
+    filter: SearchFilter,
     page: usize,
 ) -> Result<(Vec<SetInfo>, bool), String> {
     crate::offline::internet()?;
-    search_status_from(agent, &MIRRORS, router(), query, status, (sort, desc), page)
+    search_status_from(
+        agent,
+        &MIRRORS,
+        router(),
+        query,
+        status,
+        (sort, desc),
+        filter,
+        page,
+    )
 }
 
 /// A set's status on osu! ("ranked", "loved", "graveyard"...), from `mirrors` in `router` order;
@@ -1128,6 +1349,7 @@ pub fn search(
     category: Category,
     sort: SortKey,
     desc: bool,
+    filter: SearchFilter,
     page: usize,
 ) -> Result<(Vec<SetInfo>, bool), String> {
     let agent = agent();
@@ -1147,7 +1369,7 @@ pub fn search(
             .iter()
             .map(|&st| {
                 let agent = &agent;
-                s.spawn(move || search_status(agent, query, st, sort, desc, page))
+                s.spawn(move || search_status(agent, query, st, sort, desc, filter, page))
             })
             .collect();
         handles
@@ -1793,6 +2015,7 @@ pub(crate) fn lobby_set(
         Category::Any,
         SortKey::Relevance,
         true,
+        SearchFilter::default(),
         0,
     )
     .and_then(|(sets, _)| {
@@ -3214,6 +3437,8 @@ pub fn import(
         favourite_count: 0,
         rating: 0.0,
         ranked_date: String::new(),
+        genre_id: None,
+        language_id: None,
         custom: None,
     };
     let (tx, rx) = mpsc::channel();
@@ -5503,5 +5728,43 @@ mod tests {
             "slow mirror should have been aborted promptly"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn genre_and_language_filters_parse_and_filter_sets() {
+        // Real response shape from mirrors: both genre_id and language_id are present.
+        let json = serde_json::json!([
+            {
+                "id": 2577963, "title": "Track A", "artist": "Artist A", "creator": "Mapper",
+                "status": "ranked", "genre_id": 10, "language_id": 12,
+                "beatmaps": [{"id": 1, "version": "Oni", "mode_int": 1, "difficulty_rating": 5.0}]
+            },
+            {
+                "id": 2355532, "title": "Track B", "artist": "Artist B", "creator": "Mapper",
+                "status": "ranked", "genre_id": 11, "language_id": 2,
+                "beatmaps": [{"id": 2, "version": "Oni", "mode_int": 1, "difficulty_rating": 5.5}]
+            }
+        ])
+        .to_string();
+        let (sets, count) = parse_sets(&json).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(sets[0].genre_id, Some(10));
+        assert_eq!(sets[0].language_id, Some(12));
+        assert_eq!(sets[1].genre_id, Some(11));
+        assert_eq!(sets[1].language_id, Some(2));
+
+        let electronic = SearchFilter {
+            genre: OsuGenre::Electronic,
+            language: OsuLanguage::Any,
+        };
+        assert!(electronic.matches(&sets[0]));
+        assert!(!electronic.matches(&sets[1]));
+
+        let english_metal = SearchFilter {
+            genre: OsuGenre::Metal,
+            language: OsuLanguage::English,
+        };
+        assert!(!english_metal.matches(&sets[0]));
+        assert!(english_metal.matches(&sets[1]));
     }
 }

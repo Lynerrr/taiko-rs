@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use crate::download::{self, Category, Diff, Job, SetInfo, SortKey};
+use crate::download::{
+    self, Category, Diff, Job, OsuGenre, OsuLanguage, SearchFilter, SetInfo, SortKey,
+};
 use crate::hit::{Canvas, Hit};
 use crate::library::Entry;
 use crate::render::{accent, approach, rgba};
@@ -30,6 +32,8 @@ const PANEL_ROWS: usize = 3;
 pub enum Menu {
     Status,
     Sort,
+    Genre,
+    Language,
 }
 
 /// A result's cover in `download::covers_dir`.
@@ -77,6 +81,8 @@ pub struct Browse {
     other_category: Category,
     pub sort: SortKey,
     pub desc: bool,
+    pub genre: OsuGenre,
+    pub language: OsuLanguage,
     pub results: Vec<SetInfo>,
     pub cursor: usize,
     scroll: f32,
@@ -142,6 +148,8 @@ impl Default for Browse {
             other_category: Category::CustomApproved,
             sort: SortKey::Relevance,
             desc: true,
+            genre: OsuGenre::Any,
+            language: OsuLanguage::Any,
             results: Vec::new(),
             cursor: 0,
             scroll: 0.0,
@@ -221,6 +229,10 @@ impl Browse {
     fn fetch(&mut self, query: String, page: usize) {
         let (tx, rx) = mpsc::channel();
         let (category, sort, desc) = (self.category, self.sort, self.desc);
+        let filter = SearchFilter {
+            genre: self.genre,
+            language: self.language,
+        };
         let loved: Option<Vec<u32>> = self
             .loved_here
             .as_ref()
@@ -251,7 +263,7 @@ impl Browse {
                     crate::custom::search(&query, c == Category::CustomApproved, sort, desc)
                         .map(|sets| (sets, false))
                 }
-                _ => download::search(&query, category, sort, desc, page),
+                _ => download::search(&query, category, sort, desc, filter, page),
             };
             let _ = tx.send(found);
         });
@@ -475,6 +487,26 @@ impl Browse {
             self.desc = s.default_desc();
         }
         self.search_now();
+    }
+
+    pub fn set_genre(&mut self, genre: OsuGenre) {
+        self.opened = None;
+        self.menu = None;
+        if genre != self.genre {
+            self.genre = genre;
+            self.forget_results();
+            self.search_now();
+        }
+    }
+
+    pub fn set_language(&mut self, language: OsuLanguage) {
+        self.opened = None;
+        self.menu = None;
+        if language != self.language {
+            self.language = language;
+            self.forget_results();
+            self.search_now();
+        }
     }
 
     pub fn step_category(&mut self, dir: i32) {
@@ -973,6 +1005,31 @@ impl Browse {
                 right_of_filters = hx + hw;
             }
         }
+        let fy2 = fy + 24.0;
+        let genre_x = x0;
+        let mut lang_x = genre_x;
+        let has_extra_row = !self.category.is_ours();
+        if has_extra_row {
+            let gw = dropdown(
+                c,
+                genre_x,
+                fy2,
+                "GENRE",
+                self.genre.name(),
+                Hit::DlMenu(2),
+                self.menu == Some(Menu::Genre),
+            );
+            lang_x = genre_x + gw + 6.0;
+            let _ = dropdown(
+                c,
+                lang_x,
+                fy2,
+                "LANG",
+                self.language.name(),
+                Hit::DlMenu(3),
+                self.menu == Some(Menu::Language),
+            );
+        }
         if !self.results.is_empty() {
             let n = self.results.len();
             let count = match self.loved_count {
@@ -997,7 +1054,10 @@ impl Browse {
         } else {
             0.0
         };
-        let (top, bottom) = (LIST_TOP, LIST_BOTTOM - panel_h);
+        let (top, bottom) = (
+            LIST_TOP + if has_extra_row { 24.0 } else { 0.0 },
+            LIST_BOTTOM - panel_h,
+        );
         let view = bottom - top;
         // A last row says whether more are coming.
         let rows = self.results.len() + usize::from(!self.results.is_empty());
@@ -1363,13 +1423,38 @@ impl Browse {
                         .map(|(i, k)| (sort_name(*k).to_string(), *k == self.sort, Hit::DlSort(i)))
                         .collect(),
                 ),
+                Menu::Genre => (
+                    genre_x,
+                    OsuGenre::ALL
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| (g.name().to_string(), *g == self.genre, Hit::DlGenre(i)))
+                        .collect(),
+                ),
+                Menu::Language => (
+                    lang_x,
+                    OsuLanguage::ALL
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| {
+                            (
+                                l.name().to_string(),
+                                *l == self.language,
+                                Hit::DlLanguage(i),
+                            )
+                        })
+                        .collect(),
+                ),
             };
             let mw = items
                 .iter()
                 .map(|(l, _, _)| Canvas::text_width(8.0, l))
                 .fold(90.0_f32, f32::max)
                 + 24.0;
-            let my = fy + 24.0;
+            let my = match menu {
+                Menu::Genre | Menu::Language => fy2 + 24.0,
+                Menu::Status | Menu::Sort => fy + 24.0,
+            };
             let mh = items.len() as f32 * 18.0 + 6.0;
             c.round_rect(
                 [mx, my],

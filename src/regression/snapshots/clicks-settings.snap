@@ -2,7 +2,7 @@ screen settings: Settings, 25 areas
 Tab(0) @217,31 -> Select +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +"3.08" +30 more -"1.00 s" -"1.00x" -"<  1.00x  >" -"AUDIO" -"GAMEPLAY" -"Hide GREAT splash" -25 more
 Tab(1) @295,31 -> Settings
 Tab(2) @396,31 -> MpMenu +"An account plays online: lobbies, friends, leaderboards." +"Back" +"CREATE ACCOUNT" +"Enter" +"Esc" +"FORGOT PASSWORD?" +10 more -"1.00 s" -"1.00x" -"<  1.00x  >" -"AUDIO" -"GAMEPLAY" -"Hide GREAT splash" -25 more
-Tab(3) @498,31 -> Download +"Has leaderboard" +"Relevance" +"SORT" +"STATUS" +"Up/Down select   Left/Right difficulty   Enter download / play   Ctrl+Left/Right status   Ctrl+Up/Down sort   Ctrl+Tab osu! / taiko.rs" +"hide installed" +6 more -"1.00 s" -"1.00x" -"<  1.00x  >" -"AUDIO" -"GAMEPLAY" -"Hide GREAT splash" -25 more
+Tab(3) @498,31 -> Download +"Any" +"GENRE" +"Has leaderboard" +"LANG" +"Relevance" +"SORT" +9 more -"1.00 s" -"1.00x" -"<  1.00x  >" -"AUDIO" -"GAMEPLAY" -"Hide GREAT splash" -25 more
 SettingsSection(0) @122,79 -> Settings
 SettingsSection(1) @122,119 -> Settings +"+0 ms" +"0%" +"100%" +"35%" +"70%" +"AUDIO" +14 more -"1.00 s" -"1.00x" -"<  1.00x  >" -"GAMEPLAY" -"Hide GREAT splash" -"How fast notes travel. Shortcut: F3 / F4." -10 more
 SettingsSection(2) @122,159 -> Settings +"Alt+F4 leaves the map" +"D" +"Drum" +"Drum keys in menus" +"Enter, then press the new key, or a button of a gamepad or drum controller (Delete: none, Esc:" +"F" +16 more -"1.00 s" -"1.00x" -"<  1.00x  >" -"GAMEPLAY" -"Hide GREAT splash" -"How fast notes travel. Shortcut: F3 / F4." -11 more
