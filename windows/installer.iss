@@ -16,8 +16,8 @@ AppId={{6B0E4C3A-2F1D-4E7B-9A55-7C3D1E8F2A61}
 AppName=taiko.rs
 AppVersion={#AppVersion}
 AppPublisher=Lynerrr
-AppPublisherURL=https://github.com/Lynerrr/taiko-rs
-AppSupportURL=https://github.com/Lynerrr/taiko-rs/issues
+AppPublisherURL=https://github.com/taiko-rs/taiko-rs
+AppSupportURL=https://github.com/taiko-rs/taiko-rs/issues
 ; Paths below are relative to the repository root.
 SourceDir=..
 OutputDir=.

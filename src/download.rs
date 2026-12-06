@@ -19,7 +19,7 @@ use crate::net;
 const USER_AGENT: &str = concat!(
     "taiko-rs/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/Lynerrr/taiko-rs)"
+    " (+https://github.com/taiko-rs/taiko-rs)"
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

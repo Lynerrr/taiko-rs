@@ -19,10 +19,10 @@ A small, fast osu!taiko client in Rust, built for Linux/Wayland, with Windows an
 Install or update with one command (no root needed):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.sh | sh
 ```
 
-It downloads the latest x86_64 build from the [releases](https://github.com/Lynerrr/taiko-rs/releases/tag/latest)
+It downloads the latest x86_64 build from the [releases](https://github.com/taiko-rs/taiko-rs/releases/tag/latest)
 to `~/.local/bin/taiko-rs`, adds it to the app menu (with an icon) and launches it. Run it again to
 update; `sh -s -- --no-launch` installs without starting it and `sh -s -- --uninstall` removes it
 (settings and maps are kept). The build needs glibc 2.39+ (Ubuntu 24.04+, Debian 13+, Fedora
@@ -51,10 +51,10 @@ Build needs `clang` and PipeWire headers for the default `pipewire` feature; bui
 Install or update with one PowerShell command (no admin needed):
 
 ```powershell
-irm https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.ps1 | iex
+irm https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.ps1 | iex
 ```
 
-It downloads the latest build from the [releases](https://github.com/Lynerrr/taiko-rs/releases/tag/latest)
+It downloads the latest build from the [releases](https://github.com/taiko-rs/taiko-rs/releases/tag/latest)
 into `%LOCALAPPDATA%\Programs\taiko-rs`, adds Start menu and desktop shortcuts and launches it.
 Maps come from your osu! stable Songs folder (`%LOCALAPPDATA%\osu!\Songs`); without osu!, drop
 `.osz` files into `%APPDATA%\taiko-rs\Songs`. Settings live in `%APPDATA%\taiko-rs\config.txt`.
@@ -62,7 +62,7 @@ Both builds are produced by GitHub Actions on every push.
 
 ## Android
 
-Install `taiko-rs-android.apk` from the [releases](https://github.com/Lynerrr/taiko-rs/releases/tag/latest)
+Install `taiko-rs-android.apk` from the [releases](https://github.com/taiko-rs/taiko-rs/releases/tag/latest)
 (Android 8.0+, 64-bit ARM; allow installing from your browser or file manager when asked). To
 update, install the new APK over the old one.
 

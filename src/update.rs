@@ -23,7 +23,7 @@ use std::time::Duration;
 pub const BUILD: Option<&str> = option_env!("GITHUB_SHA");
 const REPO: &str = match option_env!("GITHUB_REPOSITORY") {
     Some(r) => r,
-    None => "Lynerrr/taiko-rs",
+    None => "taiko-rs/taiko-rs",
 };
 /// The channel this binary was built for (`TAIKO_CHANNEL` in CI). Tests always see Stable, so
 /// what they draw doesn't depend on which channel's release job runs them.
@@ -719,6 +719,12 @@ mod tests {
         // channel, so they would differ there.
         assert_eq!(BUILD_CHANNEL, Channel::Stable);
         assert_eq!(Updater::new(false).channel(), Channel::Stable);
+    }
+
+    #[test]
+    fn default_repo_points_to_org() {
+        let expected = option_env!("GITHUB_REPOSITORY").unwrap_or("taiko-rs/taiko-rs");
+        assert_eq!(REPO, expected);
     }
 
     /// An updater whose check at launch is under way, whatever this build is.
