@@ -469,6 +469,136 @@ pub fn draw_greeting(c: &mut Canvas, cx: f32, y: f32, alpha: f32) {
     c.text(x, y, size, rgba(0xffd34d, alpha), label);
 }
 
+/// Draws pixel-art accumulated snowdrifts, frosty corner ice, and hanging icicles on a panel
+/// (used on the main menu playfield lane).
+pub fn draw_panel_frost(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    if w <= 24.0 || h <= 24.0 {
+        return;
+    }
+    let px = art_pixel_size(2.0);
+    let inset = 6.0;
+
+    // 1. Subtle frosty ice sheen along the top inner border and corners of the panel.
+    c.rect(x + 4.0, y + 1.0, w - 8.0, px * 1.5, rgba(0xa8dcff, 0.14));
+    c.rect(
+        x + 4.0,
+        y + h - px * 1.5 - 1.0,
+        w - 8.0,
+        px * 1.5,
+        rgba(0x7cb8e8, 0.12),
+    );
+    // Stepped pixel frost triangles tucked into the four corners.
+    for &(cx, cy, sx, sy) in &[
+        (x + 3.0, y + 3.0, 1.0_f32, 1.0_f32),
+        (x + w - 3.0 - px, y + 3.0, -1.0, 1.0),
+        (x + 3.0, y + h - 3.0 - px, 1.0, -1.0),
+        (x + w - 3.0 - px, y + h - 3.0 - px, -1.0, -1.0),
+    ] {
+        for row in 0..5 {
+            let len = 5 - row;
+            let rx = if sx > 0.0 {
+                cx
+            } else {
+                cx - (len - 1) as f32 * px
+            };
+            let ry = cy + sy * row as f32 * px;
+            c.rect(
+                rx,
+                ry,
+                len as f32 * px,
+                px,
+                rgba(0xbce4ff, 0.16 - row as f32 * 0.025),
+            );
+        }
+    }
+
+    // 2. Accumulated pixel snowdrifts along the top edge of the panel.
+    let cols = ((w - 2.0 * inset) / px).floor().max(0.0) as usize;
+    for col in 0..cols {
+        let u = col as f32 / cols.max(1) as f32;
+        // Taper smoothly near the left/right rounded corners.
+        let edge = (u * 14.0).min((1.0 - u) * 14.0).clamp(0.0, 1.0);
+        // Organic snowdrift mounds using layered low-frequency waves.
+        let wave = 0.52
+            + 0.28 * (u * std::f32::consts::TAU * 3.0 + 0.4).sin()
+            + 0.20 * (u * std::f32::consts::TAU * 7.0 + 1.9).cos();
+        let height_px = ((1.0 + wave * 3.4) * edge).round() as i32;
+        if height_px <= 0 {
+            continue;
+        }
+        let bx = x + inset + col as f32 * px;
+        let top_y = y - height_px as f32 * px + px;
+
+        // Crisp dark outline above the snow mound so it reads cleanly over light backgrounds.
+        c.rect(
+            bx,
+            top_y - px * 0.6,
+            px + 0.15,
+            px * 0.65,
+            rgba(0x111520, 0.55),
+        );
+        // Main bright white snow body.
+        c.rect(
+            bx,
+            top_y,
+            px + 0.15,
+            height_px as f32 * px + 0.15,
+            rgba(0xf4f8ff, 0.94),
+        );
+        // Cool icy-blue lower lip where the snow settles onto the panel edge.
+        c.rect(bx, y, px + 0.15, px * 1.05, rgba(0xb4d3f2, 0.88));
+        // Occasional small overhanging snow lip drooping onto the dark panel frame.
+        if (hash_u32(col as u32 ^ 0x3141_5926) & 7) == 0 && edge > 0.7 {
+            c.rect(bx, y + px, px + 0.15, px * 0.9, rgba(0xd8ecff, 0.75));
+        }
+    }
+
+    // 3. Translucent pixel icicles hanging from the bottom edge of the panel (denser on the sides
+    //    so the centre above the PLAY title stays clean).
+    let icicle_step = px * 3.0;
+    let slots = ((w - 24.0) / icicle_step).floor().max(0.0) as usize;
+    for s in 0..slots {
+        let u = (s as f32 + 0.5) / slots.max(1) as f32;
+        let h_val = hash_u32(s as u32 ^ 0x9c4e_71a3);
+        let centre_dist = (u - 0.5).abs() * 2.0; // 0 in middle, 1 at edges
+        // Keep middle sparser and shorter so the PLAY title below is untouched.
+        let threshold = if centre_dist < 0.32 { 2 } else { 5 };
+        if (h_val % 10) >= threshold {
+            continue;
+        }
+        let max_len = if centre_dist < 0.32 { 3 } else { 7 };
+        let len_px = 2 + ((h_val >> 4) % max_len) as usize;
+        let ix = x + 12.0 + s as f32 * icicle_step;
+        let iy = y + h - 0.5;
+        for row in 0..len_px {
+            let taper = 1.0 - (row as f32 / len_px as f32);
+            let iw = if taper > 0.62 {
+                px * 2.0
+            } else if taper > 0.25 {
+                px * 1.35
+            } else {
+                px * 0.85
+            };
+            let a = (0.72 - row as f32 * 0.06).clamp(0.28, 0.75);
+            c.rect(
+                ix - iw * 0.5,
+                iy + row as f32 * px,
+                iw,
+                px + 0.1,
+                rgba(0x9bd6ff, a),
+            );
+            // Left-side icy specular glint.
+            c.rect(
+                ix - iw * 0.5,
+                iy + row as f32 * px,
+                (px * 0.55).min(iw),
+                px + 0.1,
+                rgba(0xf2faff, (a + 0.18).min(0.92)),
+            );
+        }
+    }
+}
+
 fn hash_u32(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);

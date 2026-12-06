@@ -943,13 +943,11 @@ impl Menu {
     /// corner brackets that slide to the selected one. Choosing moves only the selector; in a
     /// kiai the notes hop on the beat.
     fn draw_panel(&self, c: &mut Canvas) {
-        crate::style::panel(
-            c,
-            panel_x(),
-            lane_top(),
-            c.width - 2.0 * panel_x(),
-            lane_h(),
-        );
+        let w = c.width - 2.0 * panel_x();
+        crate::style::panel(c, panel_x(), lane_top(), w, lane_h());
+        if crate::season::is_new_year() {
+            crate::season::draw_panel_frost(c, panel_x(), lane_top(), w, lane_h());
+        }
     }
 
     /// The song playing, as autoplay would play it: its notes cross the panel behind the menu's
