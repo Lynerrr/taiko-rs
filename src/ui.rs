@@ -4558,14 +4558,14 @@ pub fn draw_mod_select(
         let col = if mods.incompatible(m) { 0x555560 } else { col };
         let text = format!("{} {}", m.acronym(), m.name());
         let cw = Canvas::text_width(6.0, &text) + 14.0;
-        if fx + cw > px + pw - 16.0 {
-            c.text(
-                fx,
-                fav_y + 5.0,
-                7.0,
-                rgba(0x8a8aa0, 1.0),
-                &format!("+{}", favs.len() - k),
-            );
+        let more = format!("+{}", favs.len() - k);
+        let reserve = if k + 1 < favs.len() {
+            Canvas::text_width(7.0, &more) + 4.0
+        } else {
+            0.0
+        };
+        if fx + cw + reserve > px + pw - 16.0 {
+            c.text(fx, fav_y + 5.0, 7.0, rgba(0x8a8aa0, 1.0), &more);
             break;
         }
         if c.hovered(fx, fav_y, cw, 16.0) {

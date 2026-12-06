@@ -1,20 +1,21 @@
 EZ Easy "Easy" x0.5000 unranked false relax false hp(5) 2.500 scroll 0.800 od(5) 2.500 rate 1.000 | not with HR
-NF NoFail "No Fail" x0.5000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with SD,PF,RX,AT
+NF NoFail "No Fail" x0.5000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with SD,PF,AH,RX,AT
 HT HalfTime "Half Time" x0.3000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 0.750 | not with DC,DT,NC,WU,WD
 DC Daycore "Daycore" x0.3000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 0.750 | not with HT,DT,NC,WU,WD
 HA Half "Half Notes" x0.5000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with
 NB NoFinishers "No Finishers" x0.9000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with AB
 HR HardRock "Hard Rock" x1.0600 unranked false relax false hp(5) 7.000 scroll 1.867 od(5) 7.000 rate 1.000 | not with EZ
-SD SuddenDeath "Sudden Death" x1.0000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,PF,RX,AT
-PF Perfect "Perfect" x1.0000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,RX,AT
+SD SuddenDeath "Sudden Death" x1.0000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,PF,AH,RX,AT
+PF Perfect "Perfect" x1.0000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,AH,RX,AT
+AH ActiveHealth "Active Health" x1.0000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,PF,RX,AT
 DT DoubleTime "Double Time" x1.1200 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.500 | not with HT,DC,NC,WU,WD
 NC Nightcore "Nightcore" x1.1200 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.500 | not with HT,DC,DT,WU,WD
 HD Hidden "Hidden" x1.0600 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with SU,MM,RA
 FL Flashlight "Flashlight" x1.1200 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with SP,RA,MV
 PR Precise "Precise" x1.0600 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 7.000 rate 1.000 | not with
 GN GreatOrNothing "Great or Nothing" x1.0400 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with
-RX Relax "Relax" x1.0000 unranked false relax true hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,PF,AT,AL
-AT Autoplay "Autoplay" x1.0000 unranked true relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,PF,RX,AL
+RX Relax "Relax" x1.0000 unranked false relax true hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,PF,AH,AT,AL
+AT Autoplay "Autoplay" x1.0000 unranked true relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with NF,SD,PF,AH,RX,AL
 SW Swap "Swap" x1.0000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with RD
 RD Random "Random" x1.0400 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with SW
 CS ConstantSpeed "Constant Speed" x0.9000 unranked false relax false hp(5) 5.000 scroll 1.000 od(5) 5.000 rate 1.000 | not with AS,HS

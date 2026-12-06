@@ -2038,3 +2038,54 @@ fn autoplay_does_not_hit_while_held() {
     g.autoplay(None);
     assert!(g.stats.great > 0, "resumed autoplay hits notes");
 }
+
+#[test]
+fn active_health_starts_full_recovers_on_hits_and_fails_at_zero() {
+    let mut notes = String::new();
+    for i in 0..30 {
+        notes.push_str(&format!("256,192,{},1,0,0:0:0:0:\n", 1000 + i * 250));
+    }
+    let osu = format!(
+        "osu file format v14\n[General]\nMode: 1\n[Difficulty]\nHPDrainRate:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n{notes}"
+    );
+    let map = beatmap::parse_raw(&osu);
+
+    // Starts at 100% HP, drains on misses, recovers on GREATs, and passes if ending above 0% (even < 50%).
+    let mut g = Game::with_mods(map, Arc::new(Silence), None, Mods::parse("AH"));
+    assert_eq!(g.hp(), 1.0);
+    assert!(!g.mods.unranked());
+    // Miss 8 notes: at HP 5 each miss drains 0.08 -> 0.36 remaining, still alive.
+    for i in 0..8 {
+        g.apply(i, Judge::Miss, 1000.0 + i as f64 * 250.0, None);
+    }
+    assert!(!g.failed_early(), "still alive above 0% HP");
+    assert!(
+        !g.failed(),
+        "Active Health passes if above 0% even below 50%"
+    );
+    let after_misses = g.hp();
+    assert!(after_misses > 0.3 && after_misses < 0.4, "{after_misses}");
+
+    // GREAT recovers HP, OK recovers less than GREAT.
+    g.apply(8, Judge::Great, 3000.0, Some(0.0));
+    let after_great = g.hp();
+    g.apply(9, Judge::Ok, 3250.0, Some(30.0));
+    let after_ok = g.hp();
+    assert!(after_great > after_misses);
+    assert!(after_ok > after_great);
+    assert!(after_ok - after_great < after_great - after_misses);
+
+    // Draining all the way to 0% fails immediately.
+    for i in 10..20 {
+        g.apply(i, Judge::Miss, 1000.0 + i as f64 * 250.0, None);
+    }
+    assert_eq!(g.hp(), 0.0);
+    assert!(g.failed_early(), "hitting 0% HP fails immediately");
+    assert!(g.failed());
+
+    // Seeking back before the start resets full HP and clears fail state.
+    g.time = 5000.0;
+    g.seek(-10_000.0, None, 0.0);
+    assert_eq!(g.hp(), 1.0);
+    assert!(!g.failed_early());
+}

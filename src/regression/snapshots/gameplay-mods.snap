@@ -43,6 +43,11 @@ basics             great 0 ok 1 miss 0 | combo 1 max 1 | score 1387 | rolls 0 sw
 big-notes          great 40 ok 0 miss 0 | combo 40 max 40 | score 1005600 | rolls 0 swells 0 strong 16 | acc 100.0000 | err 0.00 ur 0.00 | hp 1.0000 | failed false
 rolls-and-swells   great 14 ok 0 miss 0 | combo 14 max 14 | score 1005640 | rolls 59 swells 2 strong 0 | acc 100.0000 | err 0.00 ur 0.00 | hp 1.0000 | failed false
 stream             great 8 ok 0 miss 1 | combo 0 max 8 | score 31912 | rolls 0 swells 0 strong 0 | acc 88.8889 | err 0.00 ur 0.00 | hp 0.0501 | failed true
+== AH (ActiveHealth) x1.000
+basics             great 58 ok 6 miss 0 | combo 64 max 64 | score 870330 | rolls 0 swells 0 strong 0 | acc 95.3125 | err -3.98 ur 221.05 | hp 1.0000 | failed false
+big-notes          great 40 ok 0 miss 0 | combo 40 max 40 | score 1005600 | rolls 0 swells 0 strong 16 | acc 100.0000 | err 0.00 ur 0.00 | hp 1.0000 | failed false
+rolls-and-swells   great 14 ok 0 miss 0 | combo 14 max 14 | score 1005640 | rolls 59 swells 2 strong 0 | acc 100.0000 | err 0.00 ur 0.00 | hp 1.0000 | failed false
+stream             great 143 ok 0 miss 17 | combo 7 max 8 | score 577227 | rolls 0 swells 0 strong 0 | acc 89.3750 | err 0.00 ur 0.00 | hp 0.9470 | failed false
 == DT (DoubleTime) x1.120
 basics             great 58 ok 6 miss 0 | combo 64 max 64 | score 974770 | rolls 0 swells 0 strong 0 | acc 95.3125 | err -2.66 ur 147.37 | hp 1.0000 | failed false
 big-notes          great 40 ok 0 miss 0 | combo 40 max 40 | score 1126272 | rolls 0 swells 0 strong 16 | acc 100.0000 | err 0.00 ur 0.00 | hp 1.0000 | failed false

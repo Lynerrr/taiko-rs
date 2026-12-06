@@ -74,10 +74,11 @@ const FORMULA: [(Mod, u32); 5] = [
     (Mod::Flashlight, 1024),
 ];
 /// Mods whose only effect on pp is the speed or the notes (`stars::load_played`), or none.
-const NEUTRAL: [Mod; 8] = [
+const NEUTRAL: [Mod; 9] = [
     Mod::NoFail,
     Mod::SuddenDeath,
     Mod::Perfect,
+    Mod::ActiveHealth,
     Mod::DoubleTime,
     Mod::Nightcore,
     Mod::HalfTime,
