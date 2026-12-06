@@ -33,10 +33,12 @@ text   57,126  low-od
 text  431,126  1.21
 text  494,141  OD
 text  514,141  5.0
-text  545,141  BPM
-text  572,141  200
-text  603,141  Length
-text  651,141  0:09
+text  545,141  HP
+text  565,141  5.0
+text  596,141  BPM
+text  623,141  200
+text  654,141  Length
+text  702,141  0:09
 text   56,148  big-notes
 text  431,148  1.93
 text  494,153  Notes

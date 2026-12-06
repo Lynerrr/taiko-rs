@@ -3289,3 +3289,39 @@ fn journey_settings_marathon_modal_fits_inside_viewport_across_aspect_ratios() {
         }
     }
 }
+
+#[test]
+fn journey_card_displays_map_hp_with_mods() {
+    let mut map = maps::basics();
+    map.od = 5.0;
+    map.hp = 6.0;
+    let songs = Songs::new("journey-map-hp", &[map]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let local = s.library[0].path.clone();
+    let pick = item("HP Test", "basics", 9201);
+    journey_with(
+        &mut s,
+        vec![QueuedMap {
+            item: pick,
+            source: MapSource::Local(local),
+        }],
+    );
+
+    for (mods, expected) in [
+        (Mods::NONE, "6.0"),
+        (Mods::parse("EZ"), "3.0"),
+        (Mods::parse("HR"), "8.4"),
+    ] {
+        s.cfg.mods = mods;
+        now += Duration::from_millis(50);
+        let c = frame(&mut s, now);
+        assert!(
+            c.texts.iter().any(|(_, t)| t == "HP") && c.texts.iter().any(|(_, t)| t == expected),
+            "Journey card with {mods:?} must show HP {expected}: {:?}",
+            c.texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()
+        );
+    }
+}

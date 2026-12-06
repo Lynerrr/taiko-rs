@@ -97,17 +97,20 @@ impl Preview {
         // Stats as label + value, flowed left to right; the first group is the map's, the second its notes.
         let mut stats: [Vec<StatCell>; 4] = [
             // As it plays: EZ / HR / Precise, and the speed, which shrinks or grows the windows.
-            vec![(
-                "OD",
-                format!(
-                    "{:.1}",
-                    crate::beatmap::od_at_rate(
-                        self.mods.od_with(e.meta.od, crate::od_override::get()),
-                        self.requested_rate.0,
-                    )
+            vec![
+                (
+                    "OD",
+                    format!(
+                        "{:.1}",
+                        crate::beatmap::od_at_rate(
+                            self.mods.od_with(e.meta.od, crate::od_override::get()),
+                            self.requested_rate.0,
+                        )
+                    ),
+                    1.0,
                 ),
-                1.0,
-            )],
+                ("HP", format!("{:.1}", self.mods.hp(e.meta.hp)), 1.0),
+            ],
             Vec::new(),
             Vec::new(),
             Vec::new(),

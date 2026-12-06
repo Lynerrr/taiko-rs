@@ -2485,7 +2485,7 @@ fn the_stats_are_one_dense_line_under_the_difficulty() {
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("{name} in the details"))
     };
-    let caps: Vec<[f32; 4]> = ["OD", "BPM", "LENGTH", "NOTES"]
+    let caps: Vec<[f32; 4]> = ["OD", "HP", "BPM", "LENGTH", "NOTES"]
         .iter()
         .map(|n| at(n))
         .collect();
@@ -4370,5 +4370,52 @@ fn sticky_folder_header_pins_when_scrolled_past_and_collapses_cleanly() {
         ),
         Some(Hit::SectionHeader(0)),
         "classic sticky header wins hit-testing above scrolling rows"
+    );
+}
+
+#[test]
+fn map_hp_is_shown_across_song_select_and_pause_with_mods() {
+    let mut map = maps::basics();
+    map.od = 5.0;
+    map.hp = 6.0;
+    let (mut s, _songs, mut now) = menu_look_with("select-map-hp", &[map]);
+
+    // Modern song select shows HP with NM, EZ (x0.5), and HR (x1.4).
+    for (mods, expected) in [
+        (Mods::NONE, "6.0"),
+        (Mods::parse("EZ"), "3.0"),
+        (Mods::parse("HR"), "8.4"),
+    ] {
+        s.cfg.mods = mods;
+        let c = settled(&mut s, &mut now);
+        assert!(
+            c.texts.iter().any(|(_, t)| t == "HP") && c.texts.iter().any(|(_, t)| t == expected),
+            "modern song select with {mods:?} must show HP {expected}: {:?}",
+            c.texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    // Classic song select also shows HP with mods applied.
+    s.cfg.main_menu = false;
+    s.cfg.mods = Mods::parse("HR");
+    now += Duration::from_millis(16);
+    let c = settled(&mut s, &mut now);
+    assert!(
+        c.texts.iter().any(|(_, t)| t == "HP ") && c.texts.iter().any(|(_, t)| t == "8.4"),
+        "classic song select with HR must show HP 8.4: {:?}",
+        c.texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()
+    );
+
+    // Pause overlay displays effective HP alongside OD.
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    press(&mut s, KeyCode::Escape, now);
+    let c = harness::frame(&mut s, now);
+    assert!(
+        c.texts
+            .iter()
+            .any(|(_, t)| t.contains("OD 7.0") && t.contains("HP 8.4")),
+        "pause menu must show OD 7.0 and HP 8.4 with HR: {:?}",
+        c.texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()
     );
 }
