@@ -76,6 +76,7 @@ impl State {
                     if here {
                         self.play_downloaded(&set);
                     } else {
+                        self.browse.note_interaction();
                         self.start_download(set);
                     }
                 }
@@ -175,15 +176,6 @@ impl Screen for Download {
         state
             .browse
             .set_hide_installed(state.cfg.download_hide_installed);
-        {
-            let custom = &state.select.custom_folder;
-            state
-                .browse
-                .drop_installed(&|set: &download::SetInfo| match set.custom {
-                    Some(_) => custom.values().any(|&id| id == set.id),
-                    None => installed.contains(&set.id),
-                });
-        }
         let dir = state.songs_dir.display().to_string();
         let lw = Select::list_width(canvas.width, state.cfg.song_list_share);
         state.preview.size = preview::PREVIEW_SIZE.1;
@@ -191,6 +183,12 @@ impl Screen for Download {
         if phone {
             let custom: std::collections::HashSet<u32> =
                 state.select.custom_folder.values().copied().collect();
+            state
+                .browse
+                .drop_installed_now(&|set: &download::SetInfo| match set.custom {
+                    Some(_) => custom.contains(&set.id),
+                    None => installed.contains(&set.id),
+                });
             state.draw_mobile_download(canvas, &installed, &custom);
         } else {
             let custom = &state.select.custom_folder;
