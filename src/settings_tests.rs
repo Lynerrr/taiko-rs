@@ -2827,7 +2827,7 @@ fn a_screen_opened_from_the_main_menu_fades_in() {
     assert_eq!(frame_off(&mut s), None);
     // Exit only asks, over the menu: nothing fades.
     s.close_settings();
-    s.click(crate::hit::Hit::MenuExit, None);
+    s.menu_open(menu::Item::Exit);
     assert!(s.quit_asked);
     assert_eq!(s.screen_fade, None);
 }

@@ -2957,7 +2957,7 @@ impl State {
     fn menu_open(&mut self, item: menu::Item) {
         // Song select is reached by moving the camera (`menu_shift`), not out of black.
         let shifts = item == menu::Item::Play && self.camera_moves();
-        if !shifts {
+        if !matches!(item, menu::Item::Exit) && !shifts {
             self.screen_fade = Some(0.0);
         }
         match item {
@@ -2967,6 +2967,7 @@ impl State {
             menu::Item::Download => self.open_download(),
             menu::Item::Editor => self.open_editor_home(),
             menu::Item::Settings => self.open_settings(),
+            menu::Item::Exit => self.ask_quit(),
         }
     }
 
@@ -16632,7 +16633,6 @@ impl State {
                 }
             }
             Hit::Support => self.support = Some(support::Note::open(Instant::now())),
-            Hit::MenuExit => self.ask_quit(),
             Hit::Music(control) => self.music_control(control),
             Hit::MusicBar => {
                 if let Some(p) = &mut self.player {

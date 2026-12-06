@@ -146,32 +146,31 @@ fn a_replay_or_autoplay_never_says_space_skips_its_intro() {
     assert!(!shows(&c, PROMPT), "autoplay doesn't offer it");
 }
 
-/// The main menu's lane has only where to go: Exit is a small button in the corner (asking, as
-/// Esc does), Medals are in the profile, and so is how long the game has been running, on the
-/// player's own profile only.
+/// The main menu keeps Exit as a note on its lane (asking first, as Esc does), while Medals
+/// and how long the game has been running live on the player's own profile only.
 #[test]
-fn the_main_menu_keeps_exit_in_a_corner_and_the_session_in_the_profile() {
-    let (mut s, _songs, mut now) = client("main-menu-corner", vec![maps::basics()]);
+fn the_main_menu_keeps_exit_on_the_lane_and_the_session_in_the_profile() {
+    let (mut s, _songs, mut now) = client("main-menu-exit-note", vec![maps::basics()]);
     s.cfg.main_menu = true;
     s.main_menu = Some(menu::Menu::new());
     now += FRAME;
     let c = frame(&mut s, now);
-    for gone in ["MEDALS", "EXIT", "Running", "In songs"] {
+    for gone in ["MEDALS", "Running", "In songs"] {
         assert!(!shows(&c, gone), "{gone} isn't on the main menu");
     }
-    let exit = s
-        .hits
+    assert!(shows(&c, "EXIT"), "Exit is on the main menu lane");
+    let exit_idx = menu::ITEMS
         .iter()
-        .find(|h| h.hit == crate::hit::Hit::MenuExit)
-        .expect("an exit button")
-        .rect;
+        .position(|&i| i == menu::Item::Exit)
+        .expect("Exit item");
     assert!(
-        exit[0] + exit[2] > c.width - 40.0 && exit[1] + exit[3] > 440.0,
-        "in the bottom right corner: {exit:?}"
+        s.hits
+            .iter()
+            .any(|h| h.hit == crate::hit::Hit::MenuItem(exit_idx)),
+        "Exit note is clickable"
     );
-    assert!(exit[2] <= 50.0 && exit[3] <= 40.0, "small: {exit:?}");
-    s.click(crate::hit::Hit::MenuExit, None);
-    assert!(s.quit_asked, "the button asks first");
+    s.menu_open(menu::Item::Exit);
+    assert!(s.quit_asked, "Exit asks first");
     s.quit_asked = false;
     press(&mut s, KeyCode::Escape, now);
     assert!(s.quit_asked, "so does Esc");
