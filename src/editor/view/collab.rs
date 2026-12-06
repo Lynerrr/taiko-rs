@@ -409,6 +409,16 @@ impl View {
             }
             CollabAct::StartAs(mode) => {
                 self.picking_mode = false;
+                self.commit_typing();
+                if self.ed.modified() {
+                    match self.save_file() {
+                        Ok(saved) => self.status = saved,
+                        Err(e) => {
+                            self.status = format!("can't save: {e}");
+                            return;
+                        }
+                    }
+                }
                 self.session_wanted = Some(mode);
                 return;
             }
@@ -547,7 +557,7 @@ impl View {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        let files = crate::editor::collab::connect::charts_in(&dir);
+        let files = crate::editor::collab::connect::chart_files(&dir);
         let path = s.diff_path(&dir, &files, &name, &chart);
         let mut ed = crate::editor::state::Editor::new(chart, path);
         ed.history.share();
@@ -1876,6 +1886,215 @@ mod tests {
         assert_eq!(v.take_session_request(), None, "taken once");
         draw(&mut v);
         assert_eq!(collab_buttons(&v).len(), 1, "the window is closed again");
+    }
+
+    #[test]
+    fn starting_collab_saves_effects_on_the_open_tko_and_keeps_them_when_switching() {
+        use crate::editor::chart::tests::MAP;
+        use crate::editor::collab::connect::{Connecting, HostSet};
+        use crate::editor::keyframes::Subject;
+        use crate::tko::{
+            clips::{Clip, Target},
+            format,
+            gimmick::FieldProp,
+            graph::Kind,
+            track::Ease,
+        };
+
+        let mut v = view(false);
+        let original = v.ed.path.clone();
+        let dir = original.parent().unwrap();
+        let other = dir.join("easy.osu");
+        std::fs::write(&other, MAP.replace("Version:Oni", "Version:Easy")).unwrap();
+        let tko = v.ed.make_tko().unwrap();
+        v.mode = Layer::Effects;
+        let node = v.ed.add_node(Kind::OnBeat, 10.0, 20.0).unwrap();
+        v.n_sel = Some(node);
+        v.n_typing = Some((0, "4".into()));
+        for _ in 0..2 {
+            v.key(
+                KeyCode::KeyS,
+                false,
+                Keys {
+                    ctrl: true,
+                    ..Keys::default()
+                },
+                None,
+            );
+        }
+        let saved = format::read(&std::fs::read_to_string(&tko).unwrap())
+            .unwrap()
+            .gimmick;
+        assert_eq!(saved.graph.node(node).unwrap().p[0], 4.0);
+        assert!(!v.ed.modified());
+        assert!(v.ed.key_here(Subject::Field(FieldProp::Zoom), 750.0, Ease::Linear));
+        assert_eq!(
+            v.ed.add_clips(vec![Clip::new(Target::Shake, 1000.0, 2000.0)])
+                .len(),
+            1
+        );
+        let fake = v.ed.place_note(1250.0, true, true).unwrap();
+        v.ed.selection.insert(fake);
+        let group = v.ed.motion_group().unwrap();
+        assert!(v.ed.set_path_preset(group, 0));
+        let expected = format::read(&v.ed.chart.to_text().unwrap())
+            .unwrap()
+            .gimmick;
+        assert_ne!(saved, expected, "there are effects that still need saving");
+        assert_eq!(expected.fakes[0].group, Some(group as u16 + 1));
+
+        v.press(
+            Btn::Collab(CollabAct::StartAs(Mode::Collab)),
+            Keys::default(),
+            None,
+        );
+        assert_eq!(v.take_session_request(), Some(Mode::Collab));
+        assert!(!v.ed.modified());
+        let set = HostSet::read(dir, Some(&v.ed.path)).unwrap();
+        let mut state = crate::editor::collab::session::tests::state();
+        state.mode = Mode::Collab;
+        for (doc, name) in state.documents.iter_mut().zip(set.descriptor().diffs) {
+            doc.name = name;
+        }
+        let mut connecting = Connecting::host(set, Some(&v.ed.path));
+        connecting
+            .take(LinkEvent::Joined {
+                session: state.session,
+                me: 1,
+                epoch: 1,
+                needs: Vec::new(),
+                done: 0,
+            })
+            .unwrap();
+        connecting
+            .take(LinkEvent::Down(Box::new(MapDown::State(state))))
+            .unwrap();
+        connecting
+            .take(LinkEvent::Down(Box::new(MapDown::SnapshotWanted {
+                seq: 0,
+            })))
+            .unwrap();
+        let ready = connecting.ready().unwrap().unwrap();
+        assert_eq!(ready.open, 1);
+        assert_eq!(ready.path, tko);
+        let (sync, ed) = Sync::join(
+            &ready.data,
+            ready.seq,
+            ready.me,
+            ready.epoch,
+            ready.open,
+            ready.path,
+        )
+        .unwrap();
+        let effects = |v: &View| {
+            format::read(&v.ed.chart.to_text().unwrap())
+                .unwrap()
+                .gimmick
+        };
+        v.ed = ed;
+        v.collab = Some(Box::new(Session::new(sync, ready.state, ready.me)));
+        assert_eq!(effects(&v), expected);
+        v.open_session_diff(0);
+        assert_eq!(v.ed.path, other);
+        v.open_session_diff(1);
+        assert_eq!(v.ed.path, tko);
+        assert_eq!(effects(&v), expected);
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), MAP);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_after_switching_difficulties_includes_unconfirmed_effect_edits() {
+        let mut v = view(true);
+        v.collab
+            .as_mut()
+            .unwrap()
+            .sync
+            .set_gimmick_for_tests(1, Default::default());
+        v.open_session_diff(1);
+        let tko = v.ed.path.clone();
+        assert!(v.ed.add_mark(2250.0));
+        v.open_session_diff(0);
+        assert_eq!(v.collab.as_ref().unwrap().sync.pending(), 1);
+        v.run(super::super::cmd::Cmd::Save, None);
+        let saved = crate::editor::chart::Chart::read(&tko).unwrap();
+        assert_eq!(saved.gimmick.unwrap().marks[0].time, 2250.0);
+        std::fs::remove_dir_all(tko.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_save_error_blocks_starting_collab() {
+        let mut v = view(false);
+        let tko = v.ed.make_tko().unwrap();
+        let initial = std::fs::read(&tko).unwrap();
+        let backup = crate::editor::chart::backup_of(&tko);
+        std::fs::create_dir(&backup).unwrap();
+        v.ed.add_mark(1250.0);
+        v.press(
+            Btn::Collab(CollabAct::StartAs(Mode::Collab)),
+            Keys::default(),
+            None,
+        );
+        assert_eq!(v.take_session_request(), None);
+        assert!(
+            v.status.contains("can't save") && v.status.contains("map.tko.bak"),
+            "{}",
+            v.status
+        );
+        assert!(v.ed.modified());
+        assert_eq!(std::fs::read(&tko).unwrap(), initial);
+        std::fs::remove_dir_all(tko.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn leaving_and_rejoining_keeps_the_tko_from_before_the_session_overwrites_it() {
+        use crate::editor::{chart::tests::MAP, collab::host_snapshot};
+        use crate::tko::format;
+
+        let mut v = view(false);
+        let plain = v.ed.path.clone();
+        let dir = plain.parent().unwrap();
+        let tko = v.ed.make_tko().unwrap();
+        v.ed.add_mark(1250.0);
+        v.ed.save().unwrap();
+        let local = std::fs::read(&tko).unwrap();
+        let empty = format::write(
+            &MAP.replace("Version:Oni", "Version:Oni (tko)"),
+            &Default::default(),
+        )
+        .unwrap();
+        let mut state = crate::editor::collab::session::tests::state();
+        state.documents[1].name = "Oni (tko)".into();
+        let snapshot =
+            host_snapshot(&[("Oni".into(), MAP.into()), ("Oni (tko)".into(), empty)]).unwrap();
+        let (sync, ed) = Sync::join(&snapshot, 0, 1, 1, 0, plain.clone()).unwrap();
+        v.ed = ed;
+        v.collab = Some(Box::new(Session::new(sync, state.clone(), 1)));
+        v.run(super::super::cmd::Cmd::Leave, None);
+        assert!(v.take_exit(), "{}", v.status);
+        let backup = dir
+            .join(".collab-backup")
+            .join(state.session.to_string())
+            .join("map.tko");
+        assert_eq!(std::fs::read(&backup).unwrap(), local);
+        let saved = format::read(&std::fs::read_to_string(&tko).unwrap())
+            .unwrap()
+            .gimmick;
+        assert!(saved.marks.is_empty(), "the session's version is written");
+
+        let (sync, ed) = Sync::join(&snapshot, 0, 1, 2, 1, tko.clone()).unwrap();
+        v.ed = ed;
+        v.collab = Some(Box::new(Session::new(sync, state, 1)));
+        v.ed.add_mark(3000.0);
+        v.run(super::super::cmd::Cmd::Leave, None);
+        assert!(v.take_exit(), "{}", v.status);
+        assert_eq!(std::fs::read(&backup).unwrap(), local);
+        let saved = format::read(&std::fs::read_to_string(&tko).unwrap())
+            .unwrap()
+            .gimmick;
+        assert_eq!(saved.marks[0].time, 3000.0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

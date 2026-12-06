@@ -219,7 +219,9 @@ impl Editor {
     pub fn wheel(&mut self, x: f32, y: f32, notches: i32, cfg: &mut Config) -> bool {
         let inside = |r: [f32; 4]| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3];
         if !self.panel_hidden && inside(self.presets_rect) {
-            let last = self.preset_count(cfg).saturating_sub(self.preset_rows());
+            let last = self
+                .preset_count(cfg)
+                .saturating_sub(self.preset_capacity());
             let by = self.preset_scroll as i32 - notches;
             self.preset_scroll = by.clamp(0, last as i32) as usize;
             return true;
@@ -309,6 +311,10 @@ impl Editor {
         hud::builtin_presets().len() + cfg.hud_presets.len()
     }
 
+    fn preset_capacity(&self) -> usize {
+        self.preset_rows() * if crate::mobile::active() { 2 } else { 1 }
+    }
+
     /// The preset at `i` of the panel's list: the game's, then the player's.
     fn preset_at(&self, i: usize, cfg: &Config) -> Option<(String, Layout)> {
         let builtin = hud::builtin_presets();
@@ -337,7 +343,7 @@ impl Editor {
         let next = (now + by).rem_euclid(n.max(1)) as usize;
         self.load_preset(next, cfg);
         // Scrolled just far enough to show it.
-        let lowest = next.saturating_sub(PRESET_ROWS - 1);
+        let lowest = next.saturating_sub(self.preset_capacity() - 1);
         self.preset_scroll = self.preset_scroll.clamp(lowest, next);
     }
 
@@ -374,7 +380,7 @@ impl Editor {
         };
         self.preset = Some(at);
         let row = hud::builtin_presets().len() + at;
-        self.preset_scroll = row.saturating_sub(PRESET_ROWS - 1);
+        self.preset_scroll = row.saturating_sub(self.preset_capacity() - 1);
         cfg.save();
     }
 
@@ -405,7 +411,9 @@ impl Editor {
                 if let Some(i) = self.preset.filter(|&i| i < cfg.hud_presets.len()) {
                     let (name, _) = cfg.hud_presets.remove(i);
                     self.preset = None;
-                    let last = self.preset_count(cfg).saturating_sub(PRESET_ROWS);
+                    let last = self
+                        .preset_count(cfg)
+                        .saturating_sub(self.preset_capacity());
                     self.preset_scroll = self.preset_scroll.min(last);
                     cfg.save();
                     return Outcome::Toast(
@@ -790,9 +798,10 @@ impl Editor {
         let rows = self.preset_rows();
         self.presets_rect = [ix, y, iw, rows as f32 * row_h()];
         let count = self.preset_count(cfg);
-        self.preset_scroll = self.preset_scroll.min(count.saturating_sub(rows * cols));
+        let capacity = self.preset_capacity();
+        self.preset_scroll = self.preset_scroll.min(count.saturating_sub(capacity));
         let list_y = y;
-        for cell in 0..rows * cols {
+        for cell in 0..capacity {
             let i = self.preset_scroll + cell;
             let (ix, iw) = (ix + (cell % cols) as f32 * (cell_w + GAP), cell_w);
             let ry = list_y + (cell / cols) as f32 * row_h();
@@ -834,8 +843,11 @@ impl Editor {
                 rgba(accent(), 1.0),
                 1.0,
             );
-            c.text(ix + 4.0, y + 3.0, 7.5, rgba(0xffffff, 1.0), name);
-            let cx = ix + 4.0 + settings::caret_x(7.5, name, *caret);
+            let room = iw - 8.0;
+            let visible = Canvas::fit_end(7.5, room, name);
+            let hidden = Canvas::text_width(7.5, name) - Canvas::text_width(7.5, &visible);
+            c.text(ix + 4.0, y + 3.0, 7.5, rgba(0xffffff, 1.0), &visible);
+            let cx = ix + 4.0 + (settings::caret_x(7.5, name, *caret) - hidden).clamp(0.0, room);
             c.caret(cx, y + 3.0, 7.5, rgba(0xffffff, 0.9));
         } else {
             let save = tr!("Save", "保存", "Сохр.");

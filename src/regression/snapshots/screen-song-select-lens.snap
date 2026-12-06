@@ -14,7 +14,8 @@ text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text   34,61   click to search (ctrl+f)...
+text   34,61   search...
+text  244,63   Collections
 text  336,63   Sort: artist
 text  434,63   Mods
 text  494,66   basics
@@ -102,7 +103,7 @@ text   44,230  Regression  |  mapped by tests
 text   47,230  recently played
 text  191,230  ascending
 text  306,238  not played yet
-text  431,238  reset
+text  431,238  Reset filters
 text   47,245  date added
 text   44,250  stream
 text  416,255  1 diff
@@ -111,11 +112,12 @@ text   44,264  Regression  |  mapped by tests
 text   47,275  headings: off
 text   45,284  low-od
 text  416,289  1 diff
-text   32,296  7 songs in all sources
-text  320,297  arrows move  Enter pick  Esc or Ctrl+S close
+text   47,290  Reset sort
 text  490,297  0:00 / 0:10
 text  675,297  peak 7.0 notes/s at 0:01
 text   44,298  Regression  |  mapped by tests
+text   32,311  7 songs in all sources
+text  320,312  arrows move  Enter pick  Esc or Ctrl+S close
 text  508,313  click / drag / wheel to scroll - play from where you stop
 text   44,318  high-od
 text  416,323  1 diff
@@ -128,7 +130,8 @@ hit   344,20    105x22   Tab(2)
 hit   457,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
 hit   326,56     92x20   SortList
-hit    24,54    296x24   TextField
+hit   234,56     86x20   CollectionPick
+hit    24,54    204x24   TextField
 hit    24,86    444x34   SongHeader(0)
 hit    44,120   424x22   SongRow(0)
 hit    24,142   444x34   SongHeader(1)
@@ -144,7 +147,7 @@ hit   488,250   334x44   Preview
 hit   709,64    102x20   BoardPage
 hit   480,414   350x22   Key(Enter)
 hit   472,221     8x48   SplitList
-hit    20,84    538x228  Lens(Panel)
+hit    20,84    538x243  Lens(Panel)
 hit    32,106   132x14   Lens(Sort(0))
 hit    32,121   132x14   Lens(Sort(1))
 hit    32,136   132x14   Lens(Sort(2))
@@ -157,6 +160,7 @@ hit    32,226   132x14   Lens(Sort(8))
 hit    32,241   132x14   Lens(Sort(9))
 hit    32,256   132x14   Lens(Sort(10))
 hit    32,271   132x14   Lens(Headings)
+hit    32,286   132x14   Lens(ResetSort)
 hit   176,106   112x14   Lens(Order(0))
 hit   176,121   112x14   Lens(Order(1))
 hit   176,136   112x14   Lens(Order(2))

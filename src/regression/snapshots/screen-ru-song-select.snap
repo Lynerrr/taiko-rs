@@ -14,8 +14,9 @@ text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text   34,61   click to search (ctrl+f)...
-text  336,63   Sort: artist
+text   34,61   search...
+text  190,63   Коллекции
+text  270,63   Сортировка: исполнитель
 text  434,63   Mods
 text  494,66   basics
 text  745,71   Рейтинг >
@@ -57,8 +58,9 @@ hit   254,20     89x22   Tab(1)
 hit   352,20    105x22   Tab(2)
 hit   465,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
-hit   326,56     92x20   SortList
-hit    24,54    296x24   TextField
+hit   260,56    158x20   SortList
+hit   180,56     74x20   CollectionPick
+hit    24,54    150x24   TextField
 hit    24,86    444x34   SongHeader(0)
 hit    44,120   424x22   SongRow(0)
 hit   701,101    16x13   SelectLike

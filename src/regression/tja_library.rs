@@ -395,8 +395,8 @@ fn a_tja_play_goes_to_a_server_with_tja_boards_with_its_chart() {
     assert!(results.results.vote_on.is_none());
 }
 
-/// An admin's /delboard clears the selected map's board, a TJA course's by its chart hash;
-/// /delboard with a hash clears that map's.
+/// An admin's /delboard, once confirmed, clears the selected map's board, a TJA course's by its
+/// chart hash (the question names the course); /delboard with a hash clears that map's.
 #[test]
 fn an_admin_clears_the_selected_tja_course_s_board() {
     let f = Folders::new("delboard");
@@ -424,7 +424,15 @@ fn an_admin_clears_the_selected_tja_course_s_board() {
     let path = s.library[oni].path.clone();
     s.select.select_path(&s.library, &path);
     s.admin_command("/delboard");
+    let asked = s.confirm.as_ref().map(|m| m.target.clone());
+    assert_eq!(
+        asked,
+        Some(s.library[oni].shown_label()),
+        "names the course"
+    );
+    s.confirm_answer(true);
     s.admin_command("/delboard 00000000000000ff");
+    s.confirm_answer(true);
     let sent = |s: &mut State, now: &mut Instant| {
         wait_for(s, now, |_| seen.lock().unwrap().admin.len() >= 2)
     };
@@ -1267,6 +1275,7 @@ fn a_folder_of_many_tja_files_is_a_song_per_file() {
     // A course can't be deleted alone (its chart file holds every course): the menu offers the
     // song only.
     s.select.menu = Some(ui::SongMenu {
+        cursor: None,
         row: s.select.cursor(),
         header: false,
         skin: false,

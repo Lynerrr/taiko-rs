@@ -46,8 +46,17 @@ impl Area {
     }
 
     pub fn parse(s: &str) -> Option<Area> {
-        let v: Vec<f32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
-        let [x, y, w, h] = v[..] else { return None };
+        let fields = s
+            .split(',')
+            .map(|field| field.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let [x, y, w, h] = fields[..] else {
+            return None;
+        };
+        if fields.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
         Some(Area { x, y, w, h }.clamped())
     }
 
@@ -408,8 +417,8 @@ pub fn preset_area(w: u32, h: u32, screen_w: f32, screen_h: f32) -> Area {
 /// How `begin` prepares the backdrop behind the playfield area and around it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AreaBackdrop {
-    /// A background shows behind the playfield (`bg_brightness > 0`); dim outside a framed area,
-    /// leave the area itself open.
+    /// A background shows behind the playfield (`bg_brightness > 0`); dim the whole screen evenly
+    /// when framed so the playfield area does not stand out as a bright box.
     SeeThrough,
     /// The render pass already cleared the whole target to the inside colour (`dims_background`
     /// with `bg_brightness == 0`); skip the inside rect and any outside bars that match it.
@@ -750,6 +759,20 @@ mod tests {
         assert!((b.w - 0.25).abs() < 1e-6 && (b.x - 0.375).abs() < 1e-6);
         assert_eq!(Area::FULL.scaled(1.5), Area::FULL);
         assert_eq!(Area::parse(&a.to_config()), Some(a));
+    }
+
+    #[test]
+    fn rejects_non_finite_or_malformed_saved_areas() {
+        for invalid in ["NaN", "inf", "-inf", "bad"] {
+            let mut fields = ["0.25", "0.25", "0.5", "0.5"];
+            for index in 0..fields.len() {
+                let original = std::mem::replace(&mut fields[index], invalid);
+                let text = fields.join(",");
+                assert_eq!(Area::parse(&text), None, "{text}");
+                fields[index] = original;
+            }
+        }
+        assert_eq!(Area::parse("0.25,bad,0.25,0.5,0.5"), None);
     }
 
     #[test]

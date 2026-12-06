@@ -1971,6 +1971,15 @@ fn the_social_link_declares_mapping_before_the_account_check_answers() {
 
 #[test]
 fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
+    join_and_edit_a_mapping_session(false);
+}
+
+#[test]
+fn a_mapping_guest_keeps_the_previous_asset_in_a_legacy_folder() {
+    join_and_edit_a_mapping_session(true);
+}
+
+fn join_and_edit_a_mapping_session(existing_legacy_set: bool) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     // Music longer than one piece, as any song is.
@@ -1994,6 +2003,15 @@ fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
     let _ = std::fs::remove_dir_all(&custom);
     s.set_custom_dir(custom.clone());
     s.cfg.online_token = "t".into();
+    let legacy = songs.dir.join("1 Artist - Song");
+    let folder = if existing_legacy_set {
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("audio.mp3"), b"local arrangement").unwrap();
+        std::fs::write(legacy.join("audio.mp3.replaced"), b"older arrangement").unwrap();
+        legacy.clone()
+    } else {
+        custom.join("1 Artist - Song")
+    };
 
     // A server without the feature: the invite (were it sent) leads nowhere.
     s.join_mapping(9);
@@ -2039,9 +2057,7 @@ fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
         wait_for(&mut s, &mut now, joined),
         "the editor opens on the session"
     );
-    let folder = custom.join("1 Artist - Song");
     assert_eq!(std::fs::read(folder.join("audio.mp3")).unwrap(), music);
-    assert!(!songs.dir.join("1 Artist - Song").exists());
     {
         let view = &mut s.scene.screen_mut::<MapEditor>().unwrap().view;
         assert_eq!(
@@ -2082,6 +2098,19 @@ fn an_invited_player_joins_a_mapping_session_and_edits_in_it() {
     let view = &s.scene.screen_as::<MapEditor>().unwrap().view;
     assert!(view.ed.chart.objects.iter().any(|o| o.time == 8000.0));
     assert!(view.link.is_none() && view.relink.is_none());
+    if existing_legacy_set {
+        assert_eq!(
+            std::fs::read(folder.join("audio.mp3.replaced")).unwrap(),
+            b"older arrangement"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("audio.mp3.replaced.2")).unwrap(),
+            b"local arrangement"
+        );
+        assert!(!custom.exists());
+    } else {
+        assert!(!legacy.exists());
+    }
     let _ = std::fs::remove_dir_all(&custom);
 }
 
@@ -5125,4 +5154,552 @@ fn freestyle_many_long_difficulties_stay_in_bounds_and_remain_selectable() {
         "Lobby",
         "Escape on the popover does not leave the lobby"
     );
+}
+
+fn freestyle_pair_songs(
+    tag: &str,
+    host: maps::Chart,
+    own: maps::Chart,
+) -> (Songs, Vec<library::Entry>) {
+    let mut songs = Songs::new(tag, &[host]);
+    let own_path = songs.paths[0].with_file_name("picked.osu");
+    std::fs::write(&own_path, own.text()).unwrap();
+    songs.paths.push(own_path);
+    let entries = songs.entries();
+    (songs, entries)
+}
+
+fn pump_online(s: &mut State, now: &mut Instant, mut done: impl FnMut(&State) -> bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        s.poll_social();
+        s.poll_online_scores();
+        s.poll_me();
+        if done(s) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        *now += Duration::from_millis(16);
+        frame(s, *now);
+    }
+    done(s)
+}
+
+fn connect_logged_in(server: &str, entries: Vec<library::Entry>) -> (State, Instant) {
+    let mut cfg = harness::config();
+    cfg.online_server = server.into();
+    cfg.online_user = "me".into();
+    cfg.online_token = "t".into();
+    cfg.terms_version = crate::terms::VERSION;
+    let mut s = state_with(cfg, entries);
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    assert!(
+        pump_online(&mut s, &mut now, |s| s.social.connected && s.submit_keys),
+        "social link connects and receives submit keys"
+    );
+    (s, now)
+}
+
+fn freestyle_lobby_map(e: &library::Entry, freestyle: bool) -> net::MapInfo {
+    net::MapInfo {
+        hash: e.hash(),
+        artist: e.meta.artist.clone(),
+        title: e.meta.title.clone(),
+        version: e.meta.version.clone(),
+        rate: 1.0,
+        from: None,
+        set_id: e.meta.set_id,
+        mods: Vec::new(),
+        multiverse: None,
+        shapeshift: None,
+        seed: Some(77),
+        defense: None,
+        stats: None,
+        host_mods: false,
+        freestyle,
+    }
+}
+
+fn play_mp_notes(
+    s: &mut State,
+    now: &mut Instant,
+    player: Player,
+    stop_at_note: Option<usize>,
+    from_ms: Option<f64>,
+) {
+    let beatmap = harness::game(s).unwrap().map().clone();
+    let stop_ms = stop_at_note.and_then(|n| beatmap.notes.get(n).map(|note| note.time - 5.0));
+    let mut presses = maps::presses(&beatmap, player);
+    if let Some(f) = from_ms {
+        presses.retain(|(t, _)| *t >= f - 5.0);
+    }
+    let keys = s.cfg.keys;
+    let mut next = 0;
+    while harness::game(s).is_some_and(|g| stop_ms.is_none_or(|limit| g.time() < limit)) {
+        let horizon = *now + Duration::from_millis(4);
+        while let Some(&(t, k)) = presses.get(next) {
+            if stop_ms.is_some_and(|limit| t >= limit) {
+                break;
+            }
+            let at = instant_of(s, *now, t);
+            if at > horizon {
+                break;
+            }
+            let code = keys[k as usize];
+            s.key(code, false, None, at, None);
+            next += 1;
+        }
+        *now += Duration::from_millis(4);
+        frame(s, *now);
+    }
+}
+
+fn reference_live_pp(
+    path: &std::path::Path,
+    g: &crate::game::Game,
+    great: u32,
+    ok: u32,
+    miss: u32,
+    max_combo: u32,
+) -> f64 {
+    let mut live = crate::pp::Live::start(
+        path.to_path_buf(),
+        crate::stars::read,
+        g.rate(),
+        g.mods(),
+        g.scroll_speed(),
+        g.seed(),
+        g.half(),
+    )
+    .expect("live pp counter starts on rankable .osu");
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let val = live.update(great, ok, miss, max_combo);
+        if !live.is_busy()
+            && let Some(pp) = val
+        {
+            return pp;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("reference live pp timed out");
+}
+
+#[test]
+fn a_freestyle_players_live_pp_and_match_state_follow_their_picked_difficulty() {
+    let host_chart = maps::low_od();
+    let own_chart = maps::stream();
+    let host_version = host_chart.name.to_string();
+    let own_version = own_chart.name.to_string();
+    let (songs, entries) = freestyle_pair_songs("mp-freestyle-live-pp", host_chart, own_chart);
+    let room = FakeRoom::new();
+    let mut s = state_with(harness::config(), entries);
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let find_ver = |lib: &[library::Entry], v: &str| {
+        lib.iter()
+            .position(|e| e.meta.version == v)
+            .expect("difficulty present")
+    };
+    let mut host_idx = find_ver(&s.library, &host_version);
+    let mut own_idx = find_ver(&s.library, &own_version);
+    assert_ne!(host_idx, own_idx);
+
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "freestyle pp"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+
+    let host_map = freestyle_lobby_map(&s.library[host_idx], true);
+    room.send(&room_msg(Some(host_map.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host_idx))
+    }));
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+
+    s.click(crate::hit::Hit::LobbyDifficulty(own_idx), None);
+    assert!(pump(&mut s, &mut now, &room, |m| {
+        matches!(m, ClientMsg::Difficulty(Some(v)) if v == &own_version)
+    }));
+    assert_eq!(s.mp.as_ref().unwrap().playing_entry(), Some(own_idx));
+    assert_eq!(s.offset_entry(), Some(own_idx));
+
+    // Refreshing the library mid-lobby re-resolves both map_entry and picked difficulty.
+    let mut reversed = songs.entries();
+    reversed.reverse();
+    s.use_library(reversed, None);
+    host_idx = find_ver(&s.library, &host_version);
+    own_idx = find_ver(&s.library, &own_version);
+    assert_eq!(s.mp.as_ref().unwrap().map_entry, Some(host_idx));
+    assert_eq!(s.mp.as_ref().unwrap().difficulty, Some(own_idx));
+    assert_eq!(s.mp.as_ref().unwrap().playing_entry(), Some(own_idx));
+
+    // Preparing with the host's map still loads the player's picked freestyle difficulty.
+    room.send(&ServerMsg::Prepare(host_map.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpWait"));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    assert_eq!(
+        s.scene.screen().and_then(|sc| sc.map_entry()),
+        Some(own_idx)
+    );
+    assert_eq!(s.song_entry(), Some(own_idx));
+    assert_eq!(s.offset_entry(), Some(own_idx));
+    assert_eq!(
+        s.live_map().map(|m| m.hash),
+        Some(s.library[own_idx].hash())
+    );
+    let wait_presence = s.presence_text().expect("presence while waiting");
+    assert!(
+        wait_presence.0.contains(&own_version) || wait_presence.1.contains(&own_version),
+        "presence names picked diff {own_version}: {wait_presence:?}"
+    );
+
+    room.send(&ServerMsg::Start {
+        at: room.clock() + 100.0,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
+
+    // Refreshing the library during active MpPlay updates the screen's entry index in place.
+    s.use_library(songs.entries(), None);
+    host_idx = find_ver(&s.library, &host_version);
+    own_idx = find_ver(&s.library, &own_version);
+    assert_eq!(
+        s.scene.screen().and_then(|sc| sc.map_entry()),
+        Some(own_idx)
+    );
+
+    // Hit 80 notes on stream (past low_od's 24 total notes) and read live PP while still playing.
+    play_mp_notes(&mut s, &mut now, Player::Perfect, Some(80), None);
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        frame(&mut s, now);
+        if harness::game(&s).is_some_and(|g| !g.live_pp_busy() && g.live_pp_value().is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let g = harness::game(&s).expect("still in MpPlay after 80 stream notes");
+    let live = g.live_pp_value().expect("live pp calculated");
+    let st = g.stats();
+    let expected = reference_live_pp(
+        &s.library[own_idx].path,
+        g,
+        st.great,
+        st.ok,
+        st.miss,
+        st.max_combo,
+    );
+    let wrong_host = reference_live_pp(
+        &s.library[host_idx].path,
+        g,
+        st.great,
+        st.ok,
+        st.miss,
+        st.max_combo,
+    );
+    assert!(
+        (live - expected).abs() < 1e-6,
+        "live pp {live} should match picked difficulty {expected}"
+    );
+    assert!(
+        (live - wrong_host).abs() > 1.0,
+        "live pp {live} should not evaluate host difficulty {wrong_host}"
+    );
+
+    // Host preview set_match_start uses playing_entry (the host's freestyle pick).
+    let host_room = FakeRoom::new();
+    let (_h_songs, h_entries) =
+        freestyle_pair_songs("mp-freestyle-host-preview", maps::low_od(), maps::stream());
+    let mut hs = state_with(harness::config(), h_entries);
+    let mut hnow = Instant::now();
+    ready(&mut hs, &mut hnow);
+    let h_host_idx = find_ver(&hs.library, &host_version);
+    let h_own_idx = find_ver(&hs.library, &own_version);
+    let h_client = net::Client::connect(&host_room.addr, "host", None).unwrap();
+    hs.mp = Some(multiplayer::joined(h_client, "host preview"));
+    hs.scene = crate::screens::lobby::Lobby::scene();
+    host_room.send(&ServerMsg::Welcome { id: 1 });
+    let mut h_map = freestyle_lobby_map(&hs.library[h_host_idx], true);
+    h_map.from = Some(1234.0);
+    host_room.send(&ServerMsg::Room {
+        players: vec![player(1, "host", true)],
+        map: Some(h_map),
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 16,
+    });
+    assert!(wait_for(&mut hs, &mut hnow, |s| {
+        s.mp.as_ref()
+            .is_some_and(|m| m.map_entry == Some(h_host_idx))
+    }));
+    hnow += Duration::from_millis(16);
+    frame(&mut hs, hnow);
+    hs.click(crate::hit::Hit::LobbyDifficulty(h_own_idx), None);
+    assert!(pump(&mut hs, &mut hnow, &host_room, |m| {
+        matches!(m, ClientMsg::Difficulty(Some(v)) if v == &own_version)
+    }));
+    press(&mut hs, KeyCode::KeyP, hnow);
+    assert_eq!(scene_name(&hs), "Preview");
+    assert_eq!(hs.preview_target(), Some(h_own_idx));
+    let expected_from = hs.preview.marker(&hs.library[h_own_idx]);
+    hs.set_match_start();
+    assert!(pump(&mut hs, &mut hnow, &host_room, |m| matches!(
+        m,
+        ClientMsg::SelectMap(info) if info.from == expected_from
+    )));
+}
+
+#[test]
+fn a_finished_multiplayer_match_submits_its_score_and_clears() {
+    let (server, score_seen) = super::flows::score_server(super::flows::FirstPlay::Kept);
+    let host_chart = maps::low_od();
+    let own_chart = maps::stream();
+    let host_version = host_chart.name.to_string();
+    let own_version = own_chart.name.to_string();
+    let (_songs, entries) = freestyle_pair_songs("mp-score-submit", host_chart, own_chart);
+    let (mut s, mut now) = connect_logged_in(&server, entries);
+
+    let find_ver = |lib: &[library::Entry], v: &str| {
+        lib.iter()
+            .position(|e| e.meta.version == v)
+            .expect("difficulty present")
+    };
+    let host_idx = find_ver(&s.library, &host_version);
+    let own_idx = find_ver(&s.library, &own_version);
+    let host_hash = s.library[host_idx].hash();
+    let own_hash = s.library[own_idx].hash();
+
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    s.mp = Some(multiplayer::joined(client, "ranked lobby"));
+    s.scene = crate::screens::lobby::Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+
+    let host_map = freestyle_lobby_map(&s.library[host_idx], true);
+    room.send(&room_msg(Some(host_map.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|m| m.map_entry == Some(host_idx))
+    }));
+    now += Duration::from_millis(16);
+    frame(&mut s, now);
+    s.click(crate::hit::Hit::LobbyDifficulty(own_idx), None);
+    assert!(pump(&mut s, &mut now, &room, |m| {
+        matches!(m, ClientMsg::Difficulty(Some(v)) if v == &own_version)
+    }));
+
+    room.send(&ServerMsg::Prepare(host_map));
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpWait"));
+    assert!(pump(&mut s, &mut now, &room, |m| matches!(
+        m,
+        ClientMsg::Loaded(true)
+    )));
+    room.send(&ServerMsg::Start {
+        at: room.clock() + 100.0,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
+
+    play_mp_notes(&mut s, &mut now, Player::Perfect, None, None);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpResults"));
+
+    assert_eq!(
+        s.select.clears.get(own_hash),
+        Some(crate::clears::Lamp::Perfect)
+    );
+    assert_eq!(
+        s.select.clears.get(host_hash),
+        None,
+        "host diff must not receive clear lamp"
+    );
+
+    assert!(
+        pump_online(&mut s, &mut now, |s| {
+            s.submits.is_empty() && s.me.is_some() && !score_seen.lock().unwrap().submits.is_empty()
+        }),
+        "score submits online and updates player profile"
+    );
+
+    let seen = score_seen.lock().unwrap();
+    assert_eq!(seen.marks_given.len(), 1);
+    assert_eq!(seen.marks_given[0].0, own_hash);
+    assert_eq!(seen.submits.len(), 1);
+    let submit = &seen.submits[0];
+    assert_eq!(submit.map.hash, own_hash);
+    assert_eq!(submit.map.version, own_version);
+    assert_eq!(submit.play_mark.as_deref(), Some("mark-1"));
+    assert!(submit.pp.is_some(), "submitted score includes pp");
+    assert!(
+        seen.played.is_empty(),
+        "submitted match must not also report Request::Played: {:?}",
+        seen.played
+    );
+}
+
+#[test]
+fn ineligible_multiplayer_matches_do_not_submit_scores() {
+    #[derive(Clone, Copy)]
+    enum Case {
+        Defense,
+        StartPoint,
+        Forfeit,
+        FailedPlay,
+        UnrankedMod,
+    }
+
+    let cases = [
+        ("mp-ineligible-defense", Case::Defense),
+        ("mp-ineligible-from", Case::StartPoint),
+        ("mp-ineligible-forfeit", Case::Forfeit),
+        ("mp-ineligible-failed", Case::FailedPlay),
+        ("mp-ineligible-ov", Case::UnrankedMod),
+    ];
+
+    for (tag, case) in cases {
+        let (server, score_seen) = super::flows::score_server(super::flows::FirstPlay::Kept);
+        let chart = maps::basics();
+        let beatmap = chart.beatmap();
+        let start_ms = beatmap.notes[2].time;
+        let songs = Songs::new(tag, &[chart]);
+        let (mut s, mut now) = connect_logged_in(&server, songs.entries());
+        let hash = s.library[0].hash();
+
+        let room = FakeRoom::new();
+        let client = net::Client::connect(&room.addr, "me", None).unwrap();
+        s.mp = Some(multiplayer::joined(client, tag));
+        s.scene = crate::screens::lobby::Lobby::scene();
+        room.send(&ServerMsg::Welcome { id: 2 });
+
+        let mut map = lobby_map(&s);
+        match case {
+            Case::Defense => map.defense = Some(net::Defense::DEFAULT),
+            Case::StartPoint => map.from = Some(start_ms),
+            Case::UnrankedMod => {
+                map.host_mods = true;
+                map.mods = vec!["OV".into()];
+            }
+            Case::Forfeit | Case::FailedPlay => {}
+        }
+        room.send(&room_msg(Some(map.clone()), false));
+        assert!(wait_for(&mut s, &mut now, |s| {
+            s.mp.as_ref().is_some_and(|m| m.map_entry == Some(0))
+        }));
+        room.send(&ServerMsg::Prepare(map));
+        assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpWait"));
+        assert!(pump(&mut s, &mut now, &room, |m| matches!(
+            m,
+            ClientMsg::Loaded(true)
+        )));
+        room.send(&ServerMsg::Start {
+            at: room.clock() + 100.0,
+        });
+        assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
+
+        match case {
+            Case::Forfeit => {
+                let target_note = beatmap
+                    .notes
+                    .iter()
+                    .position(|n| n.time > 1500.0)
+                    .unwrap_or(beatmap.notes.len() / 2);
+                play_mp_notes(&mut s, &mut now, Player::Perfect, Some(target_note), None);
+                press(&mut s, KeyCode::Escape, now);
+                press(&mut s, KeyCode::Escape, now);
+                assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpResults"));
+            }
+            Case::FailedPlay => {
+                play_mp_notes(&mut s, &mut now, Player::Idle, None, None);
+                assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpResults"));
+            }
+            Case::StartPoint => {
+                play_mp_notes(&mut s, &mut now, Player::Perfect, None, Some(start_ms));
+                assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpResults"));
+            }
+            Case::Defense | Case::UnrankedMod => {
+                play_mp_notes(&mut s, &mut now, Player::Perfect, None, None);
+                assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpResults"));
+            }
+        }
+
+        assert!(
+            pump_online(&mut s, &mut now, |_| {
+                score_seen
+                    .lock()
+                    .unwrap()
+                    .played
+                    .contains(&(Some(hash), Some(online::AttemptEnd::Match)))
+            }),
+            "{tag}: Request::Played reports AttemptEnd::Match"
+        );
+        assert!(s.play_mark.is_none(), "{tag}: play_mark cleared");
+        assert!(s.pp_prepared.is_idle(), "{tag}: pp_prepared cleared");
+        assert!(s.submits.is_empty(), "{tag}: no pending score submits");
+
+        let expected_lamp = match case {
+            Case::FailedPlay => Some(crate::clears::Lamp::Failed),
+            _ => None,
+        };
+        assert_eq!(
+            s.select.clears.get(hash),
+            expected_lamp,
+            "{tag}: clear lamp"
+        );
+
+        let seen = score_seen.lock().unwrap();
+        assert!(
+            seen.submits.is_empty(),
+            "{tag}: ineligible match must not submit a score: {:?}",
+            seen.submits.len()
+        );
+        if matches!(case, Case::Defense | Case::StartPoint | Case::UnrankedMod) {
+            assert!(
+                seen.marks_given.is_empty(),
+                "{tag}: ineligible match must not request PlayMark"
+            );
+        }
+    }
+}
+
+#[test]
+fn screenshot_uploads_and_downloads_time_out_when_the_body_stalls() {
+    use std::io::{BufRead, Write};
+    let stalled = |call: &dyn Fn(&str) -> Result<(), String>| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/shot", listener.local_addr().unwrap());
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\na")
+                .unwrap();
+            let _ = waiting.recv_timeout(std::time::Duration::from_secs(2));
+        });
+        let result = call(&url);
+        let _ = release.send(());
+        server.join().unwrap();
+        result.unwrap_err().to_lowercase()
+    };
+    let timeout = std::time::Duration::from_millis(150);
+    let upload = stalled(&|url| {
+        crate::shots::upload_shot_to(url, "test-token", b"image", timeout).map(drop)
+    });
+    let download = stalled(&|url| crate::shots::fetch_shot_from(url, timeout).map(drop));
+    let timed_out = |error: &str| error.contains("timeout") || error.contains("timed out");
+    assert!(timed_out(&upload), "upload error: {upload}");
+    assert!(timed_out(&download), "download error: {download}");
 }

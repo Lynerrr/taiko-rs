@@ -13,7 +13,8 @@ text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text   34,61   click to search (ctrl+f)...
+text   34,61   search...
+text  244,63   Collections
 text  336,63   Sort: artist
 text  434,63   Mods
 text  494,66   basics
@@ -57,7 +58,7 @@ text  143,182  Calibrating measures it: tap along with the beat for a moment.
 text  416,187  1 diff
 text   44,196  Regression  |  mapped by tests
 text  149,206  C
-text  273,206  calibrate now (later: Settings > Offset)
+text  273,206  calibrate now (later: Settings > Audio)
 text   44,216  sv-and-kiai
 text  416,221  1 diff
 text  149,227  Audio offset
@@ -80,17 +81,17 @@ text  490,297  0:00 / 0:10
 text  675,297  peak 7.0 notes/s at 0:01
 text   44,298  Regression  |  mapped by tests
 text  149,311  Suggestion
-text  273,311  Settings > Offset can suggest an offset during a song
+text  273,311  Settings > Audio can suggest an offset during a song
 text  508,313  click / drag / wheel to scroll - play from where you stop
 text   44,318  high-od
 text  416,323  1 diff
 text   44,332  Regression  |  mapped by tests
 text  149,332  Reset
-text  273,332  Settings > Offset clears every map's own offset
+text  273,332  Settings > Audio clears every map's own offset
 text  641,421  Play
 text  178,441  < Back
 text  382,441  Calibrate (C)
-text  627,441  Next > 4
+text  634,441  Next >
 text   24,452  Enter play  Up/Down difficulty  Left/Right song  Wheel or right drag scroll  F1 mods  F2 random  [ ] rate  Ctrl+S sort and filter
 hit   188,20     59x22   Tab(0)
 hit   254,20     82x22   Tab(1)
@@ -98,7 +99,8 @@ hit   344,20    105x22   Tab(2)
 hit   457,20     82x22   Tab(3)
 hit   424,56     44x20   ModsButton
 hit   326,56     92x20   SortList
-hit    24,54    296x24   TextField
+hit   234,56     86x20   CollectionPick
+hit    24,54    204x24   TextField
 hit    24,86    444x34   SongHeader(0)
 hit    44,120   424x22   SongRow(0)
 hit    24,142   444x34   SongHeader(1)
@@ -124,4 +126,4 @@ hit   445,416    12x16   Guide(Page(5))
 hit   457,416    12x16   Guide(Page(6))
 hit   143,434   112x22   Guide(Back)
 hit   371,434   112x22   Guide(Calibrate)
-hit   599,434   112x22   Overlay
+hit   599,434   112x22   Guide(Next)

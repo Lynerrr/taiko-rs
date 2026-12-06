@@ -123,14 +123,14 @@ impl Order {
 
     pub fn label(self) -> &'static str {
         match self {
-            Order::Sort => "as sorted",
-            Order::Title => "title",
-            Order::Artist => "artist",
-            Order::Stars => "stars",
-            Order::Length => "length",
+            Order::Sort => tr!("as sorted", "並び替えどおり", "как отсортировано"),
+            Order::Title => tr!("title", "曲名", "название"),
+            Order::Artist => tr!("artist", "アーティスト", "исполнитель"),
+            Order::Stars => tr!("stars", "星", "звёзды"),
+            Order::Length => tr!("length", "長さ", "длина"),
             Order::Bpm => "BPM",
-            Order::Added => "date added",
-            Order::Played => "last played",
+            Order::Added => tr!("date added", "追加日", "дата добавления"),
+            Order::Played => tr!("last played", "最後にプレイ", "последняя игра"),
         }
     }
 
@@ -247,6 +247,26 @@ pub const COURSES: [(&str, u32, CourseKind); 5] = [
     ("Ura", 0x9b5cf0, CourseKind::Edit),
 ];
 
+fn status_label(index: usize) -> &'static str {
+    [
+        tr!("Ranked", "ランク済み", "Ранкнутые"),
+        tr!("Loved", "Loved", "Любимые"),
+        tr!("Pending", "保留中", "На рассмотрении"),
+        tr!("Local", "ローカル", "Локальные"),
+        tr!("Custom", "カスタム", "Свои"),
+    ][index]
+}
+
+fn course_label(index: usize) -> &'static str {
+    [
+        tr!("Easy", "かんたん", "Лёгкий"),
+        tr!("Normal", "ふつう", "Обычный"),
+        tr!("Hard", "むずかしい", "Сложный"),
+        tr!("Oni", "おに", "Они"),
+        tr!("Ura", "裏", "Ура"),
+    ][index]
+}
+
 /// The colour of a TJA course.
 pub fn course_colour(kind: CourseKind) -> u32 {
     COURSES
@@ -360,24 +380,36 @@ impl Filters {
         if let Some((lo, hi)) = self.stars {
             let text = stars_text(Some((lo, hi)));
             let colour = crate::stars::color(lo as f32 + 1.5);
-            out.push((Token::Stars, format!("stars {text}"), colour));
+            out.push((
+                Token::Stars,
+                tr!("stars {text}", "星 {text}", "звёзды {text}"; [] [text]),
+                colour,
+            ));
         }
         if self.lengths != 0 {
             let text = names(self.lengths, &mut LENGTHS.iter().map(|l| l.0));
-            out.push((Token::Length, format!("{text} min"), 0xc8c8d8));
+            out.push((
+                Token::Length,
+                tr!("{text} min", "{text} 分", "{text} мин"; [] [text]),
+                0xc8c8d8,
+            ));
         }
         if self.statuses != 0 {
-            let text = names(self.statuses, &mut STATUSES.iter().map(|s| s.0));
+            let text = names(self.statuses, &mut (0..STATUSES.len()).map(status_label));
             let first = STATUSES[self.statuses.trailing_zeros() as usize].1;
             out.push((Token::Status, text, first));
         }
         if self.courses != 0 {
-            let text = names(self.courses, &mut COURSES.iter().map(|c| c.0));
+            let text = names(self.courses, &mut (0..COURSES.len()).map(course_label));
             let first = COURSES[self.courses.trailing_zeros() as usize].1;
             out.push((Token::Course, text, first));
         }
         if self.unplayed {
-            out.push((Token::Unplayed, "not played".to_string(), 0xc8c8d8));
+            out.push((
+                Token::Unplayed,
+                tr!("not played", "未プレイ", "несыгранные").to_string(),
+                0xc8c8d8,
+            ));
         }
         out
     }
@@ -517,6 +549,7 @@ pub enum LensItem {
     Course(u8),
     Unplayed,
     Reset,
+    ResetSort,
 }
 
 /// The sort and filter panel, open.
@@ -550,7 +583,7 @@ impl Select {
     pub fn lens_grid(&self) -> [Vec<Vec<LensItem>>; 3] {
         let sorts = (0..SortMode::ALL.len())
             .map(|i| vec![LensItem::Sort(i)])
-            .chain(std::iter::once(vec![LensItem::Headings]))
+            .chain([vec![LensItem::Headings], vec![LensItem::ResetSort]])
             .collect();
         let orders = (0..Order::ALL.len())
             .map(|i| vec![LensItem::Order(i)])
@@ -677,11 +710,8 @@ impl Select {
             LensItem::Status(k) => f.statuses ^= 1 << k,
             LensItem::Course(k) => f.courses ^= 1 << k,
             LensItem::Unplayed => f.unplayed = !f.unplayed,
-            LensItem::Reset => {
-                let lens = Lens::first(self.shown_source(), Lens::PLAIN);
-                self.set_lens(lens);
-                self.tabs.filters = Filters::default();
-            }
+            LensItem::Reset => self.tabs.filters = Filters::default(),
+            LensItem::ResetSort => self.set_lens(Lens::first(self.shown_source(), Lens::PLAIN)),
         }
         self.refilter(library);
     }
@@ -772,16 +802,18 @@ impl Select {
                 .fold(0.0, f32::max)
         };
         let sort_w = (COL_SORT_W * u).max(label_w(
-            &mut SortMode::ALL
-                .iter()
-                .map(|s| s.name().to_string())
-                .chain(["headings: off".to_string()]),
+            &mut SortMode::ALL.iter().map(|s| s.label().to_string()).chain([
+                tr!("headings: off", "見出し: オフ", "группы: выкл.").to_string(),
+                tr!("Reset sort", "並び順をリセット", "Сбросить сортировку").into(),
+            ]),
         ));
         let order_w = (COL_ORDER_W * u).max(label_w(
-            &mut Order::ALL
-                .iter()
-                .map(|o| o.label().to_string())
-                .chain(["descending".to_string()]),
+            &mut Order::ALL.iter().map(|o| o.label().to_string()).chain([tr!(
+                "descending",
+                "降順",
+                "по убыванию"
+            )
+            .to_string()]),
         ));
         let filter_w = COL_FILTER_W * u;
         let (row_h, block_h, bars_h) = (ROW_H * u, BLOCK_H * u, BARS_H * u);
@@ -850,10 +882,13 @@ impl Select {
         let facets = &self.facets;
         match item {
             LensItem::Length(i) => (LENGTHS[i as usize].0, Some(facets.lengths[i as usize])),
-            LensItem::Status(i) => (STATUSES[i as usize].0, Some(facets.statuses[i as usize])),
-            LensItem::Course(i) => (COURSES[i as usize].0, Some(facets.courses[i as usize])),
-            LensItem::Unplayed => ("not played yet", None),
-            _ => ("reset", None),
+            LensItem::Status(i) => (status_label(i as usize), Some(facets.statuses[i as usize])),
+            LensItem::Course(i) => (course_label(i as usize), Some(facets.courses[i as usize])),
+            LensItem::Unplayed => (tr!("not played yet", "未プレイ", "ещё не сыграны"), None),
+            _ => (
+                tr!("Reset filters", "絞り込みをリセット", "Сбросить фильтры"),
+                None,
+            ),
         }
     }
 
@@ -876,9 +911,13 @@ impl Select {
             }
         };
         let (w, h) = (l.w, l.h);
-        let x = x.min(c.width - w - 8.0).max(8.0);
-        // The rest of the screen dims behind it.
         c.rect(0.0, 0.0, c.width, c.height, rgba(0x000000, 0.35 * ease));
+        let scale = ((c.width - 16.0) / w)
+            .min((c.height - y - 8.0) / h)
+            .clamp(0.1, 1.0);
+        let space = (scale < 1.0).then(|| c.begin_space(c.height / scale));
+        let x = (x / scale).min(c.width - w - 8.0).max(8.0);
+        let y = y / scale;
         let start = c.shapes.len();
         // Under everything else of the panel: a click between its items stays on it.
         c.hit(x, y, w, h, Hit::Lens(LensItem::Panel));
@@ -900,20 +939,24 @@ impl Select {
 
         // The sort, and headings or one list.
         let cx = x + l.pad;
-        heading(c, cx, "SORT BY");
+        heading(c, cx, tr!("SORT BY", "並び替え", "СОРТИРОВКА"));
         for (r, items) in grid[0].iter().enumerate() {
             let ry = y + l.head_h + r as f32 * l.row_h;
             let a = stagger(r);
             let (label, on) = match items[0] {
                 LensItem::Sort(i) => (
-                    SortMode::ALL[i].name().to_string(),
+                    SortMode::ALL[i].label().to_string(),
                     SortMode::ALL[i] == self.sort,
+                ),
+                LensItem::ResetSort => (
+                    tr!("Reset sort", "並び順をリセット", "Сбросить сортировку").into(),
+                    false,
                 ),
                 _ => (
                     if self.headings {
-                        "headings: on".to_string()
+                        tr!("headings: on", "見出し: オン", "группы: вкл.").to_string()
                     } else {
-                        "headings: off".to_string()
+                        tr!("headings: off", "見出し: オフ", "группы: выкл.").to_string()
                     },
                     self.headings,
                 ),
@@ -927,7 +970,7 @@ impl Select {
 
         // The order under each heading.
         let ox = cx + l.sort_w + l.gap;
-        heading(c, ox, "THEN BY");
+        heading(c, ox, tr!("THEN BY", "次の並び順", "ВТОРОЙ КРИТЕРИЙ"));
         for (r, items) in grid[1].iter().enumerate() {
             let ry = y + l.head_h + r as f32 * l.row_h;
             let a = stagger(r + 1);
@@ -938,9 +981,9 @@ impl Select {
                 ),
                 _ => (
                     if self.tabs.desc {
-                        "descending".to_string()
+                        tr!("descending", "降順", "по убыванию").to_string()
                     } else {
-                        "ascending".to_string()
+                        tr!("ascending", "昇順", "по возрастанию").to_string()
                     },
                     self.tabs.desc,
                 ),
@@ -956,7 +999,7 @@ impl Select {
         let fx = ox + l.order_w + l.gap;
         let fw = l.filter_w;
         let f = &self.tabs.filters;
-        heading(c, fx, "FILTER");
+        heading(c, fx, tr!("FILTER", "絞り込み", "ФИЛЬТРЫ"));
         let mut fy = y + l.head_h;
         for (r, items) in grid[2].iter().enumerate() {
             let a = stagger(r + 2);
@@ -967,8 +1010,16 @@ impl Select {
                     // The caption and the range shown at its right, never over each other.
                     let range_w = Canvas::text_width(6.0, &range);
                     let caption = [
-                        "stars (click a bar, then another)",
-                        "stars (click two bars)",
+                        tr!(
+                            "stars (click a bar, then another)",
+                            "星（バーを 2 本選ぶ）",
+                            "звёзды (выберите две полосы)"
+                        ),
+                        tr!(
+                            "stars (click two bars)",
+                            "星（バーを 2 本選ぶ）",
+                            "звёзды (две полосы)"
+                        ),
                         "stars",
                     ]
                     .into_iter()
@@ -1035,9 +1086,11 @@ impl Select {
                 }
                 first => {
                     let caption = match first {
-                        LensItem::Length(_) => "length (minutes)",
-                        LensItem::Status(_) => "status",
-                        LensItem::Course(_) => "TJA course",
+                        LensItem::Length(_) => {
+                            tr!("length (minutes)", "長さ（分）", "длина (минуты)")
+                        }
+                        LensItem::Status(_) => tr!("status", "ステータス", "статус"),
+                        LensItem::Course(_) => tr!("TJA course", "TJA のコース", "сложность TJA"),
                         _ => "",
                     };
                     if !caption.is_empty() {
@@ -1092,20 +1145,30 @@ impl Select {
             1.0,
             rgba(tone::EDGE, 1.0),
         );
-        let total = format!(
-            "{songs} song{} in {}",
-            if songs == 1 { "" } else { "s" },
-            match self.shown_source() {
-                Source::All => "all sources",
-                s => s.label(),
-            }
-        );
+        let source = match self.shown_source() {
+            Source::All => tr!("all sources", "すべてのソース", "все источники"),
+            s => s.label(),
+        };
+        let total = if songs == 1 {
+            tr!("1 song in {source}", "{source} に 1 曲", "1 песня ({source})"; [] [source])
+        } else {
+            let noun = crate::lang::ru_plural(songs, ["песня", "песни", "песен"]);
+            tr!("{songs} songs in {source}", "{source} に {songs} 曲", "{songs} {noun} ({source})"; [] [songs, noun, source])
+        };
         let said = c.text(x + l.pad, foot, 7.0, rgba(0xffffff, 1.0), &total);
         let room = w - 2.0 * l.pad - said - 16.0 * u;
         if let Some(keys) = [
-            "arrows move  Enter pick  Esc or Ctrl+S close",
-            "arrows move  Enter pick  Esc close",
-            "Esc close",
+            tr!(
+                "arrows move  Enter pick  Esc or Ctrl+S close",
+                "矢印で移動  Enter 選択  Esc または Ctrl+S で閉じる",
+                "Стрелки выбирают  Enter применяет  Esc или Ctrl+S закрывает"
+            ),
+            tr!(
+                "arrows move  Enter pick  Esc close",
+                "矢印で移動  Enter 選択  Esc 閉じる",
+                "Стрелки выбирают  Enter применяет  Esc закрывает"
+            ),
+            tr!("Esc close", "Esc 閉じる", "Esc закрывает"),
         ]
         .into_iter()
         .find(|s| Canvas::text_width(6.0, s) <= room)
@@ -1144,10 +1207,20 @@ impl Select {
                 rgba(role::primary(), 1.0 - t),
             );
         }
+        if let Some(space) = space {
+            c.end_space(space);
+        }
     }
 
-    /// The filters on, as tokens from `x` along the search box at `y`; returns where they end.
-    pub(super) fn draw_tokens(&self, c: &mut Canvas, x: f32, y: f32, room: f32) -> f32 {
+    pub(crate) fn lens_chips_height(&self) -> f32 {
+        if self.tabs.active(self.shown_source()).is_empty() {
+            0.0
+        } else {
+            20.0
+        }
+    }
+
+    pub(crate) fn draw_tokens(&self, c: &mut Canvas, x: f32, y: f32, room: f32) {
         let mut tx = x;
         for (token, text, colour) in self.tabs.active(self.shown_source()).tokens() {
             let tw = Canvas::text_width(7.0, &text) + 18.0;
@@ -1174,7 +1247,6 @@ impl Select {
             c.hit(tx, y, tw, 16.0, Hit::LensToken(token));
             tx += tw + 4.0;
         }
-        tx
     }
 
     /// The tabs over the list, one per source with maps, from (`x`, `y`) across `w`.

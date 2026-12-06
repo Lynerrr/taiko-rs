@@ -98,7 +98,7 @@ pub struct Browse {
     /// The remote entry being previewed.
     pub shown: Option<usize>,
     /// Chosen difficulty per set (default: the hardest).
-    diff_choice: HashMap<u32, usize>,
+    diff_choice: HashMap<(bool, u32), usize>,
     wanted: Option<(DiffKey, Instant)>,
     fetching: Option<(DiffKey, Receiver<Fetched>)>,
     failed: HashSet<DiffKey>,
@@ -529,24 +529,27 @@ impl Browse {
     /// The selected set's chosen difficulty.
     pub fn selected_diff(&self) -> Option<&Diff> {
         let set = self.selected()?;
-        let i = self
-            .diff_choice
-            .get(&set.id)
+        set.diffs.get(self.chosen_diff(set))
+    }
+
+    fn chosen_diff(&self, set: &SetInfo) -> usize {
+        self.diff_choice
+            .get(&(set.custom.is_some(), set.id))
             .copied()
-            .unwrap_or(set.diffs.len().saturating_sub(1));
-        set.diffs.get(i)
+            .filter(|&index| index < set.diffs.len())
+            .unwrap_or(set.diffs.len().saturating_sub(1))
     }
 
     /// Left/Right: preview another difficulty of the selected set.
     pub fn cycle_diff(&mut self, dir: i32) {
         let Some(set) = self.selected() else { return };
-        let (id, n) = (set.id, set.diffs.len());
+        let (key, n) = ((set.custom.is_some(), set.id), set.diffs.len());
         if n == 0 {
             return;
         }
-        let cur = self.diff_choice.get(&id).copied().unwrap_or(n - 1) as i32;
+        let cur = self.chosen_diff(set) as i32;
         self.diff_choice
-            .insert(id, (cur + dir).rem_euclid(n as i32) as usize);
+            .insert(key, (cur + dir).rem_euclid(n as i32) as usize);
     }
 
     /// The selected difficulty's star rating: a custom one's once its preview came.
@@ -1129,12 +1132,7 @@ impl Browse {
             );
             let ly = y + 30.0;
             let mut lx = tx2 + self.status_pill(c, set, tx2, ly) + 6.0;
-            let chosen = selected.then(|| {
-                self.diff_choice
-                    .get(&set.id)
-                    .copied()
-                    .unwrap_or(set.diffs.len().saturating_sub(1))
-            });
+            let chosen = selected.then(|| self.chosen_diff(set));
             const DOTS: usize = 10;
             for (k, d) in set.diffs.iter().enumerate().take(DOTS) {
                 if lx + 8.0 > tx2 + room {
@@ -1594,6 +1592,33 @@ mod tests {
             id,
             ..SetInfo::default()
         }
+    }
+
+    #[test]
+    fn osu_and_custom_sets_keep_separate_difficulty_choices() {
+        let mut browse = Browse::default();
+        let osu = SetInfo {
+            diffs: (1..=3)
+                .map(|id| Diff {
+                    id,
+                    version: id.to_string(),
+                    stars: id as f32,
+                })
+                .collect(),
+            ..set(7)
+        };
+        let custom = SetInfo {
+            custom: Some(download::CustomSet::default()),
+            ..osu.clone()
+        };
+        browse.show_opened(osu.clone());
+        browse.cycle_diff(-2);
+        assert_eq!(browse.selected_diff().unwrap().id, 1);
+        browse.show_opened(custom);
+        assert_eq!(browse.selected_diff().unwrap().id, 3);
+        browse.cycle_diff(-1);
+        browse.show_opened(osu);
+        assert_eq!(browse.selected_diff().unwrap().id, 1);
     }
 
     #[test]

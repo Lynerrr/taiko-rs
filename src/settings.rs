@@ -106,7 +106,6 @@ pub enum Item {
     Splash,
     /// The flashing-lights warning at startup (`Config::epilepsy_warning`).
     EpilepsyWarning,
-    /// The old layout: tabs on top and no main menu (`Config::main_menu` off).
     LegacyMenu,
     /// The song's notes behind the main menu.
     MenuNotes,
@@ -122,13 +121,15 @@ pub enum Item {
     Guide,
     CheckUpdates,
     UpdateChannel,
-    /// What the global offset is set by: osu!'s universal offset or the sound.
+    /// Which audio position the global offset is relative to.
     OffsetScale,
     Update,
     /// Opens what's new.
     Changelog,
     /// Only for krokodil_koban: closes taiko.rs and starts osu!stable.
     KrokodilKoban,
+    /// Shows or hides the rows after it, the rarely needed ones of section `SECTIONS[s]`.
+    Advanced(usize),
     HitFlash,
     HitFlyStyle,
     Fullscreen,
@@ -147,51 +148,40 @@ pub enum Item {
     AccentHue,
 }
 
-pub const ITEMS: [(&str, Item); 152] = [
-    ("LIBRARY", Item::SongsFolder),
-    ("LIBRARY", Item::JourneySaveTo),
-    ("LIBRARY", Item::JourneySaveOnLike),
-    ("LIBRARY", Item::TjaFolder),
-    ("LIBRARY", Item::ShowConverts),
-    ("LIBRARY", Item::SongHeadings),
-    ("LIBRARY", Item::OriginalNames),
-    ("LIBRARY", Item::SelectInfo),
-    ("LIBRARY", Item::ClearLamps),
-    ("LIBRARY", Item::SongSelectLayout),
-    ("LIBRARY", Item::CardFade),
-    ("LIBRARY", Item::DataFolder),
-    ("LIBRARY", Item::CustomFolder),
-    ("LIBRARY", Item::MoveCustomMaps),
-    ("LIBRARY", Item::MoveCustomBack),
-    ("LIBRARY", Item::Screenshots),
+pub const ITEMS: [(&str, Item); 155] = [
     ("GAMEPLAY", Item::ScrollSpeed),
     ("GAMEPLAY", Item::Rate),
     ("GAMEPLAY", Item::RateKeepPitch),
-    ("GAMEPLAY", Item::ResumeDelay),
-    ("GAMEPLAY", Item::FailRestart),
     ("GAMEPLAY", Item::HideGreat),
     ("GAMEPLAY", Item::TrueNotes),
     ("GAMEPLAY", Item::CalmMaps),
+    ("GAMEPLAY", Item::FailRestart),
+    ("GAMEPLAY", Item::InstantRestart),
+    ("GAMEPLAY", Item::ResumeDelay),
     ("GAMEPLAY", Item::Interface),
     ("GAMEPLAY", Item::InterfaceHides),
     ("GAMEPLAY", Item::InterfaceKey),
+    ("GAMEPLAY", Item::InterfaceEditor),
     ("GAMEPLAY", Item::AutoplayStyle),
     ("GAMEPLAY", Item::AutoplayBinding),
     ("GAMEPLAY", Item::AutoplayLeftHanded),
-    ("GAMEPLAY", Item::InstantRestart),
-    ("VIEW", Item::PlayfieldArea),
-    ("VIEW", Item::InterfaceEditor),
-    ("VIEW", Item::PlayfieldPreset),
-    ("VIEW", Item::PlayfieldReset),
-    ("VIEW", Item::ShowPlayfieldSize),
-    ("VIEW", Item::WheelResize),
-    ("VIEW", Item::BackgroundDim),
-    ("VIEW", Item::BackgroundDimBlack),
-    ("VIEW", Item::KiaiEffects),
-    ("VIEW", Item::HitFlyStyle),
-    ("VIEW", Item::PreviewDrum),
-    ("VIEW", Item::MenuGlitch),
-    ("VIEW", Item::BlackLane),
+    ("AUDIO", Item::MasterVolume),
+    ("AUDIO", Item::MusicVolume),
+    ("AUDIO", Item::FxVolume),
+    ("AUDIO", Item::UnfocusedVolume),
+    ("AUDIO", Item::Offset),
+    ("AUDIO", Item::VisualOffset),
+    ("AUDIO", Item::Calibrate),
+    ("AUDIO", Item::LiveOffset),
+    ("AUDIO", Item::ResetMapOffsets),
+    ("AUDIO", Item::Advanced(1)),
+    ("AUDIO", Item::AudioBuffer),
+    ("AUDIO", Item::OffsetScale),
+    ("AUDIO", Item::CalibrationBpm),
+    ("AUDIO", Item::LiveOffsetUr),
+    ("AUDIO", Item::VsyncCompensation),
+    ("AUDIO", Item::VsyncTune),
+    ("AUDIO", Item::VsyncCalibrate),
     ("INPUT", Item::Key(0)),
     ("INPUT", Item::Key(1)),
     ("INPUT", Item::Key(2)),
@@ -237,65 +227,79 @@ pub const ITEMS: [(&str, Item); 152] = [
     ("INPUT", Item::Hotkey(33)),
     ("INPUT", Item::Hotkey(34)),
     ("INPUT", Item::Hotkey(35)),
-    ("OFFSET", Item::Offset),
-    ("OFFSET", Item::OffsetScale),
-    ("OFFSET", Item::VisualOffset),
-    ("OFFSET", Item::Calibrate),
-    ("OFFSET", Item::ResetMapOffsets),
-    ("OFFSET", Item::CalibrationBpm),
-    ("OFFSET", Item::LiveOffset),
-    ("OFFSET", Item::LiveOffsetUr),
-    ("OFFSET", Item::VsyncCompensation),
-    ("OFFSET", Item::VsyncTune),
-    ("OFFSET", Item::VsyncCalibrate),
-    ("AUDIO", Item::MasterVolume),
-    ("AUDIO", Item::MusicVolume),
-    ("AUDIO", Item::FxVolume),
-    ("AUDIO", Item::UnfocusedVolume),
-    ("AUDIO", Item::AudioBuffer),
+    ("VIDEO", Item::Fullscreen),
+    ("VIDEO", Item::WindowSize),
+    ("VIDEO", Item::FpsCap),
+    ("VIDEO", Item::ShowFps),
+    ("VIDEO", Item::Animations),
+    ("VIDEO", Item::Advanced(3)),
     ("VIDEO", Item::PresentMode),
     ("VIDEO", Item::Renderer),
     ("VIDEO", Item::MenuVsync),
     ("VIDEO", Item::HalfResolution),
-    ("VIDEO", Item::FpsCap),
-    ("VIDEO", Item::ShowFps),
-    ("VIDEO", Item::Fullscreen),
-    ("VIDEO", Item::WindowSize),
-    ("VIDEO", Item::Animations),
     ("VIDEO", Item::Letterbox),
     ("VIDEO", Item::LetterboxSize),
     ("VIDEO", Item::LetterboxX),
     ("VIDEO", Item::LetterboxY),
-    ("SKIN", Item::Skin),
-    ("SKIN", Item::SkinParts),
-    ("SKIN", Item::SkinFolder),
-    ("SKIN", Item::MapSkins),
-    ("SKIN", Item::HitFlash),
-    ("SKIN", Item::NoteColours),
-    ("SKIN", Item::DonColour),
-    ("SKIN", Item::KatColour),
-    ("SKIN", Item::Accent),
-    ("SKIN", Item::AccentHue),
-    ("ONLINE", Item::ChatFilter),
-    ("ONLINE", Item::MessageSound),
-    ("ONLINE", Item::LobbyAlerts),
-    ("ONLINE", Item::NotifyMessages),
-    ("ONLINE", Item::NotifyMentions),
-    ("ONLINE", Item::NotifyRequests),
-    ("ONLINE", Item::NotifyOnline),
-    ("ONLINE", Item::NotifyPlaying),
-    ("ONLINE", Item::DiscordPresence),
-    ("ONLINE", Item::CrashReports),
-    ("ONLINE", Item::KrokodilKoban),
+    ("VIEW", Item::Skin),
+    ("VIEW", Item::SkinParts),
+    ("VIEW", Item::SkinFolder),
+    ("VIEW", Item::MapSkins),
+    ("VIEW", Item::NoteColours),
+    ("VIEW", Item::DonColour),
+    ("VIEW", Item::KatColour),
+    ("VIEW", Item::Accent),
+    ("VIEW", Item::AccentHue),
+    ("VIEW", Item::PlayfieldArea),
+    ("VIEW", Item::PlayfieldPreset),
+    ("VIEW", Item::PlayfieldReset),
+    ("VIEW", Item::ShowPlayfieldSize),
+    ("VIEW", Item::WheelResize),
+    ("VIEW", Item::BackgroundDim),
+    ("VIEW", Item::BackgroundDimBlack),
+    ("VIEW", Item::KiaiEffects),
+    ("VIEW", Item::HitFlash),
+    ("VIEW", Item::HitFlyStyle),
+    ("VIEW", Item::PreviewDrum),
+    ("VIEW", Item::BlackLane),
+    ("VIEW", Item::LegacyMenu),
+    ("VIEW", Item::MenuNotes),
+    ("VIEW", Item::MenuNotesDim),
+    ("VIEW", Item::MenuGlitch),
+    ("VIEW", Item::IdleScreen),
+    ("LIBRARY", Item::SongsFolder),
+    ("LIBRARY", Item::TjaFolder),
+    ("LIBRARY", Item::ShowConverts),
+    ("LIBRARY", Item::SongHeadings),
+    ("LIBRARY", Item::OriginalNames),
+    ("LIBRARY", Item::SelectInfo),
+    ("LIBRARY", Item::ClearLamps),
+    ("LIBRARY", Item::SongSelectLayout),
+    ("LIBRARY", Item::CardFade),
+    ("LIBRARY", Item::JourneySaveTo),
+    ("LIBRARY", Item::JourneySaveOnLike),
+    ("LIBRARY", Item::Advanced(5)),
+    ("LIBRARY", Item::DataFolder),
+    ("LIBRARY", Item::CustomFolder),
+    ("LIBRARY", Item::MoveCustomMaps),
+    ("LIBRARY", Item::MoveCustomBack),
+    ("LIBRARY", Item::Screenshots),
     ("SYSTEM", Item::Language),
     ("SYSTEM", Item::UiFont),
     ("SYSTEM", Item::Splash),
     ("SYSTEM", Item::EpilepsyWarning),
-    ("SYSTEM", Item::IdleScreen),
-    ("SYSTEM", Item::LegacyMenu),
-    ("SYSTEM", Item::MenuNotes),
-    ("SYSTEM", Item::MenuNotesDim),
     ("SYSTEM", Item::Guide),
+    ("SYSTEM", Item::ChatFilter),
+    ("SYSTEM", Item::MessageSound),
+    ("SYSTEM", Item::LobbyAlerts),
+    ("SYSTEM", Item::KrokodilKoban),
+    ("SYSTEM", Item::NotifyMessages),
+    ("SYSTEM", Item::NotifyMentions),
+    ("SYSTEM", Item::NotifyRequests),
+    ("SYSTEM", Item::NotifyOnline),
+    ("SYSTEM", Item::NotifyPlaying),
+    ("SYSTEM", Item::DiscordPresence),
+    ("SYSTEM", Item::CrashReports),
     ("SYSTEM", Item::UpdateChannel),
     ("SYSTEM", Item::Update),
     ("SYSTEM", Item::Changelog),
@@ -303,17 +307,14 @@ pub const ITEMS: [(&str, Item); 152] = [
 ];
 
 /// The sections in order, with a one-line summary for the sidebar.
-pub const SECTIONS: [(&str, &str); 10] = [
-    ("LIBRARY", "Songs folder, song list, data"),
-    ("GAMEPLAY", "speed, rate, interface, autoplay"),
-    ("VIEW", "playfield, background"),
-    ("INPUT", "drum keys, hotkeys, touch"),
-    ("OFFSET", "audio offset, calibration"),
-    ("AUDIO", "volume, latency"),
-    ("VIDEO", "frame pacing, display"),
-    ("SKIN", "notes, hit flash, colour"),
-    ("ONLINE", "chat, notifications, Discord"),
-    ("SYSTEM", "language, startup, updates"),
+pub const SECTIONS: [(&str, &str); 7] = [
+    ("GAMEPLAY", "speed, interface"),
+    ("AUDIO", "volume, offset"),
+    ("INPUT", "drum keys, hotkeys"),
+    ("VIDEO", "display, frame rate"),
+    ("VIEW", "skin, colours, playfield"),
+    ("LIBRARY", "folders, song list"),
+    ("SYSTEM", "language, online"),
 ];
 
 /// First item of section `s`.
@@ -327,15 +328,12 @@ pub fn section_start(s: usize) -> usize {
 /// Section `s`'s name, as shown (`SECTIONS` has the English, which `ITEMS` refers to it by).
 pub fn section_name(s: usize) -> &'static str {
     match SECTIONS.get(s).map_or("", |s| s.0) {
-        "LIBRARY" => tr!("LIBRARY", "ライブラリ", "БИБЛИОТЕКА"),
         "GAMEPLAY" => tr!("GAMEPLAY", "ゲームプレイ", "ИГРА"),
-        "VIEW" => tr!("VIEW", "表示", "ВИД"),
-        "INPUT" => tr!("INPUT", "入力", "УПРАВЛЕНИЕ"),
-        "OFFSET" => tr!("OFFSET", "オフセット", "СМЕЩЕНИЕ"),
         "AUDIO" => tr!("AUDIO", "オーディオ", "ЗВУК"),
+        "INPUT" => tr!("INPUT", "入力", "УПРАВЛЕНИЕ"),
         "VIDEO" => tr!("VIDEO", "グラフィック", "ГРАФИКА"),
-        "SKIN" => tr!("SKIN", "スキン", "СКИН"),
-        "ONLINE" => tr!("ONLINE", "オンライン", "ОНЛАЙН"),
+        "VIEW" => tr!("VIEW", "表示", "ВИД"),
+        "LIBRARY" => tr!("LIBRARY", "ライブラリ", "БИБЛИОТЕКА"),
         "SYSTEM" => tr!("SYSTEM", "システム", "СИСТЕМА"),
         other => other,
     }
@@ -344,59 +342,63 @@ pub fn section_name(s: usize) -> &'static str {
 /// Section `s`'s one-line summary for the sidebar.
 pub fn section_summary(s: usize) -> &'static str {
     match SECTIONS.get(s).map_or("", |s| s.0) {
-        "LIBRARY" => tr!(
-            "Songs folder, song list, data",
-            "Songsフォルダ、曲リスト、データ",
-            "папка Songs, список песен, данные"
-        ),
         "GAMEPLAY" => tr!(
-            "speed, rate, interface",
-            "速度、レート、インターフェース",
-            "скорость, рейт, интерфейс"
+            "speed, interface",
+            "速度、インターフェース",
+            "скорость, интерфейс"
         ),
-        "VIEW" => tr!(
-            "playfield, background",
-            "プレイフィールド、背景",
-            "игровое поле, фон"
-        ),
+        "AUDIO" => tr!("volume, offset", "音量、オフセット", "громкость, смещение"),
         "INPUT" => tr!(
-            "drum keys, hotkeys, touch",
-            "太鼓のキー、ショートカット、タッチ",
+            "drum keys, hotkeys",
+            "太鼓のキー、ショートカット",
             "клавиши, горячие клавиши"
         ),
-        "OFFSET" => tr!(
-            "audio offset, calibration",
-            "音声オフセット、調整",
-            "смещение звука, калибровка"
+        "VIDEO" => tr!(
+            "display, frame rate",
+            "画面、フレームレート",
+            "экран, частота кадров"
         ),
-        "AUDIO" => tr!("volume, latency", "音量、遅延", "громкость, задержка"),
-        "VIDEO" => tr!("frame pacing, display", "フレーム、画面", "кадры, экран"),
-        "SKIN" => tr!(
-            "notes, hit flash, colour",
-            "ノーツ、ヒット時の光、色",
-            "ноты, вспышка, цвет"
+        "VIEW" => tr!(
+            "skin, colours, playfield",
+            "スキン、色、プレイフィールド",
+            "скин, цвета, поле"
         ),
-        "ONLINE" => tr!(
-            "chat, notifications, Discord",
-            "チャット、通知、Discord",
-            "чат, уведомления, Discord"
+        "LIBRARY" => tr!(
+            "folders, song list",
+            "フォルダ、曲リスト",
+            "папки, список песен"
         ),
-        "SYSTEM" => tr!(
-            "language, startup, updates",
-            "言語、起動、アップデート",
-            "язык, запуск, обновления"
-        ),
+        "SYSTEM" => tr!("language, online", "言語、オンライン", "язык, онлайн"),
         _ => "",
     }
+}
+
+/// The section of `ITEMS[i]`.
+pub fn section_of(i: usize) -> usize {
+    SECTIONS
+        .iter()
+        .position(|(name, _)| *name == ITEMS[i].0)
+        .unwrap_or(0)
+}
+
+/// Whether `ITEMS[i]` is in its section's Advanced group: after its `Item::Advanced` row.
+pub fn in_advanced(i: usize) -> bool {
+    let section = ITEMS[i].0;
+    ITEMS[..i]
+        .iter()
+        .rev()
+        .take_while(|(sec, _)| *sec == section)
+        .any(|(_, item)| matches!(item, Item::Advanced(_)))
 }
 
 /// The small heading above a row that starts a group of its section.
 pub fn group_heading(item: Item) -> Option<&'static str> {
     Some(match item {
+        Item::FailRestart => tr!("Pause and retry", "ポーズとリトライ", "Пауза и повтор"),
         Item::Interface => tr!("Interface", "インターフェース", "Интерфейс"),
         Item::AutoplayStyle => tr!("Autoplay", "オートプレイ", "Автоигра"),
-        Item::PlayfieldArea => tr!("Playfield", "プレイフィールド", "Игровое поле"),
-        Item::BackgroundDim => tr!("Background", "背景", "Фон"),
+        Item::Offset => tr!("Offset", "オフセット", "Смещение"),
+        Item::VsyncCompensation => tr!("Vsync", "垂直同期", "Vsync"),
         Item::Key(0) => tr!("Drum", "太鼓", "Барабан"),
         Item::PresetKey(0) => tr!(
             "Playfield presets",
@@ -407,11 +409,20 @@ pub fn group_heading(item: Item) -> Option<&'static str> {
         Item::Hotkey(6) => tr!("Song select", "選曲画面", "Выбор песни"),
         Item::Hotkey(18) => tr!("Results", "リザルト", "Результаты"),
         Item::Hotkey(21) => tr!("Anywhere", "どこでも", "Везде"),
-        Item::VsyncCompensation => tr!("Vsync", "垂直同期", "Vsync"),
-        Item::NoteColours => tr!("Colours", "色", "Цвета"),
         Item::Letterbox => tr!("Black bars", "黒帯", "Чёрные поля"),
+        Item::NoteColours => tr!("Colours", "色", "Цвета"),
+        Item::PlayfieldArea => tr!("Playfield", "プレイフィールド", "Игровое поле"),
+        Item::BackgroundDim => tr!("Background", "背景", "Фон"),
+        Item::KiaiEffects => tr!("Effects", "エフェクト", "Эффекты"),
+        Item::LegacyMenu => tr!("Main menu", "メインメニュー", "Главное меню"),
+        Item::ShowConverts => tr!("Song select", "選曲画面", "Выбор песни"),
+        Item::JourneySaveTo => tr!("Journey", "ジャーニー", "Journey"),
+        Item::Splash => tr!("Startup", "起動", "Запуск"),
+        Item::ChatFilter => tr!("Online", "オンライン", "Онлайн"),
         Item::NotifyMessages => tr!("Notifications", "通知", "Уведомления"),
+        Item::DiscordPresence => tr!("Privacy", "プライバシー", "Приватность"),
         Item::UpdateChannel => tr!("Updates", "アップデート", "Обновления"),
+        Item::Advanced(_) => tr!("Advanced", "詳細設定", "Дополнительно"),
         _ => return None,
     })
 }
@@ -767,6 +778,11 @@ impl Item {
                 "krokodil_kobanモード",
                 "Режим krokodil_koban"
             ),
+            Item::Advanced(_) => tr!(
+                "Show advanced settings",
+                "詳細設定を表示",
+                "Показать дополнительные"
+            ),
             Item::CheckUpdates => tr!("Check at startup", "起動時に確認", "Проверять при запуске"),
             Item::Fullscreen => tr!("Fullscreen", "フルスクリーン", "Полный экран"),
             Item::WindowSize => tr!("Window size", "ウィンドウのサイズ", "Размер окна"),
@@ -894,6 +910,7 @@ impl Item {
             | Item::CheckUpdates
             | Item::Fullscreen
             | Item::DiscordPresence
+            | Item::Advanced(_)
             | Item::CrashReports => Kind::Toggle,
             Item::Key(_) | Item::PresetKey(_) | Item::InterfaceKey | Item::Hotkey(_) => Kind::Key,
             Item::PlayfieldArea
@@ -957,14 +974,14 @@ impl Item {
                 "Для всех карт. Плюс сдвигает ноты раньше, так что уменьшите, если бьёте поздно. В песне - / + (и O) задают смещение этой карты сверху. Где ноль, зависит от шкалы смещения ниже."
             ),
             Item::OffsetScale => tr!(
-                "osu!: 0 is osu!'s, so an osu! universal offset carries over as it is. By sound: 0 is hitting exactly when you hear the note (the audio latency is taken off), and the number is how far ahead of the sound you hit. Switching keeps your timing as it is.",
-                "osu!: 0はosu!と同じなので、osu!のユニバーサルオフセットをそのまま使えます。音基準: 0は音が聞こえた瞬間に叩くこと (音声の遅延は差し引き済み) で、値は音よりどれだけ早く叩くかです。切り替えてもタイミングは変わりません。",
-                "osu!: ноль как в osu!, так что универсальное смещение оттуда подходит как есть. По звуку: ноль — удар ровно в момент, когда слышите ноту (задержка звука уже учтена), а число — на сколько раньше звука вы бьёте. При переключении тайминг не меняется."
+                "osu!: follows the audio position being mixed. By sound: follows the estimated position you hear. Positive values bring notes earlier on both scales. Switching preserves your current timing.",
+                "osu!: ミキサーが処理中の音声位置が基準。音基準: 聞こえている音声の推定位置が基準。どちらもプラスでノーツが早くなります。切り替えても現在のタイミングは変わりません。",
+                "osu!: отсчёт от позиции аудио в микшере. По звуку: отсчёт от позиции, которую вы слышите с учётом задержки вывода. На обеих шкалах плюс сдвигает ноты раньше. Переключение сохраняет текущий тайминг."
             ),
             Item::Calibrate => tr!(
-                "Enter: hit along to a click track by ear, with no notes to watch; it measures and sets your offset.",
-                "Enter: ノーツなしのクリック音に耳だけで合わせて叩き、オフセットを測って設定します。",
-                "Enter: бейте под метроном на слух, нот на экране нет; игра измерит и выставит смещение."
+                "Enter: measure your offset by ear, then check and fine-tune it on the playfield.",
+                "Enter: 耳で合わせてオフセットを測定し、プレイ画面で確認して微調整します。",
+                "Enter: замерьте смещение на слух, затем проверьте и подстройте его на дорожке."
             ),
             Item::CalibrationBpm => tr!(
                 "Tempo of the calibration click track. Pick one close to the maps you play.",
@@ -1307,9 +1324,9 @@ impl Item {
                 "Убирает оффсеты отдельных карт, остаётся только общий. Нажмите дважды. Копия остаётся в map_offsets.backup.tsv."
             ),
             Item::Guide => tr!(
-                "The short guide shown on the first launch.",
-                "初回起動時の短いガイドをもう一度表示します。",
-                "Короткая подсказка с первого запуска."
+                "The whole guide: the drum, the offset, songs, mods and every key worth knowing. The first launch shows a short part of it.",
+                "ガイドの全ページ: 太鼓、オフセット、曲、Mod、覚えておきたいキーのすべて。初回起動時はその一部だけを表示します。",
+                "Весь гид: барабан, оффсет, песни, моды и все полезные клавиши. При первом запуске показывается его короткая часть."
             ),
             Item::Letterbox => tr!(
                 "In fullscreen, the whole game runs at a resolution of your own with black around it. Turning it on goes fullscreen.",
@@ -1363,6 +1380,11 @@ impl Item {
             ),
             // No explanation: krokodil_koban knows.
             Item::KrokodilKoban => "",
+            Item::Advanced(_) => tr!(
+                "The rarely needed settings of this section, under this row while it's on. The search finds them either way.",
+                "このセクションのあまり使わない設定。オンの間この下に表示されます。検索ではいつでも見つかります。",
+                "Редко нужные настройки этого раздела: видны под этой строкой, пока она включена. Поиск находит их всегда."
+            ),
             Item::AutoplayStyle => tr!(
                 "Which hand autoplay hits each note with: kddk full / semi alternate, single tap, roll, or ddkk.",
                 "オートプレイが各ノーツをどちらの手で叩くか: kddkのフル/セミ交互、片手、ロール、ddkk。",
@@ -1479,6 +1501,8 @@ pub struct SettingsUi {
     pub binding: Option<Item>,
     /// Logged in as krokodil_koban: their own setting shows.
     pub krokodil: bool,
+    /// Each section's Advanced group is open (`Item::Advanced`). Not saved: closed on every start.
+    pub advanced: [bool; SECTIONS.len()],
     /// Open resolution dropdown.
     pub dropdown: Option<Dropdown>,
     /// Open list of a setting's choices.
@@ -1758,14 +1782,7 @@ impl Dropdown {
         let bh = (y + 8.0 + 78.0).min(max_h);
         let (bx, by) = ((w - bw) / 2.0, (480.0 - bh) / 2.0);
         self.bounds = [bx, by, bw, bh];
-        c.round_rect(
-            [bx, by],
-            [bw, bh],
-            8.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [bx, by, bw, bh], accent());
         let title_w = c.text(
             bx + 14.0,
             by + 12.0,
@@ -2186,14 +2203,7 @@ impl Choices {
         let (bw, max_h) = ((w - 48.0).min(420.0), 380.0);
         let bh = (self.names.len().max(1) as f32 * ROW + 56.0 + search_h).min(max_h);
         let (bx, by) = ((w - bw) / 2.0, (480.0 - bh) / 2.0);
-        c.round_rect(
-            [bx, by],
-            [bw, bh],
-            8.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [bx, by, bw, bh], accent());
         let title_w = c.text(
             bx + 14.0,
             by + 12.0,
@@ -2325,10 +2335,11 @@ impl SettingsUi {
             }
             return;
         }
+        self.reveal();
         let start = self.cursor;
         self.cursor = (self.cursor as i32 + delta).clamp(0, ITEMS.len() as i32 - 1) as usize;
         // Past a row that isn't shown, or back where it was at the end of the list.
-        while !self.shows(ITEMS[self.cursor].1) {
+        while !self.lists(self.cursor) {
             let next = self.cursor as i32 + delta.signum();
             self.cursor = if (0..ITEMS.len() as i32).contains(&next) && delta != 0 {
                 next as usize
@@ -2369,6 +2380,23 @@ impl SettingsUi {
         self.search.clear();
         self.results.clear();
         self.free.set(None);
+    }
+
+    /// Opens the Advanced group the cursor is in (the search found a row of it), so it stays
+    /// listed when the cursor moves out of it.
+    fn reveal(&mut self) {
+        if in_advanced(self.cursor) {
+            self.advanced[section_of(self.cursor)] = true;
+        }
+    }
+
+    /// Whether `ITEMS[i]` is listed in its section: it `shows`, and if it's in its section's
+    /// Advanced group, that's open or has the cursor.
+    pub fn lists(&self, i: usize) -> bool {
+        self.shows(ITEMS[i].1)
+            && (!in_advanced(i)
+                || self.advanced[section_of(i)]
+                || (in_advanced(self.cursor) && section_of(self.cursor) == section_of(i)))
     }
 
     /// The bar's value under the pointer at `x`.
@@ -2432,7 +2460,7 @@ impl SettingsUi {
         }
         let mut lines = Vec::new();
         for (i, (sec, item)) in ITEMS.iter().enumerate() {
-            if *sec != SECTIONS[section].0 || !self.shows(*item) {
+            if *sec != SECTIONS[section].0 || !self.lists(i) {
                 continue;
             }
             if let Some(heading) = group_heading(*item) {
@@ -2818,16 +2846,28 @@ impl SettingsUi {
                 &format!("{}  ", section_name(s)),
             );
         }
-        c.text(
+        let control = control(item);
+        let right = cx + col - 12.0;
+        let label_right = match control {
+            Control::Level(_) => self.track.get().0 - 8.0,
+            Control::Switch(_) => right - crate::style::SWITCH[0] - 8.0,
+            _ if item == Item::PresentMode => {
+                let value_width = Canvas::text_width(8.0, &value(item))
+                    + Canvas::text_width(8.0, "<    >")
+                    + 12.0;
+                right - value_width.min((right - x) / 2.0)
+            }
+            _ => right - 12.0,
+        };
+        let label = Canvas::fit(8.0, label_right - x, item.label());
+        let label_width = c.text(
             x,
             y + 9.5,
             8.0,
             rgba(if selected { 0xffffff } else { 0xc8c8d8 }, 1.0),
-            item.label(),
+            &label,
         );
-        let right = cx + col - 12.0;
-        // The value gets what the label leaves, and is cut short past that.
-        let room = right - x - 12.0 - Canvas::text_width(8.0, item.label());
+        let room = right - x - 12.0 - label_width;
         if let Some(edit) = self.editing.as_ref().filter(|e| selected && e.item == item) {
             // A text box in place of the value; the old value shows selected until typed over.
             let text = Canvas::fit_end(8.0, room - 24.0, &edit.text);
@@ -2868,7 +2908,7 @@ impl SettingsUi {
             return;
         }
         let shown = value(item);
-        match (item.kind(), control(item)) {
+        match (item.kind(), control) {
             (_, Control::Switch(on)) => {
                 let [sw, sh] = crate::style::SWITCH;
                 let (sx, sy) = (right - sw, y + (ROW - 4.0 - sh) / 2.0);
@@ -2912,7 +2952,13 @@ impl SettingsUi {
                     0.0,
                 );
                 c.hit(tx - 5.0, y, tw + 10.0, ROW - 4.0, Hit::SettingLevel(i));
-                c.text_right(right, y + 9.5, 8.0, rgba(0xffffff, 1.0), &shown);
+                c.text_right(
+                    right,
+                    y + 9.5,
+                    8.0,
+                    rgba(0xffffff, 1.0),
+                    &Canvas::fit(8.0, right - tx - tw - 8.0, &shown),
+                );
             }
             (Kind::Key, _) => {
                 let clash = self

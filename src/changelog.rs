@@ -150,14 +150,7 @@ impl View {
         } else {
             ((w - pw) / 2.0, 36.0, 420.0)
         };
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.98),
-            rgba(accent(), 0.8),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], accent());
         c.text(
             px + 16.0,
             py + 12.0,
@@ -284,27 +277,13 @@ impl View {
                 }
             }
         }
-        if lines.len() > fits {
-            let (bar_h, all) = (fits as f32 * line_h, lines.len() as f32);
-            let x = px + pw - 10.0;
-            c.round_rect(
-                [x, top],
-                [3.0, bar_h],
-                1.5,
-                rgba(0x2a2a38, 1.0),
-                rgba(0, 0.0),
-                0.0,
-            );
-            let len = (fits as f32 / all * bar_h).max(12.0);
-            c.round_rect(
-                [x, top + scroll as f32 / all * bar_h],
-                [3.0, len],
-                1.5,
-                rgba(accent(), 0.9),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
+        crate::style::scrollbar(
+            c,
+            [px + pw - 10.0, top, 3.0, fits as f32 * line_h],
+            fits,
+            lines.len(),
+            scroll,
+        );
     }
 }
 

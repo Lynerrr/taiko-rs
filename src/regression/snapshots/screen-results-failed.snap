@@ -1,27 +1,47 @@
-text  283,24   Regression - basics [basics]
-text  406,47   FAILED
-text  397,80   F
-text  347,170  100.00%
-text  372,212  00000000
-text  257,260  GREAT  0
-text  457,260  UR      0.0
-text  257,284  OK     0
-text  457,284  MEAN    +0.0 ms
-text  257,308  MISS   0
-text  457,308  DRUMROLL 0
-text  257,332  MAX COMBO  0
-text  457,332  BIG x2  0
-text  322,356  ALT -
-text  372,356  LK 0
-text  415,356  LD 0
-text  458,356  RD 0
-text  501,356  RK 0
-text  307,380  Windows: great +-34  ok +-80 ms
-text  299,430  Retry  (Enter)
-text  431,430  Song select  (Esc)
-text  344,455  scroll down: performance
-text  133,668  PERFORMANCE
-text  342,700  failed plays get no pp
-hit   285,424   124x20   Key(Enter)
-hit   417,424   151x20   Key(Escape)
-hit   320,450   213x18   Key(PageDown)
+text  803,7    log in
+text   27,40   basics
+text  779,42   3.08
+text  690,43   NOT SUBMITTED
+text   27,56   Regression
+text   32,73   basics
+text   80,73   by
+text   98,73   tests
+text  779,74   FAILED
+text  272,112  JUDGEMENTS
+text  565,112  PERFORMANCE
+text  272,125  GREAT
+text  360,125  OK
+text  448,125  MISS
+text  565,126  failed plays get no pp
+text  272,133  0
+text  360,133  0
+text  448,133  0
+text  529,169  0
+text  272,170  MAX COMBO
+text  106,188  F
+text  272,208  TIMING
+text  272,221  UR
+text  338,221  MEAN
+text  404,221  DRUMROLL
+text  470,221  BIG X2
+text  272,229  0.0
+text  338,229  +0.0 ms
+text  404,229  0
+text  470,229  0
+text  272,249  HIT WINDOWS
+text  335,249  GREAT ±34 ms   OK ±80 ms
+text  471,287  ALT -
+text  272,288  HANDS
+text   69,290  100.00%
+text  272,311  LK 0
+text  304,311  LD 0
+text  479,311  RD 0
+text  511,311  RK 0
+text   94,320  00000000
+text  725,444  Retry
+text   31,445  Song select
+text  103,446  Esc
+text  793,446  Enter
+hit    16,437   106x23   Key(Escape)
+hit   695,437   129x23   Key(Enter)
+hit   795,2      50x14   Account

@@ -481,7 +481,8 @@ show_playfield_size = false
 saved_presets = 1600x900, 1024x768
 preset_spots = 1600x900@0.1000/0.2000
 offset_scale = sound
-offset = 10
+offset_version = 2
+offset = 33
 offset_ms = -50
 offset_latency_ms = 17
 visual_offset_ms = 8
@@ -540,7 +541,7 @@ autoplay_left_handed = true
 skin = Rafis
 skin_part = notes = <built-in>
 map_skins = false
-menu_glitch = false
+menu_glitch = true
 accent = #123456
 discord_presence = false
 discord_app_id = 1234567890
@@ -562,8 +563,6 @@ notify_messages = false
 notify_mentions = false
 notify_requests = false
 mp_name = tester
-mp_port = 7788
-mp_address = 10.0.0.2:7777
 online_server = example.org:7800
 online_user = someone
 terms_version = 3
@@ -667,7 +666,9 @@ fn every_key_of_the_config_file_reads_back_what_was_saved() {
     for key in config_keys(&default) {
         if !written.contains(&key) {
             wrong.push(format!("{key} isn't written"));
-        } else if key != "scroll_speed_osu" && line(&default, key) == line(&text, key) {
+        } else if !matches!(key, "scroll_speed_osu" | "offset_version")
+            && line(&default, key) == line(&text, key)
+        {
             wrong.push(format!("{key} is at its default"));
         }
     }

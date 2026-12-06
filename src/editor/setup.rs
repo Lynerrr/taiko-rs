@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn metadata_and_difficulty_are_set_and_undone_in_one_step_each() {
         let mut ed = editor();
-        let text = ed.chart.to_text();
+        let text = ed.chart.to_text().unwrap();
         assert!(ed.set_setting(Key::Version, "  Inner\n Oni  ").unwrap());
         assert_eq!(ed.setting(Key::Version), "Inner  Oni");
         assert!(ed.set_setting(Key::Od, "6.25").unwrap());
@@ -290,7 +290,7 @@ mod tests {
         for _ in 0..3 {
             assert!(ed.history.undo(&mut ed.chart));
         }
-        assert_eq!(ed.chart.to_text(), text, "undone to the byte");
+        assert_eq!(ed.chart.to_text().unwrap(), text, "undone to the byte");
         assert!(!ed.modified());
     }
 
@@ -323,7 +323,7 @@ mod tests {
     fn a_key_the_file_lacks_is_added_and_undo_takes_it_out() {
         let mut ed = editor();
         ed.chart.remove_key("Metadata", "Source");
-        let text = ed.chart.to_text();
+        let text = ed.chart.to_text().unwrap();
         assert_eq!(ed.setting(Key::Source), "");
         ed.set_setting(Key::Source, "Original").unwrap();
         assert_eq!(
@@ -331,7 +331,7 @@ mod tests {
             Some("Original")
         );
         ed.history.undo(&mut ed.chart);
-        assert_eq!(ed.chart.to_text(), text);
+        assert_eq!(ed.chart.to_text().unwrap(), text);
     }
 
     #[test]
@@ -352,7 +352,7 @@ mod tests {
         ed.set_setting(Key::BasedOn, " Original Mapper ").unwrap();
         // What the upload reads from the saved file.
         assert_eq!(
-            crate::custom::edit_of(&ed.chart.to_text()),
+            crate::custom::edit_of(&ed.chart.to_text().unwrap()),
             (Some(123), Some("Original Mapper".to_string()))
         );
         assert_eq!(
@@ -364,7 +364,7 @@ mod tests {
         ed.history.undo(&mut ed.chart);
         assert_eq!(ed.setting(Key::BasedOn), "");
         assert_eq!(
-            crate::custom::edit_of(&ed.chart.to_text()),
+            crate::custom::edit_of(&ed.chart.to_text().unwrap()),
             (Some(123), None)
         );
     }

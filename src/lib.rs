@@ -178,6 +178,7 @@ use settings::{Choices, Dropdown, Edit, Item, Kind, PresetAction, SettingsUi};
 use ui::{Results, Select, SelectAction};
 use winit::window::CursorIcon;
 
+use app::confirm::ConfirmModal;
 use app::crash::{CRASH_SCENE, SEND_CRASH_REPORTS};
 pub use app::gpu::graphics_backends;
 use app::input::{ime_has_key, pointer_wake_px};
@@ -198,6 +199,7 @@ use screens::lobby::Lobby;
 use screens::map_editor::MapEditor;
 use screens::menu::{update_badge, updating_badge};
 use screens::mp_menu::MpMenu;
+use screens::mp_play::MpPlay;
 use screens::mp_results::MpResults;
 use screens::mp_wait::MpWait;
 use screens::play::{FAIL_RESTART_LINGER, PlayScreen, draw_spectate_all, pause_label, pause_width};
@@ -573,11 +575,9 @@ struct State {
     pp_backfill: Job<Vec<(PathBuf, f64)>>,
     pp_backfill_started: bool,
     /// Plays on their way to the online leaderboards.
-    submits: Vec<Receiver<screens::results::Sent>>,
-    /// Plays the server never answered, to send again (`score_outbox`).
+    submits: Vec<screens::results::Submission>,
+    /// Plays awaiting a server answer (`score_outbox`).
     score_outbox: score_outbox::Outbox,
-    /// The keys of those on their way again.
-    resending: std::collections::HashSet<String>,
     /// When the outbox may be tried again.
     resend_at: Instant,
     /// The server lists `online::SUBMIT_KEY_FEATURE`: an unsent play can go to it again.
@@ -588,9 +588,9 @@ struct State {
     journey_supported: bool,
     /// The server lists `online::PLAY_MARK_FEATURE`.
     play_marks: bool,
-    /// The answer to `Request::PlayMark` for the solo play going on.
+    /// The answer to `Request::PlayMark` for the play going on.
     play_mark: Option<Receiver<Option<String>>>,
-    /// The map of the solo play going on, read for its pp while it's played so that the play's
+    /// The map of the play going on, read for its pp while it's played so that the play's
     /// end only has its counts left to put through the formula.
     pp_prepared: Job<Option<pp::Prepared>>,
     /// The server lists `online::TJA_LOBBY_FILES_FEATURE`: as a lobby host we send our TJA
@@ -608,7 +608,7 @@ struct State {
     me_due: Option<Instant>,
     /// The results of a play just sent wait for its pp to settle: on which board (Relax or
     /// not), until when.
-    total_follow: Option<(bool, Instant)>,
+    total_follow: Option<(String, bool, Instant)>,
     /// The song select leaderboard shows the server's scores, not the local ones.
     board_online: bool,
     /// The right column's body in the main menu's look shows the preview (its Preview tab), not
@@ -702,6 +702,10 @@ struct State {
     /// go back to it.
     left_mapping: Option<editor::view::collab::LeftSession>,
     skin_loader: Option<skin::Loader>,
+    skin_names_job: Job<Vec<String>>,
+    skin_names: Vec<String>,
+    skin_choice_step: i32,
+    skin_preview_pending: bool,
     skin_key: Option<(skin::Key, std::sync::Weak<render::Atlas>)>,
     /// The playing map's folder when it carries skin images (they're in the loaded skin), and
     /// the folder last checked for them.
@@ -837,6 +841,8 @@ struct State {
     support: Option<support::Note>,
     /// When the exit question came up, for its slide in.
     quit_asked_at: Option<Instant>,
+    /// An admin's action waiting for its confirmation.
+    confirm: Option<ConfirmModal>,
     /// The game crashed last time: its report, offered to copy (`draw_crash`).
     crash: Option<String>,
     /// That report is on its way to the server (`send_crash_report`).
@@ -859,6 +865,7 @@ struct State {
     touch_used: bool,
     /// The key being handled is a touch column's hit, not a keyboard's.
     touch_drum_key: bool,
+    pad_drum: Option<usize>,
     /// The finger acting as the mouse (menus).
     touch_mouse: Option<u64>,
     /// When each touch column was last hit (for its flash).
@@ -1094,7 +1101,7 @@ struct ShotView {
 
 impl State {
     /// The lobby wants the player: a sound, and the taskbar flashing while the game is in the
-    /// background (Settings > Online > Lobby alerts).
+    /// background (Settings > System > Lobby alerts).
     fn call_player_back(&mut self, sfx: audio::Sfx) {
         if !self.cfg.lobby_alerts {
             return;
@@ -1120,6 +1127,7 @@ impl State {
     fn idle_allowed(&self) -> bool {
         (self.scene.is_select() || self.scene.screen().is_some_and(|s| s.idle_allowed()))
             && !self.quit_asked
+            && self.confirm.is_none()
             && self.crash.is_none()
             && self.splash.is_none()
             && self.settings_ui.binding.is_none()
@@ -1204,6 +1212,20 @@ impl State {
         VSYNC_FRAMES * self.refresh_ms() + self.cfg.vsync_tune_ms
     }
 
+    fn visual_offset(&self) -> f64 {
+        let player_offset = if self.calibration_run() == Some(true) {
+            0.0
+        } else {
+            self.cfg.visual_offset_ms
+        };
+        let pace = if self.cfg.vsync_compensation && self.present == PresentChoice::Fifo {
+            self.pace_shift_ms
+        } else {
+            0.0
+        };
+        player_offset + self.vsync_lead() + pace
+    }
+
     /// The screen's refresh interval (ms): as the frames came with vsync, else as the window
     /// system says.
     fn refresh_ms(&self) -> f64 {
@@ -1232,7 +1254,7 @@ impl State {
     /// Loads `entry` for a play at `rate` with `mods`, keeping the pitch as the settings say
     /// unless NC/DC force it.
     fn load_with(&mut self, entry: usize, rate: f64, mods: Mods) -> Job<Loaded> {
-        self.load(entry, rate, mods, true, None)
+        self.load(entry, (rate, self.cfg.rate_keep_pitch), mods, true, None)
     }
 
     /// The map `text` (as the editor has it now, saved or not), with `entry`'s music: a test
@@ -1240,23 +1262,39 @@ impl State {
     fn load_text(&mut self, entry: usize, text: String) -> Job<Loaded> {
         // Played through to the end like osu!'s editor test, however it goes; or watched (Tab).
         let mods = Self::test_mods(self.test_auto);
-        self.load(entry, 1.0, mods, true, Some(text))
+        self.load(
+            entry,
+            (1.0, self.cfg.rate_keep_pitch),
+            mods,
+            true,
+            Some(text),
+        )
     }
 
-    /// `load_with` for what reads the whole song itself (a video): never a stream.
-    fn load_whole(&mut self, entry: usize, rate: f64, mods: Mods) -> Job<Loaded> {
-        self.load(entry, rate, mods, false, None)
+    fn load_replay(
+        &mut self,
+        entry: usize,
+        replay: &scores::Replay,
+        may_stream: bool,
+    ) -> Job<Loaded> {
+        self.load(
+            entry,
+            (replay.rate, replay.keep_pitch),
+            Mods::from_list(&replay.mods),
+            may_stream,
+            None,
+        )
     }
 
     fn load(
         &mut self,
         entry: usize,
-        rate: f64,
+        (rate, keep_pitch): (f64, bool),
         mods: Mods,
         may_stream: bool,
         text: Option<String>,
     ) -> Job<Loaded> {
-        let (rate, keep_pitch) = mods.speed(rate, self.cfg.rate_keep_pitch);
+        let (rate, keep_pitch) = mods.speed(rate, keep_pitch);
         let cached = self
             .cached_track(entry, rate, keep_pitch)
             .filter(|t| may_stream || t.stream.is_none());
@@ -1276,7 +1314,7 @@ impl State {
             s.map
                 .as_ref()
                 .filter(|_| {
-                    let playing = s.difficulty.or(s.map_entry);
+                    let playing = s.playing_entry();
                     playing.is_some() && playing == self.preview_target()
                 })
                 .map(|m| m.rate)
@@ -1514,7 +1552,7 @@ impl State {
                     }
                     None => Ok(Arc::new(Track {
                         samples: Vec::new(),
-                        rate: 1.0,
+                        rate: speed,
                         stream: None,
                     })),
                 }
@@ -1522,6 +1560,14 @@ impl State {
             let _ = tx.send(result);
         });
         (rx, rate.map_or(48000.0, |r| r as f64))
+    }
+
+    fn drum_slot(&self, code: KeyCode) -> Option<usize> {
+        if code == config::NO_KEY {
+            self.pad_drum
+        } else {
+            self.cfg.keys.iter().position(|&key| key == code)
+        }
     }
 
     fn chord(&self, key: KeyCode) -> keys::Chord {
@@ -1621,7 +1667,7 @@ impl State {
         self.preview.show_background_for(&self.library[entry]);
         let (player, map) = (&r.player, self.library[entry].label());
         let label = tr!("replay of {player}: {map}", "{player}のリプレイ: {map}", "повтор {player}: {map}"; [] [player, map]);
-        let rx = self.load_with(entry, r.rate, Mods::from_list(&r.mods));
+        let rx = self.load_replay(entry, &r, true);
         self.pending_replay = Some(r);
         self.scene = Loading::scene(rx, label, entry, None);
     }
@@ -2044,7 +2090,10 @@ impl State {
         let rx = match test {
             Some(text) => {
                 label = format!("TEST  {label}");
-                self.load_text(entry, text)
+                match text {
+                    Ok(text) => self.load_text(entry, text),
+                    Err(e) => Job::spawn(move || Err(e)),
+                }
             }
             None => {
                 let rate = if self.journey.in_play {
@@ -2293,7 +2342,7 @@ impl State {
         let lobby_map = self
             .mp
             .as_ref()
-            .and_then(|s| s.difficulty.or(s.map_entry))
+            .and_then(|s| s.playing_entry())
             .filter(|_| lobby);
         lobby_map.or_else(|| self.select.selected())
     }
@@ -2420,7 +2469,7 @@ impl State {
                     }
                     (None, None) => Arc::new(Track {
                         samples: Vec::new(),
-                        rate: 1.0,
+                        rate: speed.r0,
                         stream: None,
                     }),
                 };
@@ -2910,7 +2959,6 @@ impl State {
             menu::Item::Journey => self.open_journey(),
             menu::Item::Multiplayer => self.open_multiplayer(),
             menu::Item::Download => self.open_download(),
-            menu::Item::Medals => self.open_medals(self.mp_menu.account.clone()),
             menu::Item::Editor => self.open_editor_home(),
             menu::Item::Settings => self.open_settings(),
             menu::Item::Exit => self.ask_quit(),
@@ -3114,6 +3162,14 @@ impl State {
             }
         }
         self.play = None;
+        self.play_mark = None;
+        self.pp_prepared = Job::idle();
+    }
+
+    pub(crate) fn clear_pending_play(&mut self) {
+        self.play_mark = None;
+        self.pp_prepared = Job::idle();
+        self.pending_mods = Mods::NONE;
     }
 
     /// A play (or calibration) is running, not paused.
@@ -3638,6 +3694,7 @@ impl State {
             )
             .into(),
             Item::KrokodilKoban => String::new(),
+            Item::Advanced(s) => on(self.settings_ui.advanced[s]),
             Item::Fullscreen => on(self.fullscreen),
             Item::WindowSize if self.fullscreen => {
                 let (w, h) = self.window_px();
@@ -3863,6 +3920,7 @@ impl State {
             Item::InstantRestart => self.cfg.instant_restart = !self.cfg.instant_restart,
             Item::HitFlash => self.cfg.hit_flash = !self.cfg.hit_flash,
             Item::DiscordPresence => self.cfg.discord_presence = !self.cfg.discord_presence,
+            Item::Advanced(s) => self.settings_ui.advanced[s] ^= true,
             Item::CrashReports => {
                 self.cfg.send_crash_reports = !self.cfg.send_crash_reports;
                 SEND_CRASH_REPORTS.store(self.cfg.send_crash_reports, Ordering::Relaxed);
@@ -4075,12 +4133,9 @@ impl State {
             }
             Item::RateKeepPitch => self.cfg.rate_keep_pitch = !self.cfg.rate_keep_pitch,
             Item::Skin => {
-                let names: Vec<String> = std::iter::once(String::new())
-                    .chain(skin::list().into_iter().map(|(n, _)| n))
-                    .collect();
-                let i = names.iter().position(|n| *n == self.cfg.skin).unwrap_or(0) as i32;
-                self.cfg.skin = names[(i + dir).rem_euclid(names.len() as i32) as usize].clone();
-                self.load_skin();
+                self.request_skin_names();
+                self.skin_choice_step = self.skin_choice_step.saturating_add(dir);
+                return;
             }
             // Acts on Enter in `settings_key`.
             Item::SkinFolder | Item::CustomFolder | Item::MoveCustomMaps | Item::MoveCustomBack => {
@@ -4144,6 +4199,13 @@ impl State {
 
     /// Opens the list of a list setting's choices.
     fn open_choices(&mut self, item: Item) {
+        if matches!(item, Item::Skin | Item::SkinPart(_)) {
+            self.request_skin_names();
+        }
+        self.show_choices(item);
+    }
+
+    fn show_choices(&mut self, item: Item) {
         let c = &self.cfg;
         let strings = |v: &mut dyn Iterator<Item = &str>| v.map(str::to_string).collect::<Vec<_>>();
         let (names, current, note) = match item {
@@ -4413,7 +4475,7 @@ impl State {
                 let Some(&part) = skin::Part::ALL.get(i) else {
                     return;
                 };
-                let skins: Vec<String> = skin::list().into_iter().map(|(n, _)| n).collect();
+                let skins = &self.skin_names;
                 let main = if c.skin.is_empty() {
                     built_in_text().to_string()
                 } else {
@@ -4441,12 +4503,11 @@ impl State {
                 )
             }
             Item::Skin => {
-                let skins = skin::list();
-                let n = skins.len();
+                let n = self.skin_names.len();
                 let note =
                     tr!("{n} installed", "{n}個インストール済み", "установлено: {n}"; [] [n]);
                 let names: Vec<String> = std::iter::once(built_in_text().to_string())
-                    .chain(skins.into_iter().map(|(n, _)| n))
+                    .chain(self.skin_names.iter().cloned())
                     .collect();
                 let current = if c.skin.is_empty() {
                     Some(0)
@@ -4633,9 +4694,11 @@ impl State {
                 let skin = if i == 0 { String::new() } else { name.clone() };
                 if skin != self.cfg.skin {
                     self.cfg.skin = skin;
+                    self.skin_preview_pending = true;
                     self.load_skin();
-                }
-                if let Some(a) = &self.audio {
+                } else if !self.skin_preview_pending
+                    && let Some(a) = &self.audio
+                {
                     a.sfx(audio::Sfx::Don);
                 }
             }
@@ -5272,7 +5335,9 @@ impl State {
         // What's new, top right in the menus (left of the update badge when there is one).
         let menus = (self.scene.is_select() || self.in_settings())
             || self.scene.screen().is_some_and(|s| s.update_corner());
-        if menus
+        // Elsewhere (the results) the profile alone, and no restart to update from there.
+        let account_only = !menus && self.scene.screen().is_some_and(|s| s.account_corner());
+        if (menus || account_only)
             && !self.mobile_bar()
             && self.splash.is_none()
             && self.changelog.is_none()
@@ -5293,26 +5358,32 @@ impl State {
                 (2.0, 14.0, 14.0)
             };
             let chip_text = chip_y + (chip_h - 7.0) / 2.0 + 1.0;
-            let label = tr!("what's new", "更新内容", "что нового");
-            let w = Canvas::text_width(7.0, label) + chip_pad;
-            let x = c.width - 8.0 - badge - w;
-            let hover = c.hovered(x, chip_y, w, chip_h);
-            c.round_rect(
-                [x, chip_y],
-                [w, chip_h],
-                4.0,
-                rgba(if hover { 0x2a2a38 } else { 0x1d1d27 }, 0.95),
-                rgba(0x3a3a4e, 1.0),
-                1.0,
-            );
-            c.text(
-                x + chip_pad / 2.0,
-                chip_text,
-                7.0,
-                rgba(if hover { 0xffffff } else { 0xc8c8d8 }, 1.0),
-                label,
-            );
-            c.hit(x, chip_y, w, chip_h, hit::Hit::Changelog);
+            let right = c.width - 8.0 - badge;
+            let x = if account_only {
+                right + 6.0
+            } else {
+                let label = tr!("what's new", "更新内容", "что нового");
+                let w = Canvas::text_width(7.0, label) + chip_pad;
+                let x = right - w;
+                let hover = c.hovered(x, chip_y, w, chip_h);
+                c.round_rect(
+                    [x, chip_y],
+                    [w, chip_h],
+                    4.0,
+                    rgba(if hover { 0x2a2a38 } else { 0x1d1d27 }, 0.95),
+                    rgba(0x3a3a4e, 1.0),
+                    1.0,
+                );
+                c.text(
+                    x + chip_pad / 2.0,
+                    chip_text,
+                    7.0,
+                    rgba(if hover { 0xffffff } else { 0xc8c8d8 }, 1.0),
+                    label,
+                );
+                c.hit(x, chip_y, w, chip_h, hit::Hit::Changelog);
+                x
+            };
             // Who's logged in and their pp, left of it: their profile on the website.
             // With Relax on, how they stand on its boards.
             let relax = self.cfg.mods.relax();
@@ -5434,6 +5505,67 @@ impl State {
         }
     }
 
+    fn request_skin_names(&mut self) {
+        if self.skin_names_job.is_idle() {
+            self.skin_names_job =
+                Job::spawn(|| skin::list().into_iter().map(|(name, _)| name).collect());
+        }
+    }
+
+    fn poll_skin_names(&mut self) {
+        let Some(names) = self.skin_names_job.poll() else {
+            return;
+        };
+        let changed = names != self.skin_names;
+        self.skin_names = names;
+        let step = std::mem::take(&mut self.skin_choice_step);
+        if step != 0 {
+            let current = self
+                .skin_names
+                .iter()
+                .position(|name| name == &self.cfg.skin);
+            let index = (current.map_or(0, |i| i as i32 + 1) as i64 + i64::from(step))
+                .rem_euclid(self.skin_names.len() as i64 + 1);
+            let name = if index == 0 {
+                String::new()
+            } else {
+                self.skin_names[index as usize - 1].clone()
+            };
+            if name != self.cfg.skin {
+                self.cfg.skin = name;
+                self.skin_preview_pending = true;
+                self.load_skin();
+                self.cfg.save();
+            }
+        }
+        if changed
+            && let Some(list) = self
+                .settings_ui
+                .choices
+                .as_ref()
+                .filter(|list| matches!(list.item, Item::Skin | Item::SkinPart(_)))
+        {
+            let item = list.item;
+            let search = list.search.clone();
+            let selected = list
+                .selected()
+                .and_then(|index| list.names.get(index))
+                .cloned();
+            self.show_choices(item);
+            if let Some(list) = &mut self.settings_ui.choices {
+                if let Some(index) = list
+                    .names
+                    .iter()
+                    .position(|name| Some(name) == selected.as_ref())
+                {
+                    list.cursor = index;
+                }
+                list.set_search(search);
+                self.mob.reset_choices_scroll();
+            }
+        }
+    }
+
     /// Loads the configured skin: its note images go to the renderer, its hitsounds to the audio
     /// engine.
     fn load_skin(&mut self) {
@@ -5465,7 +5597,11 @@ impl State {
             skin::apply_map_spinner_warning(ready.assets.map_spinner);
             if let (Some(audio), Some(sounds)) = (&self.audio, &ready.assets.sounds) {
                 audio.set_hitsounds(sounds.clone());
+                if self.skin_preview_pending {
+                    audio.sfx(audio::Sfx::Don);
+                }
             }
+            self.skin_preview_pending = false;
         }
     }
 
@@ -5516,8 +5652,11 @@ impl State {
                     .map(Path::to_path_buf);
             }
             Scene::Other(s) if s.song_play().is_some() => s.song_play()?.0,
-            // A match, played or spectated: the room's map.
-            Scene::Other(s) if s.in_match() || s.spectating() => self.mp.as_ref()?.map_entry?,
+            // A match, played or spectated: the difficulty played (host's when spectating).
+            Scene::Other(s) if s.in_match() => s
+                .map_entry()
+                .or_else(|| self.mp.as_ref()?.playing_entry())?,
+            Scene::Other(s) if s.spectating() => self.mp.as_ref()?.map_entry?,
             // A friend's play: the library's copy of the map.
             Scene::Other(s) if s.watching() => s.watched_map()?,
             Scene::Other(s) if s.settings() => match self.behind.as_deref() {
@@ -5928,7 +6067,12 @@ impl State {
         // In a match: waiting for it to start, or playing it.
         let in_match = || {
             let s = self.mp.as_ref()?;
-            let label = s.map.as_ref().map(map_label).unwrap_or_default();
+            let label = s
+                .playing_entry()
+                .and_then(|i| self.library.get(i))
+                .map(Entry::label)
+                .or_else(|| s.map.as_ref().map(map_label))
+                .unwrap_or_default();
             let (n, rate) = (
                 players(s),
                 rate_text(s.map.as_ref().map(|m| m.rate).unwrap_or(1.0)),
@@ -6351,7 +6495,10 @@ impl State {
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                 self.adjust_setting(item, 1, window)
             }
-            KeyCode::Tab if self.behind_settings().is_some_and(|prev| prev.is_select()) => {
+            KeyCode::Tab
+                if !self.cfg.drum_menus
+                    && self.behind_settings().is_some_and(|prev| prev.is_select()) =>
+            {
                 self.open_multiplayer();
             }
             KeyCode::Escape | KeyCode::Tab | KeyCode::F1 => self.close_settings(),
@@ -6447,7 +6594,7 @@ impl State {
             // The room's map is the song of its match, of the wait for it and of its results;
             // the lobby only shows it.
             Scene::Other(s) if s.in_room() && !s.room_lobby() => {
-                self.mp.as_ref().and_then(|s| s.map_entry)
+                self.mp.as_ref().and_then(|s| s.playing_entry())
             }
             _ => None,
         }
@@ -6457,7 +6604,7 @@ impl State {
     fn offset_entry(&self) -> Option<usize> {
         match &self.scene {
             Scene::Other(s) if s.spectating() => self.mp.as_ref().and_then(|s| s.map_entry),
-            Scene::Other(s) if s.room_lobby() => self.mp.as_ref().and_then(|s| s.map_entry),
+            Scene::Other(s) if s.room_lobby() => self.mp.as_ref().and_then(|s| s.playing_entry()),
             Scene::Other(s) if s.watching() => s.watched_map(),
             Scene::Other(sel) if sel.select_screen() => self.select.selected(),
             Scene::Other(s) if s.map_from_song_select() => self.select.selected(),
@@ -6557,7 +6704,7 @@ impl State {
         if let Some((entry, from)) = self.scene.song_play() {
             let to = self.scene.song_play_end();
             self.retry_slice(entry, from, to);
-        } else if let Some(r) = self.scene.screen_as::<ResultsScreen>() {
+        } else if let Some(r) = self.scene.screen_as::<ResultsScreen>().filter(|r| !r.gone) {
             let (entry, from, to) = (r.entry, r.from, r.to);
             self.retry_slice(entry, from, to);
         }
@@ -6615,12 +6762,25 @@ impl State {
         if self.replay_speed_wanted == self.replay_speed {
             return;
         }
-        let Some(sample_rate) = self.audio.as_ref().map(|a| a.rate) else {
-            return;
-        };
         let speed = self.replay_speed_wanted;
         let rate = game.rate() * speed;
-        let keep_pitch = game.mods().speed(1.0, self.cfg.rate_keep_pitch).1;
+        let Some(sample_rate) = self.audio.as_ref().map(|a| a.rate) else {
+            let track = Arc::new(Track {
+                samples: Vec::new(),
+                rate,
+                stream: None,
+            });
+            game.change_speed(track, rate, None, self.play_offset);
+            self.replay_speed = speed;
+            return;
+        };
+        let keep_pitch = game
+            .mods()
+            .speed(
+                1.0,
+                game.replay_keep_pitch.unwrap_or(self.cfg.rate_keep_pitch),
+            )
+            .1;
         let path = preview::audio_path(&self.library[entry]);
         self.replay_speed_rx = Job::spawn(move || {
             let constant = mods::Speed::constant(rate);
@@ -6662,8 +6822,8 @@ impl State {
 
     pub(crate) fn key_released_at(&mut self, code: KeyCode, now: Instant) {
         if self.scene.is_play()
+            && let Some(k) = self.drum_slot(code)
             && let Some(game) = self.play.as_deref_mut()
-            && let Some(k) = self.cfg.keys.iter().position(|&k| k == code)
         {
             game.release(k, now, self.play_offset);
         }
@@ -7293,6 +7453,9 @@ impl State {
         if notches == 0 {
             return;
         }
+        if self.layers_wheel(notches) {
+            return;
+        }
         if self.scene.screen_is::<MapEditor>() && !self.social.open {
             let keys = self.editor_keys();
             // The volume's own notes, once it is up, take the wheel there as they do elsewhere.
@@ -7312,9 +7475,6 @@ impl State {
             if let Some(h) = self.scene.screen_mut::<EditorHome>() {
                 h.home.wheel(notches, x, keys.ctrl || keys.alt);
             }
-            return;
-        }
-        if self.layers_wheel(&app::overlays::WHEEL_LAYERS, notches) {
             return;
         }
         if let Some(dd) = &mut self.settings_ui.dropdown {
@@ -7372,8 +7532,8 @@ impl State {
             return;
         }
         let (vx, vy) = self.mouse_virtual();
-        if let Some(r) = self.scene.screen_mut::<ResultsScreen>() {
-            r.results.scroll(notches < 0);
+        // The results fit on one screen: nothing for the wheel to move there.
+        if self.scene.screen_is::<ResultsScreen>() {
             return;
         }
         if self.on_menu() {
@@ -7495,8 +7655,11 @@ impl State {
         }
         if phase == TouchPhase::Started && self.touch_drums() {
             let (vx, vy) = self.mouse_at(x, y);
-            if self.hit_at(vx, vy) == Some(hit::Hit::SkipIntro) {
-                self.click(hit::Hit::SkipIntro, window);
+            if let Some(hit) = self.hit_at(vx, vy)
+                && (hit == hit::Hit::SkipIntro
+                    || (self.calibration_run() == Some(false) && matches!(hit, hit::Hit::Key(_))))
+            {
+                self.click(hit, window);
                 return;
             }
             let col = (x / self.window_w.max(1.0) as f64 * 4.0)
@@ -7839,6 +8002,9 @@ impl State {
 
     /// The middle button: pans the map editor's timeline.
     fn middle_button(&mut self, pressed: bool) {
+        if self.pointer_dialog_open() {
+            return;
+        }
         if self.scene.screen_is::<MapEditor>() && !self.social.open {
             let (vx, vy) = self.mouse_virtual();
             if let Some(MapEditor { view, .. }) = self.scene.screen_mut::<MapEditor>() {
@@ -7851,6 +8017,10 @@ impl State {
     /// osu!'s right-click scrolling. The selection stays. Released without moving, it opens the
     /// row's menu; on the scrollbar, it goes there.
     fn right_button(&mut self, pressed: bool) {
+        if self.pointer_dialog_open() {
+            self.right_press = None;
+            return;
+        }
         if self.scene.is_select() && self.select.clears_open {
             return;
         }
@@ -7942,6 +8112,7 @@ impl State {
                 let skin = self.menu_has_skin(row);
                 let previous = self.menu_previous(row);
                 self.select.menu = Some(ui::SongMenu {
+                    cursor: None,
                     previous,
                     row,
                     header: false,
@@ -7954,6 +8125,7 @@ impl State {
                 let skin = self.menu_has_skin(row);
                 let previous = self.menu_previous(row);
                 self.select.menu = Some(ui::SongMenu {
+                    cursor: None,
                     previous,
                     row,
                     header: true,
@@ -8000,9 +8172,6 @@ impl State {
         if self.text_input_mouse(pressed) {
             return;
         }
-        if self.layers_button(&[app::overlays::Layer::Shot], pressed, window) {
-            return;
-        }
         if pressed {
             if self.idle.input(Instant::now()) {
                 self.idle.swallow_left = true;
@@ -8031,6 +8200,9 @@ impl State {
             }
             return;
         }
+        if self.layers_button(pressed, window) {
+            return;
+        }
         if self.scene.screen_is::<MapEditor>() && !self.social.open && self.splash.is_none() {
             let (vx, vy) = self.mouse_virtual();
             // The game's own buttons drawn over the editor (the friends chip in its menu bar,
@@ -8051,9 +8223,6 @@ impl State {
                     view.mouse_up(vx, vy, keys);
                 }
             }
-            return;
-        }
-        if self.layers_button(&app::overlays::BUTTON_LAYERS, pressed, window) {
             return;
         }
         // A replay's buttons: nothing else in a song is clicked.
@@ -8140,9 +8309,8 @@ impl State {
                 .readout_rect
                 .is_some_and(|r| vx >= r[0] && vx <= r[0] + r[2] && vy >= r[1] && vy <= r[1] + r[3])
             {
-                // Clicking the resolution readout opens the preset list; single-player pauses
-                // first (a multiplayer match keeps running).
-                if (self.scene.is_play() || self.calibration_run().is_some())
+                // A solo song pauses for the preset list. Offset verification keeps its loop.
+                if (self.scene.is_play() || self.calibration_run() == Some(true))
                     && let Some(game) = self.play.as_deref_mut()
                 {
                     game.pause(sound(&self.audio));
@@ -8467,7 +8635,7 @@ impl State {
             s.difficulty_menu = None;
             return;
         }
-        let playing = s.difficulty.or(s.map_entry);
+        let playing = s.playing_entry();
         let cursor = playing
             .and_then(|p| choices.iter().position(|(i, _, _)| *i == p))
             .unwrap_or(0);
@@ -9244,24 +9412,30 @@ impl State {
     }
 
     /// Whether the live play is of a TJA chart (`Entry::is_tja`): a song played on its own, or
-    /// the lobby's map in a match.
+    /// the difficulty played in a match.
     pub(crate) fn live_is_tja(&self) -> bool {
-        self.behind_settings()
-            .unwrap_or(&self.scene)
+        let scene = self.behind_settings().unwrap_or(&self.scene);
+        scene
             .song_play()
             .map(|p| p.0)
-            .or_else(|| self.mp.as_ref().and_then(|s| s.map_entry))
+            .or_else(|| {
+                scene
+                    .screen()
+                    .and_then(|s| s.map_entry().filter(|_| s.in_match()))
+            })
+            .or_else(|| self.mp.as_ref().and_then(|s| s.playing_entry()))
             .and_then(|i| self.library.get(i))
             .is_some_and(Entry::is_tja)
     }
 
     /// The map of the live play, as the server is told it.
     fn live_map(&self) -> Option<online::PlayedMap> {
-        let entry = self
-            .behind_settings()
-            .unwrap_or(&self.scene)
-            .song_play()
-            .map(|p| p.0);
+        let scene = self.behind_settings().unwrap_or(&self.scene);
+        let entry = scene.song_play().map(|p| p.0).or_else(|| {
+            scene
+                .screen()
+                .and_then(|s| s.map_entry().filter(|_| s.in_match()))
+        });
         if let Some(e) = entry.and_then(|i| self.library.get(i)) {
             return Some(online::PlayedMap {
                 hash: e.hash(),
@@ -9278,8 +9452,8 @@ impl State {
     }
 
     /// Follows the live play; once it's gone without going to the leaderboards (failed, quit,
-    /// restarted, from a start point, a lobby match), tells the server it was played, for the
-    /// profile's play count and play time, and how it ended.
+    /// restarted, from a start point, or an unranked/forfeited/Defense/slice lobby match), tells
+    /// the server it was played, for the profile's play count and play time, and how it ended.
     fn track_play(&mut self) {
         // A TJA chart's play stays on this computer.
         if self.live_is_tja() {
@@ -9688,6 +9862,7 @@ impl State {
                             self.select.nominator = nominator;
                             self.admin = admin;
                             self.select.admin = admin;
+                            self.social.admin = admin;
                             self.epic_asked = false;
                             self.mapping_sessions = taiko_proto::mapping::supported(&features);
                             self.journey_supported =
@@ -10036,6 +10211,12 @@ impl State {
             }
             return;
         }
+        let mut restored = false;
+        for entry in &checked {
+            if self.select.gone.contains(&entry.path) && entry.path.is_file() {
+                restored |= self.select.gone.remove(&entry.path);
+            }
+        }
         let mut index: std::collections::HashMap<&std::ffi::OsStr, usize> =
             std::collections::HashMap::with_capacity(self.library.len());
         for (i, e) in self.library.iter().enumerate() {
@@ -10124,14 +10305,14 @@ impl State {
         if !discarded.is_empty() {
             services::workers::run(move || drop(discarded));
         }
-        if set_changed {
+        if set_changed || restored {
             self.invalidate_library_indices();
         }
         let (added, edited) = (fresh.len(), changed.len());
         self.maps_rewritten(changed);
         if !fresh.is_empty() {
             self.append_maps(fresh);
-        } else if edited > 0 || !gone.is_empty() {
+        } else if edited > 0 || restored || !gone.is_empty() {
             self.select.refilter(&self.library);
         }
         self.find_lobby_map();
@@ -10170,6 +10351,24 @@ impl State {
             .filter(|r| !r.gone)
             .and_then(|r| self.library.get(r.entry))
             .map(|e| e.path.clone());
+        let mp_wait_path = self
+            .scene
+            .screen_as::<MpWait>()
+            .filter(|w| !w.gone)
+            .and_then(|w| self.library.get(w.entry))
+            .map(|e| e.path.clone());
+        let mp_play_path = self
+            .scene
+            .screen_as::<MpPlay>()
+            .filter(|p| !p.gone)
+            .and_then(|p| self.library.get(p.entry))
+            .map(|e| e.path.clone());
+        let mp_diff_path = self
+            .mp
+            .as_ref()
+            .and_then(|s| s.difficulty)
+            .and_then(|i| self.library.get(i))
+            .map(|e| e.path.clone());
         self.stars.clear();
         self.preview.forget();
         eprintln!("found {} playable difficulties", library.len());
@@ -10195,6 +10394,34 @@ impl State {
                 }
                 None => {
                     r.gone = true;
+                }
+            }
+        }
+        if let Some(w) = self.scene.screen_mut::<MpWait>() {
+            match mp_wait_path
+                .as_deref()
+                .and_then(|path| self.library.iter().position(|e| e.path == path))
+            {
+                Some(i) => {
+                    w.entry = i;
+                    w.gone = false;
+                }
+                None => {
+                    w.gone = true;
+                }
+            }
+        }
+        if let Some(p) = self.scene.screen_mut::<MpPlay>() {
+            match mp_play_path
+                .as_deref()
+                .and_then(|path| self.library.iter().position(|e| e.path == path))
+            {
+                Some(i) => {
+                    p.entry = i;
+                    p.gone = false;
+                }
+                None => {
+                    p.gone = true;
                 }
             }
         }
@@ -10285,18 +10512,39 @@ impl State {
             self.play_when_scanned = false;
             self.start_loading(0);
         }
-        self.find_lobby_map();
+        self.find_lobby_map_with(mp_diff_path);
     }
 
     /// A lobby map may have been announced before our library was ready, or the library may have
     /// been refreshed/replaced while in the lobby (shifting or removing indices).
     fn find_lobby_map(&mut self) {
+        let prev_diff = self
+            .mp
+            .as_ref()
+            .and_then(|s| s.difficulty)
+            .and_then(|i| self.library.get(i))
+            .filter(|e| !self.select.gone.contains(&e.path))
+            .map(|e| e.path.clone());
+        self.find_lobby_map_with(prev_diff);
+    }
+
+    fn find_lobby_map_with(&mut self, prev_diff: Option<PathBuf>) {
         if let Some(s) = &mut self.mp
             && let Some(m) = &s.map
         {
             let had = s.have_map;
             s.map_entry = find_map(&self.library, m);
             s.have_map = s.map_entry.is_some();
+            let old_diff = s.difficulty;
+            s.difficulty = match (s.map_entry.filter(|_| m.freestyle), prev_diff) {
+                (Some(host), Some(path)) => library::freestyle_choices(&self.library, host)
+                    .into_iter()
+                    .find(|&i| i != host && self.library[i].path == path),
+                _ => None,
+            };
+            if old_diff.is_some() && s.difficulty.is_none() {
+                s.client.send(net::ClientMsg::Difficulty(None));
+            }
             if !s.have_map {
                 s.ready = false;
             }
@@ -10887,7 +11135,7 @@ impl State {
             }
             Hit::SocialRow(i) => matches!(
                 self.social.rows(self.mp.is_some()).get(i),
-                Some(social::Row::AddFriend | social::Row::Search)
+                Some(social::Row::AddFriend | social::Row::Search | social::Row::AdminInput)
             ),
             _ => false,
         }
@@ -11661,30 +11909,9 @@ impl State {
         self.cfg.save();
     }
 
-    /// Ctrl+S, or the sort button: the sort and filter panel (on a phone, the sort list).
+    /// Ctrl+S or the sort button opens the sort and filter panel.
     pub(crate) fn toggle_lens(&mut self) {
-        if mobile::active() {
-            self.open_sorts();
-        } else {
-            self.select.toggle_lens(&self.library);
-        }
-    }
-
-    fn open_sorts(&mut self) {
-        self.select.list = ui::PickList::Sorts;
-        self.select.picker = ui::SortMode::ALL
-            .iter()
-            .position(|&m| m == self.select.sort);
-    }
-
-    /// Row `i` of the collection or sort list.
-    fn pick_row(&mut self, i: usize) {
-        if self.select.list != ui::PickList::Sorts {
-            self.pick_collection_row(i);
-        } else if let Some(&sort) = ui::SortMode::ALL.get(i) {
-            self.select.set_sort(sort, &self.library);
-            self.sort_changed();
-        }
+        self.select.toggle_lens(&self.library);
     }
 
     /// Someone else's play is being watched (a friend's, or a match spectated).
@@ -11799,8 +12026,12 @@ impl State {
             }
             KeyCode::Escape => self.social.close(),
             KeyCode::Tab => self.social.cycle_tab(self.modifiers_shift),
-            KeyCode::PageUp => self.social.wheel(5, in_lobby),
-            KeyCode::PageDown => self.social.wheel(-5, in_lobby),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let notches = if code == KeyCode::PageUp { 5 } else { -5 };
+                if !self.social.scroll_admin_log(notches, None) {
+                    self.social.wheel(notches, in_lobby);
+                }
+            }
             KeyCode::ArrowUp if talking => self.social.wheel(1, in_lobby),
             KeyCode::ArrowDown if talking => self.social.wheel(-1, in_lobby),
             KeyCode::ArrowUp => {
@@ -11846,7 +12077,10 @@ impl State {
                 self.admin_command(text.trim());
             }
             KeyCode::Enter | KeyCode::NumpadEnter if row == Row::AdminInput => {
-                if !self.social.input.trim().is_empty() {
+                let text = self.social.input.trim().to_string();
+                if text.starts_with('/') {
+                    self.admin_command(&text);
+                } else if !text.is_empty() {
                     self.toast("admin commands start with / (/help lists them)".into());
                 }
             }
@@ -11870,6 +12104,28 @@ impl State {
                             return;
                         }
                     }
+                }
+                let sends =
+                    row == Row::Global || (talking && matches!(row, Row::Friend(_) | Row::Lobby));
+                // A mistyped command stays in the box instead of going out as a message.
+                if sends && let Some(word) = admin::command_word(&text) {
+                    let hint = if self.admin {
+                        tr!(
+                            "no such command: {word} (/help lists them)",
+                            "そのコマンドはありません: {word} (/help で一覧)",
+                            "нет такой команды: {word} (список: /help)";
+                            [] [word]
+                        )
+                    } else {
+                        tr!(
+                            "no such command: {word} (the chat has /np and /shot)",
+                            "そのコマンドはありません: {word} (チャットでは /np と /shot が使えます)",
+                            "нет такой команды: {word} (в чате есть /np и /shot)";
+                            [] [word]
+                        )
+                    };
+                    self.toast(hint);
+                    return;
                 }
                 match row {
                     Row::Friend(_) | Row::Lobby if !talking => self.social.open_conversation(),
@@ -12008,6 +12264,11 @@ impl State {
                     self.open_profile(p.name.clone());
                 }
             }
+            (Row::AdminPlayer(k), Action::Profile) => {
+                if let Some(p) = self.social.overview.as_ref().and_then(|o| o.players.get(k)) {
+                    self.open_profile(p.name.clone());
+                }
+            }
             // Elsewhere: our own.
             (_, Action::Profile) => match self.mp_menu.account.clone() {
                 Some(me) => self.open_profile(me),
@@ -12036,9 +12297,8 @@ impl State {
                 let muted = p.muted_until.is_some_and(|t| t > discord::unix_now());
                 match action {
                     Action::Watch => self.watch(p.name),
-                    Action::Profile => self.open_profile(p.name),
-                    Action::Kick => self.admin_op(online::AdminOp::Kick { name: p.name }),
-                    Action::Mute => self.admin_op(online::AdminOp::Mute {
+                    Action::Kick => self.moderate(online::AdminOp::Kick { name: p.name }),
+                    Action::Mute => self.moderate(online::AdminOp::Mute {
                         name: p.name,
                         minutes: if muted { 0 } else { 30 },
                     }),
@@ -12058,7 +12318,7 @@ impl State {
                 };
                 match action {
                     Action::Join => self.join_room(r.id, r.title),
-                    Action::CloseRoom => self.admin_op(online::AdminOp::CloseRoom { room: r.id }),
+                    Action::CloseRoom => self.moderate(online::AdminOp::CloseRoom { room: r.id }),
                     _ => {}
                 }
             }
@@ -12141,7 +12401,7 @@ impl State {
     /// An admin's typed /command.
     fn admin_command(&mut self, text: &str) {
         match admin::parse(text) {
-            Ok(admin::Command::Op(op)) => self.admin_op(op),
+            Ok(admin::Command::Op(op)) => self.moderate(op),
             Ok(admin::Command::Watch(name)) => self.watch(name),
             Ok(admin::Command::DeleteBoard(map)) => {
                 let map = map.or_else(|| {
@@ -12150,7 +12410,7 @@ impl State {
                         .map(|entry| entry.hash())
                 });
                 match map {
-                    Some(map) => self.admin_op(online::AdminOp::DeleteBoard { map }),
+                    Some(map) => self.moderate(online::AdminOp::DeleteBoard { map }),
                     None => self.toast("select a map, or give its hash: /delboard hash".into()),
                 }
             }
@@ -12158,16 +12418,13 @@ impl State {
                 self.social.set_tab(social::Tab::Admin);
                 self.social.info = Some((
                     "admin commands".into(),
-                    admin::HELP
-                        .split(" /")
-                        .map(|c| {
-                            if c.starts_with('/') {
-                                c.to_string()
-                            } else {
-                                format!("/{c}")
-                            }
-                        })
-                        .collect(),
+                    social::pack(admin::HELP.split(" /").map(|c| {
+                        if c.starts_with('/') {
+                            c.to_string()
+                        } else {
+                            format!("/{c}")
+                        }
+                    })),
                 ));
             }
             Err(e) => self.toast(e),
@@ -13078,6 +13335,7 @@ impl State {
                         .screen_mut::<MpWait>()
                         .is_some_and(|w| w.start.is_none())
                 {
+                    self.clear_pending_play();
                     self.scene = Lobby::scene();
                     self.toast("the match started without you (map didn't load in time)".into());
                 }
@@ -13129,7 +13387,7 @@ impl State {
                                 .plus(self.cfg.mods.free())
                         };
                         let rx = self.load_with(i, map.rate, mods);
-                        self.scene = MpWait::scene(rx, map.from);
+                        self.scene = MpWait::scene(rx, i, map.from, map.defense.is_some());
                     }
                     None => s.client.send(net::ClientMsg::Loaded(false)),
                 }
@@ -13283,6 +13541,8 @@ impl State {
                     self.stop_audio();
                     self.mp_status = why;
                     self.scene = MpMenu::scene();
+                    self.drop_finished_play();
+                    self.clear_pending_play();
                 }
             }
             ServerMsg::GuessRound {
@@ -13387,6 +13647,25 @@ impl State {
         self.focus_back(now);
     }
 
+    pub(crate) fn focus_lost(&mut self) {
+        self.focused = false;
+        self.apply_volume();
+        self.ime_preedit.clear();
+        self.retry_hold = None;
+        self.input_drag = false;
+        self.cancel_restart();
+        self.right_scroll = false;
+        self.modifiers_alt = false;
+        self.modifiers_ctrl = false;
+        self.modifiers_shift = false;
+        self.modifiers_super = false;
+        if let (true, Some(game), false) =
+            (self.scene.is_play(), self.play.as_deref_mut(), self.auto)
+        {
+            game.pause(sound(&self.audio));
+        }
+    }
+
     /// A real (not synthetic) key press from the window.
     pub(crate) fn press_from_window(
         &mut self,
@@ -13435,22 +13714,7 @@ impl State {
         if self.idle.input(at) {
             return;
         }
-        if self.quit_asked {
-            if !repeat {
-                self.quit_key(code);
-            }
-            return;
-        }
-        if self.crash_shown() {
-            if !repeat {
-                self.crash_key(code);
-            }
-            return;
-        }
-        if self.support_shown() {
-            if !repeat {
-                self.support_key(code);
-            }
+        if self.top_layer_key(code, repeat, text, at, window) {
             return;
         }
         if self
@@ -13498,7 +13762,7 @@ impl State {
             self.key_inner(code, repeat, text, at, window);
             return;
         }
-        if !pressed.modified() && self.select_zone_key(code, window) {
+        if self.select_zone_key(pressed, repeat, window) {
             return;
         }
         if let Some(mapped) = self.drum_menu_key(code) {
@@ -13571,6 +13835,7 @@ impl State {
             && !self.on_menu()
             && self.mod_select.is_none()
             && self.select.picker.is_none()
+            && self.select.lens_ui.is_none()
             && self.customization_tab().is_none()
             && !self.social.open
             && self.profile.is_none()
@@ -13582,7 +13847,7 @@ impl State {
         if !self.cfg.drum_menus || self.chord(code).modified() {
             return None;
         }
-        let drum = self.cfg.keys.iter().position(|&k| k == code)?;
+        let drum = self.drum_slot(code)?;
         let paused = self.scene.is_play()
             && self
                 .game()
@@ -13599,16 +13864,25 @@ impl State {
 
     /// Song select's rows of buttons with `Config::drum_menus`: Tab moves between them and the
     /// list. True if `code` was theirs.
-    fn select_zone_key(&mut self, code: KeyCode, window: Option<&Window>) -> bool {
+    fn select_zone_key(
+        &mut self,
+        chord: keys::Chord,
+        repeat: bool,
+        window: Option<&Window>,
+    ) -> bool {
         if !self.cfg.drum_menus || !self.select_open() || self.picking_lobby_map {
             return false;
         }
-        if code == KeyCode::Tab {
-            self.select.searching = false;
-            self.select_zone = self
-                .select_zone
-                .tabbed(&self.select_rows, self.modifiers_shift);
+        let code = chord.key;
+        if code == KeyCode::Tab && !(chord.ctrl || chord.alt || chord.super_key) {
+            if !repeat {
+                self.select.searching = false;
+                self.select_zone = self.select_zone.tabbed(&self.select_rows, chord.shift);
+            }
             return true;
+        }
+        if chord.modified() {
+            return false;
         }
         if self.select.searching {
             if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
@@ -13707,18 +13981,11 @@ impl State {
         at: Instant,
         window: Option<&Window>,
     ) {
-        if self.layers_key(
-            &app::overlays::OVER_EVERYTHING,
-            code,
-            repeat,
-            text,
-            at,
-            window,
-        ) {
+        if self.top_layer_key(code, repeat, text, at, window) {
             return;
         }
         self.refresh_play_offset();
-        if self.layers_key(&app::overlays::OVER_SCREENS, code, repeat, text, at, window) {
+        if self.layers_key(code, repeat, text, at, window) {
             return;
         }
         // A collection's name being typed takes every key.
@@ -13810,16 +14077,16 @@ impl State {
                 .cfg
                 .preset_keys
                 .iter()
-                .position(|&k| k == self.chord(code))
+                .position(|&k| k.key != config::NO_KEY && k == self.chord(code))
         {
             self.cycle_preset(if i == 0 { -1 } else { 1 });
             return;
         }
         // A drum hit goes straight to the game, the busiest key there is: no screen in between.
         if self.scene.is_play()
+            && let Some(k) = self.drum_slot(code)
             && let Some(game) = self.play.as_deref_mut()
             && game.paused().is_none()
-            && let Some(k) = self.cfg.keys.iter().position(|&k| k == code)
         {
             if !repeat && game.replay().is_none() {
                 game.note_device(if self.touch_drum_key {
@@ -13849,6 +14116,7 @@ impl State {
         self.drop_finished_play();
         // Here too, so a new choice (or a test's) shows from the next frame on.
         lang::set(self.cfg.language);
+        self.poll_skin_names();
         library::set_original_names(self.cfg.original_names);
         system_font::select(&self.cfg.ui_font);
         system_font::begin_frame();
@@ -13902,9 +14170,7 @@ impl State {
             self.window_resized_at = None;
             self.cfg.save();
         }
-        // Notes are drawn this far ahead: the player's visual offset and, with vsync, the time
-        // until the frame is on screen.
-        let visual_offset = self.cfg.visual_offset_ms + self.vsync_lead() + self.pace_shift_ms;
+        let visual_offset = self.visual_offset();
         // The interface toggle: what it hides, while it's off.
         // The parts switched off in the interface editor are never there.
         let hidden = if self.cfg.interface_hidden {
@@ -14552,146 +14818,7 @@ impl State {
             self.readout_rect = None;
         }
         self.draw_mobile_rate(canvas);
-        if let Some(cur) = self.mod_select {
-            let seed = if self.in_lobby() {
-                self.mp
-                    .as_ref()
-                    .and_then(|s| s.map.as_ref())
-                    .and_then(|m| m.seed)
-                    .unwrap_or(self.cfg.random_seed)
-            } else {
-                self.cfg.random_seed
-            };
-            if mobile::active() {
-                self.draw_mobile_mods(canvas, self.shown_mods());
-            } else {
-                ui::draw_mod_select(
-                    canvas,
-                    self.shown_mods(),
-                    self.cfg.favourite_mods,
-                    &self.cfg.mod_presets,
-                    self.cfg.rate,
-                    cur,
-                    seed,
-                );
-            }
-            if let Some(name) = &self.preset_naming {
-                draw_preset_naming(canvas, name);
-            }
-            if let Some(k) = self.preset_deleting
-                && let Some(p) = self.cfg.mod_presets.get(k)
-            {
-                draw_preset_deleting(canvas, k, &p.name);
-            }
-            if let Some(input) = &self.random_setup {
-                canvas.hits.clear();
-                let w = canvas.width;
-                canvas.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
-                let phone = mobile::active();
-                canvas.text_centered(w / 2.0, 160.0, 14.0, rgba(0xffffff, 1.0), "Random seed");
-                canvas.input(
-                    text_input::Field::Random,
-                    [w / 2.0 - 180.0, 200.0, 360.0, 14.0],
-                    12.0,
-                    input,
-                    "",
-                    rgba(0xffffff, 1.0),
-                    false,
-                    true,
-                );
-                canvas.text_centered(
-                    w / 2.0,
-                    234.0,
-                    7.0,
-                    rgba(0x9a9ab0, 1.0),
-                    "Same map + same seed = same colours. Retries keep the seed.",
-                );
-                if phone {
-                    // Tapping the number brings up the keyboard.
-                    canvas.hit(w / 2.0 - 220.0, 188.0, 440.0, 36.0, hit::Hit::TextField);
-                    let (bw, bh, by) = (150.0, 46.0, 280.0);
-                    let key = hit::Hit::Key;
-                    canvas.button(
-                        w / 2.0 - 235.0,
-                        by,
-                        bw,
-                        bh,
-                        "Apply",
-                        12.0,
-                        key(KeyCode::Enter),
-                        true,
-                    );
-                    canvas.button(
-                        w / 2.0 - 75.0,
-                        by,
-                        bw,
-                        bh,
-                        "New seed",
-                        12.0,
-                        key(KeyCode::KeyR),
-                        false,
-                    );
-                    canvas.button(
-                        w / 2.0 + 85.0,
-                        by,
-                        bw,
-                        bh,
-                        "Cancel",
-                        12.0,
-                        key(KeyCode::Escape),
-                        false,
-                    );
-                } else {
-                    canvas.text_centered(
-                        w / 2.0,
-                        250.0,
-                        7.0,
-                        rgba(0x9a9ab0, 1.0),
-                        "Delete clears   R new seed   Ctrl+C / Ctrl+V copy / paste",
-                    );
-                    canvas.button(
-                        w / 2.0 - 100.0,
-                        280.0,
-                        90.0,
-                        24.0,
-                        "Apply",
-                        9.0,
-                        hit::Hit::Key(KeyCode::Enter),
-                        true,
-                    );
-                    canvas.button(
-                        w / 2.0 + 10.0,
-                        280.0,
-                        90.0,
-                        24.0,
-                        "Cancel",
-                        9.0,
-                        hit::Hit::Key(KeyCode::Escape),
-                        false,
-                    );
-                }
-            }
-            if let Some(setup) = &self.universe_setup {
-                setup.draw(
-                    canvas,
-                    &self.cfg.universes,
-                    &self.cfg.universe_presets,
-                    game::FIRST_FOCUS,
-                );
-            }
-            if let Some(setup) = &self.shapeshift_setup {
-                setup.draw_panel(canvas, &self.cfg.shapeshift, game::rail_outline);
-            }
-            if let Some(setup) = &self.tact_setup {
-                setup.draw_panel(canvas, self.cfg.tact);
-            }
-            if let Some(setup) = &self.od_setup {
-                setup.draw_panel(canvas, self.cfg.od_override);
-            }
-            if let Some(tab) = self.customization_tab() {
-                ui::draw_customization_tabs(canvas, &mods::customizable(self.cfg.mods), tab);
-            }
-        }
+        self.draw_layers(app::overlays::DrawPass::Mods, canvas, now);
         if self.settings_ui.dropdown.is_some() {
             let (groups, current, screen) = (
                 self.preset_groups(),
@@ -14887,7 +15014,7 @@ impl State {
         }) {
             canvas.rect(0.0, 0.0, canvas.width, 480.0, rgba(0x000000, t * 0.95));
         }
-        self.draw_layers(&app::overlays::DRAW_UNDER_TOASTS, canvas, now);
+        self.draw_layers(app::overlays::DrawPass::Overlays, canvas, now);
         #[cfg(target_os = "android")]
         if self.keyboard.up {
             self.draw_typing(canvas);
@@ -14956,18 +15083,7 @@ impl State {
             epic,
         );
         self.draw_drag_hover(canvas, now);
-        self.draw_layers(&app::overlays::DRAW_ON_TOP, canvas, now);
-        if self.splash.is_some() {
-            let boot = self.boot_log();
-            // Some window managers never report focus: don't wait forever.
-            let ready = self.focus_seen || self.started.elapsed() > Duration::from_secs(5);
-            if let Some(s) = &mut self.splash
-                && !s.draw(canvas, now, self.audio.as_ref(), &boot, ready)
-            {
-                self.splash = None;
-            }
-        }
-        self.draw_shot_view(canvas);
+        self.draw_layers(app::overlays::DrawPass::Top, canvas, now);
         self.input_regions.clone_from(&canvas.input_regions);
         std::mem::swap(&mut self.hits, &mut canvas.hits);
         capture
@@ -15462,6 +15578,7 @@ impl State {
                     .is_some_and(|v| matches!(v.state, medals::State::Loading(_))),
             ),
             ("a score's submit", !self.submits.is_empty()),
+            ("the installed skins", self.skin_names_job.is_busy()),
             ("the lobby map's lookup", self.lobby_lookup.is_busy()),
             ("the folder dialog", self.folder_pick.is_busy()),
             ("the data move", self.data_move.is_some()),
@@ -15530,37 +15647,27 @@ impl State {
     /// and the leaderboard being fetched.
     fn poll_online_scores(&mut self) {
         let mut done = Vec::new();
-        self.submits.retain(|rx| match rx.try_recv() {
-            Ok(r) => {
-                done.push(r);
-                false
-            }
-            Err(mpsc::TryRecvError::Empty) => true,
-            Err(mpsc::TryRecvError::Disconnected) => false,
-        });
-        for sent in done {
-            let (r, again) = match sent {
-                screens::results::Sent::Answered { reply, key, again } => {
-                    if let Some(key) = key {
-                        self.resending.remove(&key);
-                        self.score_outbox.remove(&key);
-                    }
-                    (reply, again)
+        self.submits
+            .retain_mut(|submit| match submit.poll(&mut self.score_outbox) {
+                Ok(reply) => {
+                    done.push((submit.key.clone(), submit.again, reply));
+                    false
                 }
-                screens::results::Sent::Unanswered {
-                    error,
-                    unsent,
-                    again,
-                } => {
-                    self.resending.remove(unsent.key());
-                    if again {
-                        // Still kept: tried again later.
-                        continue;
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => false,
+            });
+        for (key, again, sent) in done {
+            let r = match sent {
+                screens::results::Sent::Answered(reply) => {
+                    self.score_outbox.remove(&key);
+                    reply
+                }
+                screens::results::Sent::Unanswered(error) => {
+                    if !again {
+                        self.toast(format!(
+                            "online: score not sent yet ({error}), it goes again once the server is back"
+                        ));
                     }
-                    self.score_outbox.push(*unsent);
-                    self.toast(format!(
-                        "online: score not sent yet ({error}), it goes again once the server is back"
-                    ));
                     continue;
                 }
             };
@@ -15586,21 +15693,18 @@ impl State {
                     // drop a fetch already on its way, which may hold the total before the play.
                     self.me_fetch.cancel();
                     self.me_due = Some(Instant::now() + ME_AFTER_SUBMIT);
-                    if !again
-                        && let Some(results) = self
-                            .scene
-                            .screen_mut::<ResultsScreen>()
-                            .map(|r| &mut r.results)
-                        && results.opened.is_none()
-                        && results.replay.is_some()
+                    if let Some(screen) = self.scene.screen_mut::<ResultsScreen>()
+                        && screen.submit_key.as_deref() == Some(&key)
+                        && screen.results.opened.is_none()
+                        && screen.results.replay.is_some()
                     {
-                        results.total = Some(ui::Total {
+                        screen.results.total = Some(ui::Total {
                             before,
                             after: pp,
                             rank,
                             settling: true,
                         });
-                        self.total_follow = Some((relax, Instant::now() + TOTAL_FOLLOW));
+                        self.total_follow = Some((key, relax, Instant::now() + TOTAL_FOLLOW));
                     }
                     let board = if relax { " (Relax)" } else { "" };
                     let place = map_rank
@@ -15642,7 +15746,7 @@ impl State {
         if self.score_outbox.is_empty()
             || !self.submit_keys
             || !self.social.connected
-            || !self.resending.is_empty()
+            || !self.submits.is_empty()
             || Instant::now() < self.resend_at
         {
             return;
@@ -15652,10 +15756,11 @@ impl State {
             .score_outbox
             .due(&self.cfg.online_server, &self.cfg.online_user);
         for unsent in due {
-            self.resending.insert(unsent.key().to_string());
-            self.submits.push(screens::results::resend_score(
+            self.submits.push(screens::results::submit_score(
                 unsent,
                 self.cfg.online_token.clone(),
+                None,
+                true,
             ));
         }
     }
@@ -15720,13 +15825,14 @@ impl State {
     /// play comes before its pp counts (the replay is checked after it), so until the total
     /// moves, or `TOTAL_FOLLOW` is over, it is asked for again every `TOTAL_FOLLOW_STEP`.
     fn follow_total(&mut self) {
-        let Some((relax, until)) = self.total_follow else {
+        let Some((key, relax, until)) = &self.total_follow else {
             return;
         };
-        let mine = if relax { self.me_relax } else { self.me };
+        let mine = if *relax { self.me_relax } else { self.me };
         let Some(total) = self
             .scene
             .screen_mut::<ResultsScreen>()
+            .filter(|r| r.submit_key.as_ref() == Some(key))
             .map(|r| &mut r.results)
             .filter(|r| r.opened.is_none())
             .and_then(|r| r.total.as_mut())
@@ -15739,7 +15845,7 @@ impl State {
             total.rank = rank;
         }
         let moved = total.before.is_none_or(|b| total.after - b >= 0.05);
-        if moved || Instant::now() >= until {
+        if moved || Instant::now() >= *until {
             total.settling = false;
             self.total_follow = None;
         } else {
@@ -16598,17 +16704,35 @@ impl State {
                 }
             }
             Hit::SocialBack => self.social.close_conversation(),
-            Hit::SocialDeleteChat(i) => {
-                if let Some(l) = self.social.global.get(i).cloned() {
+            Hit::SocialDeleteChat { at, from } => {
+                let line = self
+                    .social
+                    .global
+                    .iter()
+                    .find(|l| l.at == at && social::name_id(&l.from) == from)
+                    .cloned();
+                if let Some(l) = line {
                     self.admin_op(online::AdminOp::DeleteGlobal {
                         from: l.from,
                         at: l.at,
                     });
                 }
             }
-            Hit::SocialAction(i, action) => {
-                self.social.cursor = i;
-                self.social_action(action);
+            Hit::SocialAction(target, action) => {
+                match self.social.find(target, self.mp.is_some()) {
+                    Some(i) => {
+                        self.social.cursor = i;
+                        self.social_action(action);
+                    }
+                    None => self.toast(
+                        tr!(
+                            "they're not on the list any more",
+                            "もうリストにいません",
+                            "этого больше нет в списке"
+                        )
+                        .into(),
+                    ),
+                }
             }
             Hit::SocialNote(i) => {
                 if i < self.social.notes.len() {
@@ -16699,6 +16823,7 @@ impl State {
                 None => self.goto_tab(2),
             },
             Hit::Overlay | Hit::Preview => {}
+            Hit::Confirm(yes) => self.confirm_answer(yes),
             // Dragged (`mouse_button`).
             Hit::SplitList => {}
             Hit::ScoreVideo(k) => {
@@ -16772,7 +16897,7 @@ impl State {
                 self.select.refilter(&self.library);
             }
             Hit::CollectionPick => self.open_collections(),
-            Hit::PickRow(i) => self.pick_row(i),
+            Hit::PickRow(i) => self.pick_collection_row(i),
             Hit::PickRowMore(i) => self.open_collection_menu(i.saturating_sub(1)),
             Hit::ChoiceRow(i) => self.pick_choice(i),
             Hit::ChoiceSearch => {}
@@ -16806,6 +16931,11 @@ impl State {
             Hit::JourneyLevelStep(d) => self.journey_step_level(d),
             Hit::JourneyLevelOpen => self.journey_open_level_picker(),
             Hit::JourneySave => self.journey_save_current(),
+            Hit::ResultsTab(tab) => {
+                if let Some(r) = self.scene.screen_mut::<ResultsScreen>() {
+                    r.results.tab = Some(ui::Tab::from_index(tab));
+                }
+            }
             Hit::JourneyNext => {
                 let failed = self
                     .scene
@@ -16883,34 +17013,19 @@ impl State {
                     .get(k)
                     .map(|it| it.action);
                 if let Some(ui::MenuAction::Love(set, loved, one)) = action {
-                    let version = self
-                        .select
-                        .menu_map()
+                    let map = self.select.menu_map();
+                    let version = map
                         .filter(|_| one)
                         .map(|i| self.library[i].meta.version.clone());
+                    let named = self.menu_map_named(one);
                     self.select.menu = None;
-                    self.toast(format!(
-                        "{} {} on taiko.rs...",
-                        if loved { "loving" } else { "unloving" },
-                        match &version {
-                            Some(v) => format!("[{v}]"),
-                            None => format!("set {set}"),
-                        }
-                    ));
-                    self.call_loved(LovedAsk::Change(set, loved, version));
+                    self.ask_loved(LovedAsk::Change(set, loved, version), named);
                 } else if let Some(ui::MenuAction::Epic(on, one)) = action {
                     let target = self.select.epic_target(&self.library, one);
+                    let named = self.menu_map_named(one);
                     self.select.menu = None;
                     if let Some(map) = target {
-                        self.toast(format!(
-                            "{} on taiko.rs...",
-                            if on {
-                                "marking EPIC"
-                            } else {
-                                "taking EPIC off"
-                            }
-                        ));
-                        self.call_epic(EpicAsk::Change(map, on));
+                        self.ask_epic(EpicAsk::Change(map, on), named);
                     }
                 } else if let Some(ui::MenuAction::Collect(whole)) = action {
                     self.start_collecting(whole);

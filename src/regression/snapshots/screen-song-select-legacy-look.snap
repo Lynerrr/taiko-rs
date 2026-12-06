@@ -1,8 +1,9 @@
 text  723,7    log in
 text  778,7    what's new
-text  101,27   click to search (ctrl+f)...
+text  101,27   search...
 text   34,28   < MENU
 text  649,28   7 songs, 7 maps  |  taiko only
+text  294,29   Collections
 text  386,29   Sort: artist
 text   44,58   basics
 text  494,60   basics
@@ -60,7 +61,8 @@ text  619,443  Random
 text  750,443  Play
 hit    24,22     61x20   ToMenu
 hit   376,22     92x20   SortList
-hit    91,20    279x24   TextField
+hit   284,22     86x20   CollectionPick
+hit    91,20    187x24   TextField
 hit    24,52    444x34   SongHeader(0)
 hit    44,86    424x22   SongRow(0)
 hit    24,108   444x34   SongHeader(1)

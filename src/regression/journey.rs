@@ -247,6 +247,76 @@ fn failed_download_play_advances_without_sending_skip() {
 }
 
 #[test]
+fn online_journey_uses_the_recommended_file_instead_of_an_old_local_difficulty() {
+    let songs = Songs::new("journey-current-file", &maps::all()[..1]);
+    let current = std::fs::read_to_string(&songs.paths[0])
+        .unwrap()
+        .replace("BeatmapSetID:-1", "BeatmapSetID:991130");
+    std::fs::write(&songs.paths[0], format!("{current}\n// older file\n")).unwrap();
+    let mut recommended = item("Verified Journey", maps::all()[0].name, 991130);
+    recommended.md5 = download::md5_hex(current.as_bytes());
+    recommended.map_hash = Some(net::map_hash(current.as_bytes()));
+    let folder = config::journey_cache_dir().join("991130 Artist - Verified Journey");
+    std::fs::create_dir_all(&folder).unwrap();
+    let current_path = folder.join("current.osu");
+    std::fs::write(&current_path, &current).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let reply = online::Reply::Journey(online::JourneyBatch {
+        needs_level: false,
+        comfort_stars: 5.0,
+        items: vec![recommended.clone()],
+        ..Default::default()
+    });
+    let server = std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = String::new();
+            if BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut request)
+                .is_ok()
+                && request.contains("JourneyNext")
+            {
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+                break;
+            }
+        }
+    });
+
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    s.cfg.online_server = address.to_string();
+    s.cfg.online_token = "tok".into();
+    s.journey_supported = true;
+    s.click(hit::Hit::JourneyButton, None);
+    frames_until(&mut s, &mut now, |s| {
+        s.journey.current().is_some_and(|q| q.source.is_ready())
+    });
+    server.join().unwrap();
+    assert!(s.journey.current().unwrap().source.is_ready());
+    press(&mut s, KeyCode::Enter, now);
+    let playing = s.scene.screen().unwrap().map_entry().unwrap();
+    assert_eq!(
+        s.library[playing].path, current_path,
+        "the same set and difficulty name cannot substitute an older file"
+    );
+    assert_eq!(
+        download::md5_hex(&std::fs::read(&s.library[playing].path).unwrap()),
+        recommended.md5
+    );
+    assert!(
+        songs.paths[0].is_file(),
+        "the player's old copy is preserved"
+    );
+    s.journey.stop();
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn journey_config_defaults_to_own_folder_and_round_trips() {
     let mut cfg = Config::default();
     assert_eq!(cfg.journey_save_to, JourneySaveTo::Own);
@@ -343,11 +413,14 @@ fn cached_set(
     for (file, v) in maps {
         std::fs::write(folder.join(file), chart_as(src, title, v)).unwrap();
     }
-    let entry = crate::journey::pick_difficulty(
-        crate::journey::scan_single_folder(&folder),
-        &item(title, version, 1),
-    )
-    .expect("the difficulty asked for");
+    let target = maps.iter().find(|(_, v)| *v == version).unwrap().0;
+    let bytes = std::fs::read(folder.join(target)).unwrap();
+    let mut requested = item(title, version, 1);
+    requested.md5 = download::md5_hex(&bytes);
+    requested.map_hash = Some(net::map_hash(&bytes));
+    let entry =
+        crate::journey::pick_difficulty(crate::journey::scan_single_folder(&folder), &requested)
+            .expect("the difficulty asked for");
     (folder, entry)
 }
 
@@ -1098,6 +1171,7 @@ fn journey_level_picker_offers_auto_and_esc_returns_to_active_card() {
     let local_hash = beatmap::map_hash(&std::fs::read(&songs.paths[0]).unwrap());
     let mut local_item = item("Auto Test", "Oni", 8400);
     local_item.map_hash = Some(local_hash);
+    local_item.md5 = download::md5_hex(&std::fs::read(&songs.paths[0]).unwrap());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1417,6 +1491,7 @@ fn journey_settings_ask_the_server_for_a_focus_and_a_chill_session() {
     let local_hash = beatmap::map_hash(&std::fs::read(&songs.paths[0]).unwrap());
     let mut local_item = item("Settings Test", "Oni", 8500);
     local_item.map_hash = Some(local_hash);
+    local_item.md5 = download::md5_hex(&std::fs::read(&songs.paths[0]).unwrap());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2001,6 +2076,41 @@ fn a_marathons_wheel_holds_goes_on_and_ends_by_key() {
     assert_eq!(scene_name(&s), "Marathon");
     assert!(s.journey.marathon.as_ref().unwrap().ended.is_some());
     assert!(!s.journey.in_play);
+}
+
+#[test]
+fn skipping_a_marathon_map_cancels_its_start_now_request() {
+    let (mut s, _songs, mut now) = marathon("marathon-tab-cancels-start", harness::config());
+    let first = s.journey.current().unwrap().item.map_hash;
+    press(&mut s, KeyCode::Enter, now);
+    press(&mut s, KeyCode::Tab, now);
+    assert_ne!(s.journey.current().unwrap().item.map_hash, first);
+    for _ in 0..32 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+        assert_eq!(
+            scene_name(&s),
+            "Marathon",
+            "the new map waits for its wheel"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+}
+
+#[test]
+fn quitting_the_marathon_wheel_stops_its_music() {
+    let (mut s, _songs, now) = marathon("marathon-end-stops-music", harness::config());
+    assert!(!s.journey.in_play);
+    let output = audio::Engine::silent_for_tests(48_000);
+    output.play_loop(super::gameplay::silent_track(1.0), 0.0);
+    output.stamp_for_tests(now, 500.0);
+    assert_eq!(output.position_ms(now), Some(500.0));
+    s.audio = Some(output);
+    press(&mut s, KeyCode::Escape, now);
+    assert!(s.journey.marathon.as_ref().unwrap().ended.is_some());
+    assert_eq!(s.audio.as_ref().unwrap().position_ms(now), None);
 }
 
 /// A marathon's combo carries on from map to map until a miss, a play that isn't the player's

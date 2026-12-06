@@ -77,7 +77,7 @@ fn maps(folder: &Path) -> Vec<(PathBuf, u64, String)> {
         .filter(|p| p.is_file() && is_map(p))
         .filter_map(|p| {
             let bytes = std::fs::read(&p).ok()?;
-            let version = crate::beatmap::read_meta_file(&p)?.version;
+            let version = crate::beatmap::read_meta_file(&p)?.version.to_lowercase();
             Some((p, crate::net::map_hash(&bytes), version))
         })
         .collect();
@@ -91,9 +91,10 @@ pub fn compare(folder: &Path, approved: &[Approved]) -> Vec<(Approved, Kept)> {
     approved
         .iter()
         .map(|a| {
+            let version = a.version.to_lowercase();
             let kept = if maps.iter().any(|(_, hash, _)| *hash == a.hash) {
                 Kept::Same
-            } else if let Some((path, ..)) = maps.iter().find(|(.., v)| *v == a.version) {
+            } else if let Some((path, ..)) = maps.iter().find(|(.., v)| *v == version) {
                 Kept::Changed(path.clone())
             } else {
                 Kept::Missing
@@ -163,7 +164,7 @@ pub fn restore(
         match kept {
             Kept::Changed(path) => {
                 let new = keep(path)?;
-                std::fs::write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::editor::chart::write_atomic(path, &bytes)?;
                 moved.push((path.clone(), new));
             }
             _ => {
@@ -173,7 +174,7 @@ pub fn restore(
                     path = folder.join(format!("{n} {name}"));
                     n += 1;
                 }
-                std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::editor::chart::write_atomic(&path, &bytes)?;
             }
         }
     }
@@ -218,6 +219,39 @@ mod tests {
             out.write_all(text.as_bytes()).unwrap();
         }
         out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn an_approved_difficulty_is_found_when_only_its_names_case_changed() {
+        let dir = folder("approved-case");
+        let before = map("Élite", 12);
+        let path = dir.join("edited.osu");
+        std::fs::write(&path, map("éLITE", 14)).unwrap();
+        let kept = compare(&dir, &[approved("Élite", &before)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept[0].1, Kept::Changed(path));
+    }
+
+    #[test]
+    fn restoring_an_approved_chart_replaces_the_file_instead_of_overwriting_its_inode() {
+        let dir = folder("restore-atomic");
+        let before = map("Oni", 12);
+        let edited = map("Oni", 14);
+        let path = dir.join("edited.osu");
+        let observer = dir.join("old-bytes");
+        std::fs::write(&path, &edited).unwrap();
+        std::fs::hard_link(&path, &observer).unwrap();
+        let list = compare(&dir, &[approved("Oni", &before)]);
+        let archive = osz(&[("old.osu", &before)]);
+        restore(&dir, &list, &archive, |path| {
+            let backup = path.with_extension("backup");
+            std::fs::copy(path, &backup).map_err(|error| error.to_string())?;
+            Ok(backup)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(observer).unwrap(), edited);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

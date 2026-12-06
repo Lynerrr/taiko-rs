@@ -1001,9 +1001,13 @@ impl Chart {
 
     /// Why the chart can't be written, if it can't: only points that were changed are checked.
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(g) = self.gimmick_out() {
-            crate::tko::format::write(&self.osu_text(), &g).map_err(|e| e.to_string())?;
+        if self.gimmick.is_some() {
+            self.to_text()?;
         }
+        self.validate_notes_and_timing()
+    }
+
+    fn validate_notes_and_timing(&self) -> Result<(), String> {
         for p in self.timing.iter().filter(|p| !p.untouched()) {
             if let Some(why) = p.problem() {
                 return Err(why);
@@ -1045,21 +1049,22 @@ impl Chart {
             .collect()
     }
 
-    /// The file's text. An unedited chart gives back exactly what was read.
     /// The file as it would be written: the chart, then (for a `.tko`) its gimmick.
-    pub fn to_text(&self) -> String {
+    pub fn to_text(&self) -> Result<String, String> {
         let base = self.osu_text();
         match self.gimmick_out() {
-            Some(g) => crate::tko::format::write(&base, &g).unwrap_or(base),
-            None => base,
+            Some(g) => {
+                if g.fakes.len() > crate::tko::gimmick::MAX_FAKES {
+                    return Err("the .tko has too many fake notes to save".into());
+                }
+                crate::tko::format::write(&base, &g).map_err(|e| e.to_string())
+            }
+            None => Ok(base),
         }
     }
 
-    /// The gimmick as written: with the fake notes put back in.
-    fn gimmick_out(&self) -> Option<crate::tko::gimmick::Gimmick> {
-        let mut g = self.gimmick.clone()?;
-        g.fakes = self
-            .objects
+    fn fake_notes(&self) -> Vec<crate::tko::gimmick::FakeNote> {
+        self.objects
             .iter()
             .filter(|o| o.fake)
             .map(|o| crate::tko::gimmick::FakeNote {
@@ -1068,8 +1073,13 @@ impl Chart {
                 big: o.big(),
                 group: o.group,
             })
-            .collect();
-        g.sanitize();
+            .collect()
+    }
+
+    /// The gimmick as written: with the fake notes put back in.
+    fn gimmick_out(&self) -> Option<crate::tko::gimmick::Gimmick> {
+        let mut g = self.gimmick.clone()?;
+        g.fakes = self.fake_notes();
         Some(g)
     }
 
@@ -1134,39 +1144,55 @@ impl Chart {
         text
     }
 
-    /// Writes the chart to `path`: to a temporary file beside it first, read back and checked
-    /// against the chart, then moved into place. `backup` keeps the first version a file had as
-    /// `<name>.bak` (never overwritten by later saves).
+    /// Writes and checks the chart before replacing `path`. With `backup`, a plain chart
+    /// keeps its original in `.bak` and a `.tko` keeps the previous distinct save.
     pub fn save(&self, path: &Path, backup: bool) -> Result<(), String> {
-        self.validate()?;
+        self.validate_notes_and_timing()?;
         if self.lossy && path.exists() {
             return Err("the file isn't UTF-8: save it as a new difficulty instead".into());
         }
-        let text = self.to_text();
+        let text = self.to_text()?;
+        if crate::beatmap::is_tko(path) && self.gimmick.is_none() {
+            return Err("can't save a chart without a gimmick as .tko".into());
+        }
         check_round_trip(self, &text)?;
-        let dir = path.parent().unwrap_or(Path::new("."));
-        let tmp = dir.join(format!(
-            ".{}.{}.tmp",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("chart"),
-            std::process::id()
-        ));
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        if backup && path.exists() {
-            let mut bak = path.as_os_str().to_owned();
-            bak.push(".bak");
-            let bak = std::path::PathBuf::from(bak);
-            if !bak.exists() {
-                std::fs::copy(path, &bak).map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    format!("{}: {e}", bak.display())
-                })?;
+        if backup
+            && path
+                .try_exists()
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        {
+            let bak = backup_of(path);
+            let rolling = self.gimmick.is_some();
+            if rolling || !bak.exists() {
+                let previous =
+                    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                if !rolling || previous != text.as_bytes() {
+                    write_atomic(&bak, &previous)?;
+                }
             }
         }
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{}: {e}", path.display())
-        })
+        write_atomic(path, text.as_bytes())
     }
+}
+
+pub(super) fn backup_of(path: &Path) -> std::path::PathBuf {
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    bak.into()
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("chart"),
+        std::process::id()
+    ));
+    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
 }
 
 fn with_ending(line: &str, ending: &str) -> String {
@@ -1177,16 +1203,32 @@ fn with_ending(line: &str, ending: &str) -> String {
     }
 }
 
-/// Reads `text` back and checks it holds the chart's notes and timing: what the file says is
-/// what the editor shows.
+/// Checks that the file reads back with the chart's notes, timing and effects.
 fn check_round_trip(chart: &Chart, text: &str) -> Result<(), String> {
-    let back = Chart::parse(text);
-    // Fake notes are written into the gimmick, not as hit objects.
+    let back = Chart::parse_file(text)?;
+    if let Some(mut expected) = chart.gimmick_out() {
+        use crate::tko::format;
+        if format::version_of(text) != Some(crate::tko::TKO_VERSION)
+            || format::split(text).1.is_none()
+        {
+            return Err("the saved .tko is missing TkoVersion or [Gimmick]".into());
+        }
+        let fake_count = expected.fakes.len();
+        expected.sanitize();
+        let actual = back.gimmick_out().map(|mut gimmick| {
+            gimmick.sanitize();
+            gimmick
+        });
+        if actual.as_ref() != Some(&expected) || expected.fakes.len() != fake_count {
+            return Err("the saved .tko's [Gimmick] differs from the chart".into());
+        }
+    }
     let real = || chart.objects.iter().filter(|o| !o.fake);
-    if back.objects.len() != real().count() {
+    let saved_real = || back.objects.iter().filter(|o| !o.fake);
+    if saved_real().count() != real().count() {
         return Err(format!(
             "the saved file would hold {} objects, not {}",
-            back.objects.len(),
+            saved_real().count(),
             real().count()
         ));
     }
@@ -1200,9 +1242,7 @@ fn check_round_trip(chart: &Chart, text: &str) -> Result<(), String> {
     let mut want: Vec<_> = real()
         .map(|o| (o.time.to_bits(), o.kind, o.sound))
         .collect();
-    let mut got: Vec<_> = back
-        .objects
-        .iter()
+    let mut got: Vec<_> = saved_real()
         .map(|o| (o.time.to_bits(), o.kind, o.sound))
         .collect();
     want.sort_unstable();
@@ -1234,7 +1274,7 @@ pub(crate) mod tests {
             "osu file format v4\n[TimingPoints]\n0,500\n[HitObjects]\n256,192,500,1,0\n",
         ] {
             let c = Chart::parse(text);
-            assert_eq!(c.to_text(), text);
+            assert_eq!(c.to_text().unwrap(), text);
         }
     }
 
@@ -1243,7 +1283,7 @@ pub(crate) mod tests {
         let mut c = Chart::parse(&MAP.replace("\"bg.png\",0,0", "\"bg.png\",12,-8"));
         assert_eq!(c.background().as_deref(), Some("bg.png"));
         c.set_background(Some("new one.jpg"));
-        let text = c.to_text();
+        let text = c.to_text().unwrap();
         assert!(
             text.contains(
                 "//Background and Video events\r\n0,0,\"new one.jpg\",12,-8\r\n\r\n[TimingPoints]"
@@ -1263,13 +1303,13 @@ pub(crate) mod tests {
             Some("new one.jpg")
         );
         c.set_background(None);
-        let text = c.to_text();
+        let text = c.to_text().unwrap();
         assert!(!text.contains("0,0,\""), "{text}");
         assert_eq!(Chart::parse(&text).background(), None);
         // Back again: under the comment osu! writes.
         c.set_background(Some("bg.png"));
         assert!(
-            c.to_text().contains(
+            c.to_text().unwrap().contains(
                 "[Events]\r\n//Background and Video events\r\n0,0,\"bg.png\",0,0\r\n\r\n"
             )
         );
@@ -1285,7 +1325,7 @@ pub(crate) mod tests {
         let mut c = Chart::parse(&none);
         assert_eq!(c.background(), None);
         c.set_background(Some("pic.jpg"));
-        let text = c.to_text();
+        let text = c.to_text().unwrap();
         assert!(
             text.contains(
                 "SliderTickRate:1\r\n\r\n[Events]\r\n//Background and Video events\r\n0,0,\"pic.jpg\",0,0\r\n\r\n[TimingPoints]\r\n"
@@ -1306,7 +1346,7 @@ pub(crate) mod tests {
         );
         let mut c = Chart::parse(&sb);
         c.set_background(Some("pic.jpg"));
-        assert!(c.to_text().contains(
+        assert!(c.to_text().unwrap().contains(
             "//Background and Video events\r\n0,0,\"pic.jpg\",0,0\r\n//Storyboard Layer 0 (Background)\r\n2,1000,2000\r\n"
         ));
         // The same file again changes nothing.
@@ -1321,12 +1361,12 @@ pub(crate) mod tests {
         c.timing[0].time = -250.0;
         c.sort_timing();
         c.dirty = true;
-        let text = c.to_text();
+        let text = c.to_text().unwrap();
         assert!(text.contains("\n-250,500,4,1,0,100,1,0"), "{text}");
         let back = Chart::parse(&text);
         assert_eq!(back.timing[0].time, -250.0);
         assert!(back.timing[0].is_red());
-        assert_eq!(back.to_text(), text, "and again");
+        assert_eq!(back.to_text().unwrap(), text, "and again");
         // The game plays it too, from the line, with its bars from the song's start on (as in
         // osu!, none before 0): the measure after the line's, -250 + 2000.
         let map = crate::beatmap::from_text(&text).unwrap();
@@ -1362,7 +1402,7 @@ pub(crate) mod tests {
         let id = c.objects[0].id;
         c.object_mut(id).unwrap().time = 1010.0;
         c.insert_object(HitObject::hit(3000.0, false, false));
-        let text = c.to_text();
+        let text = c.to_text().unwrap();
         // Every other line, owned section or not, is the original byte for byte.
         let (old, new): (Vec<&str>, Vec<&str>) = (
             MAP.split_inclusive("\r\n").collect(),
@@ -1387,7 +1427,7 @@ pub(crate) mod tests {
         let mut c = Chart::parse(text);
         assert!(c.timing[0].is_red() && !c.timing[1].is_red());
         c.insert_object(HitObject::hit(900.0, false, false));
-        let out = c.to_text();
+        let out = c.to_text().unwrap();
         assert!(
             out.contains("\n0,500\n") && out.contains("\n2000,-50,4,1,0,100\n"),
             "{out}"
@@ -1400,7 +1440,7 @@ pub(crate) mod tests {
         let text = "osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n0,NaN,4,1,0,100,0,0\n1000,0.000000001,4,1,0,100,1,8\n[HitObjects]\n256,192,500,1,0\n";
         let mut c = Chart::parse(text);
         c.insert_object(HitObject::hit(900.0, true, false));
-        let out = c.to_text();
+        let out = c.to_text().unwrap();
         for l in ["0,NaN,4,1,0,100,0,0\n", "1000,0.000000001,4,1,0,100,1,8\n"] {
             assert!(out.contains(l), "{out}");
         }
@@ -1417,7 +1457,7 @@ pub(crate) mod tests {
         c.insert_timing(TimingPoint::green(1000.0, 3.0));
         let sv: Vec<f64> = c.timing.iter().map(TimingPoint::sv).collect();
         assert_eq!(sv, [1.0, 2.0, 3.0]);
-        let back = Chart::parse(&c.to_text());
+        let back = Chart::parse(&c.to_text().unwrap());
         let sv: Vec<f64> = back.timing.iter().map(TimingPoint::sv).collect();
         assert_eq!(sv, [1.0, 2.0, 3.0]);
     }
@@ -1448,7 +1488,7 @@ pub(crate) mod tests {
         c.set_key("Metadata", "Version", "Inner");
         c.set_key("General", "AudioFilename", "song.ogg");
         c.set_key("Difficulty", "ApproachRate", "9");
-        let out = c.to_text();
+        let out = c.to_text().unwrap();
         assert!(
             out.contains("Version:Inner\r\n") && out.contains("AudioFilename: song.ogg\r\n"),
             "{out}"
@@ -1476,7 +1516,7 @@ pub(crate) mod tests {
         c.insert_object(HitObject::hit(3000.0, true, true));
         c.insert_object(HitObject::roll(5000.0, 140.0, false));
         c.insert_object(HitObject::swell(7000.0, 8000.0));
-        let out = c.to_text();
+        let out = c.to_text().unwrap();
         let map = crate::beatmap::parse_raw(&out);
         let kinds: Vec<_> = map.notes.iter().map(|n| n.kind).collect();
         use crate::beatmap::Kind::*;
@@ -1521,6 +1561,105 @@ pub(crate) mod tests {
         assert_eq!(leftovers, 2, "no temp file left behind");
     }
 
+    fn tko_chart() -> Chart {
+        use crate::tko::gimmick::{FieldProp, Gimmick};
+        use crate::tko::track::{Ease, Key};
+        let mut chart = Chart::parse(MAP);
+        let mut gimmick = Gimmick::default();
+        gimmick.key_field(
+            FieldProp::Zoom,
+            Key {
+                t: 500.0,
+                v: 1.25,
+                ease: Ease::Linear,
+            },
+        );
+        chart.gimmick = Some(gimmick);
+        let mut fake = HitObject::hit(1250.5, true, true);
+        fake.fake = true;
+        fake.group = Some(0);
+        chart.insert_object(fake);
+        chart
+    }
+
+    #[test]
+    fn tko_serialization_failure_preserves_the_file_and_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "taiko-rs-editor-invalid-tko-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("map.tko");
+        let valid = tko_chart();
+        valid.save(&path, false).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let mut invalid = Chart::parse(&MAP.replace("[Metadata]", "[Unknown]"));
+        invalid.gimmick = valid.gimmick;
+        assert!(invalid.to_text().unwrap_err().contains("[Metadata]"));
+        assert!(
+            invalid
+                .save(&path, true)
+                .unwrap_err()
+                .contains("[Metadata]")
+        );
+        assert!(Chart::parse(MAP).save(&path, true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert!(!backup_of(&path).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tko_round_trip_checks_the_version_effects_and_fake_notes() {
+        use crate::tko::{TKO_VERSION, format};
+        let chart = tko_chart();
+        let text = chart.to_text().unwrap();
+        check_round_trip(&chart, &text).unwrap();
+        let (base, _) = format::split(&text);
+        let unversioned = base.replace(&format!("TkoVersion: {TKO_VERSION}"), "");
+        assert!(check_round_trip(&chart, &unversioned).is_err());
+        assert!(check_round_trip(&chart, &base).is_err(), "missing gimmick");
+        let mut changed = chart.gimmick_out().unwrap();
+        changed.field.clear();
+        assert!(check_round_trip(&chart, &format::write(&base, &changed).unwrap()).is_err());
+        changed = chart.gimmick_out().unwrap();
+        changed.fakes[0].group = None;
+        assert!(check_round_trip(&chart, &format::write(&base, &changed).unwrap()).is_err());
+
+        let empty = format::write(MAP, &Default::default()).unwrap();
+        let empty_chart = Chart::parse_tko(&empty).unwrap();
+        let (without_section, _) = format::split(&empty);
+        assert!(check_round_trip(&empty_chart, &without_section).is_err());
+    }
+
+    #[test]
+    fn a_tko_with_too_many_fake_notes_cannot_be_serialized() {
+        let mut chart = tko_chart();
+        let fake = chart.objects.iter().find(|note| note.fake).unwrap().clone();
+        chart
+            .objects
+            .extend(std::iter::repeat_n(fake, crate::tko::gimmick::MAX_FAKES));
+        assert!(chart.to_text().unwrap_err().contains("too many fake notes"));
+    }
+
+    #[test]
+    fn a_tko_backup_keeps_the_previous_distinct_save() {
+        let dir =
+            std::env::temp_dir().join(format!("taiko-rs-editor-tko-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("map.tko");
+        let empty = Chart::parse_tko(&crate::tko::format::write(MAP, &Default::default()).unwrap())
+            .unwrap();
+        empty.save(&path, false).unwrap();
+        let mut chart = tko_chart();
+        chart.save(&path, true).unwrap();
+        let with_effects = std::fs::read(&path).unwrap();
+        chart.gimmick.as_mut().unwrap().field.clear();
+        chart.save(&path, true).unwrap();
+        chart.save(&path, true).unwrap();
+        assert_eq!(std::fs::read(backup_of(&path)).unwrap(), with_effects);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Every map in `$TAIKO_CORPUS`: read and written back unedited it is the same bytes; and
     /// edited, then the edit undone, it is too; and with a note added the game reads the same
     /// notes plus the new one. Run with `--ignored`.
@@ -1544,19 +1683,19 @@ pub(crate) mod tests {
             };
             let name = path.display();
             let mut chart = Chart::parse(&text);
-            assert_eq!(chart.to_text(), text, "{name}: unedited");
+            assert_eq!(chart.to_text().unwrap(), text, "{name}: unedited");
             if chart.objects.windows(2).any(|w| w[0].time > w[1].time) {
                 unsorted += 1;
             }
             // Edit and undo: the file text comes back (a map whose objects weren't in time
             // order is sorted by any edit, which osu! does too, so only compare those sorted).
             let mut history = History::new();
-            let before = chart.to_text();
+            let before = chart.to_text().unwrap();
             history.run(
                 &mut chart,
                 Command::InsertObjects(vec![HitObject::hit(123456.0, false, false)]),
             );
-            let edited = chart.to_text();
+            let edited = chart.to_text().unwrap();
             assert!(chart.validate().is_ok(), "{name}: {:?}", chart.validate());
             assert_eq!(
                 Chart::parse(&edited).objects.len(),
@@ -1566,7 +1705,7 @@ pub(crate) mod tests {
             history.undo(&mut chart);
             let sorted_before = chart.objects.windows(2).all(|w| w[0].time <= w[1].time);
             if sorted_before {
-                let after = chart.to_text();
+                let after = chart.to_text().unwrap();
                 if after != before {
                     let (a, b): (Vec<&str>, Vec<&str>) = (
                         before.split_inclusive('\n').collect(),

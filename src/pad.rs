@@ -241,9 +241,10 @@ impl State {
             return;
         };
         let code = self.cfg.keys[slot];
-        if code == config::NO_KEY {
+        if code == config::NO_KEY && !self.in_song() {
             return;
         }
+        self.pad_drum = (code == config::NO_KEY).then_some(slot);
         if pressed {
             if !self.focused {
                 self.focus_gained(at);
@@ -252,6 +253,7 @@ impl State {
         } else {
             self.key_released_at(code, at);
         }
+        self.pad_drum = None;
     }
 
     /// The drum (0 to 3) waiting in Settings or in the guide for its new key.

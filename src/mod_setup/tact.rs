@@ -58,14 +58,7 @@ impl Setup {
             rgba(0x000000, crate::mobile::pick(0.6, 0.97)),
         );
         let (px, py, pw, ph) = crate::mobile::setup_rect(w);
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.99),
-            rgba(COLOUR, 0.9),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], COLOUR);
         let title_w = c.text(px + 16.0, py + 12.0, 12.0, rgba(0xffffff, 1.0), "TACT");
         let hint = tr!(
             "Left/Right choose   Space pick   D default   Tab next tab   Esc back",

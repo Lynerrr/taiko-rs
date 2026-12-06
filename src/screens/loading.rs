@@ -175,7 +175,11 @@ pub(crate) fn start_game(
         Game::with_half(map, track, sound(&state.audio), mods, seed, half)
             .with_settings(&crate::game::settings()),
     );
-    game.set_scroll_speed(state.cfg.scroll_speed);
+    let scroll_speed = state
+        .pending_replay
+        .as_ref()
+        .map_or(state.cfg.scroll_speed, |replay| replay.scroll_speed);
+    game.set_scroll_speed(scroll_speed);
     let live_pp = pp::Live::start(
         state.library[entry].path.clone(),
         stars::read,
@@ -198,8 +202,9 @@ pub(crate) fn start_game(
     match state.pending_replay.take() {
         Some(r) => {
             game.set_mash(r.mash());
+            game.set_scoring(r.scoring());
             game.set_window_rule(r.window_rule());
-            game.set_scroll_speed(r.scroll_speed);
+            game.replay_keep_pitch = Some(r.keep_pitch);
             game.set_replay_of(Some(r.player.clone()));
             game.view.banner = Some(format!("REPLAY  -  {}", r.player));
             game.set_replay(Some((r.inputs, 0)));
@@ -227,32 +232,7 @@ pub(crate) fn start_game(
             }
         }
     }
-    state.play_mark = (game.record() && state.play_marks && !state.cfg.online_token.is_empty())
-        .then(|| {
-            request_play_mark(
-                state.cfg.online_server.clone(),
-                state.cfg.online_token.clone(),
-                state.library[entry].hash(),
-                game.rate(),
-            )
-        });
-    state.pp_prepared = if game.record() && pp::gives_pp(mods) {
-        let path = state.library[entry].path.clone();
-        let play = pp::Play {
-            great: 0,
-            ok: 0,
-            miss: 0,
-            max_combo: 0,
-            rate: game.rate(),
-            mods,
-            scroll_speed: game.scroll_speed(),
-            seed: game.seed(),
-            half,
-        };
-        Job::spawn_below_normal(move || pp::prepare(&path, &play))
-    } else {
-        Job::idle()
-    };
+    super::play::prepare_score_work(state, entry, &game, game.record());
     game.view.marathon = state.journey.marathon.is_some();
     game.view.hardcore = state.journey.marathon.is_some() && state.cfg.journey_hardcore;
     if let Some(m) = &mut state.journey.marathon {
@@ -266,22 +246,4 @@ pub(crate) fn start_game(
     }
     state.play = Some(Box::new(game));
     super::play::PlayScreen::scene_slice(entry, from, to)
-}
-
-/// None when the server didn't answer with one.
-fn request_play_mark(
-    server: String,
-    token: String,
-    map: u64,
-    rate: f64,
-) -> Receiver<Option<String>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mark = match online::call(&server, online::Request::PlayMark { token, map, rate }) {
-            Ok(online::Reply::PlayMark { mark }) => Some(mark),
-            _ => None,
-        };
-        let _ = tx.send(mark);
-    });
-    rx
 }

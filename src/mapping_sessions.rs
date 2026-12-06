@@ -192,11 +192,12 @@ impl State {
     }
 
     /// Opens a session for the set in `dir`, as its host.
-    pub(crate) fn open_mapping(&mut self, dir: &Path, mode: Mode) {
+    pub(crate) fn open_mapping(&mut self, prefer: &Path, mode: Mode) {
         if !self.mapping_ok() || self.mapping_join.is_some() {
             return;
         }
-        let set = match HostSet::read(dir) {
+        let Some(dir) = prefer.parent() else { return };
+        let set = match HostSet::read(dir, Some(prefer)) {
             Ok(set) => set,
             Err(e) => {
                 self.toast(tr!("can't start a mapping session: {e}", "マッピングセッションを開始できません: {e}", "не получилось начать совместный маппинг: {e}"; [] [e]));
@@ -209,7 +210,7 @@ impl State {
             set: set.descriptor(),
             mode,
         };
-        self.start_mapping(request, Connecting::host(set));
+        self.start_mapping(request, Connecting::host(set, Some(prefer)));
         self.toast(
             tr!(
                 "starting the mapping session...",

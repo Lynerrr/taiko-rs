@@ -110,7 +110,6 @@ fn the_menu_s_stray_note_never_takes_a_button_s_click() {
             song: Some("Artist - Title"),
             maps: 1,
             paused: false,
-            session: (0.0, 0.0),
             glitch: false,
             shifting: false,
             away: None,

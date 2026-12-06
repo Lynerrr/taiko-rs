@@ -218,6 +218,48 @@ fn many() -> Vec<maps::Chart> {
 }
 
 #[test]
+fn collections_stays_visible_and_filter_chips_have_their_own_row() {
+    use crate::ui::lens::{LensItem, Token};
+
+    let (mut s, _songs, mut now) = menu_look("collection-and-filter-chips");
+    assert!(s.select.collections.is_empty());
+    let c = settled(&mut s, &mut now);
+    assert!(hit_rect(&c, |h| *h == Hit::CollectionPick).is_some());
+    s.click(Hit::SortList, None);
+    settled(&mut s, &mut now);
+    s.click(Hit::Lens(LensItem::Unplayed), None);
+    s.click(Hit::SortList, None);
+    let c = settled(&mut s, &mut now);
+    let search = hit_rect(&c, |h| *h == Hit::TextField).expect("search field");
+    let chip = hit_rect(&c, |h| *h == Hit::LensToken(Token::Unplayed)).expect("filter chip");
+    assert!(chip[1] >= search[1] + search[3]);
+    s.click(Hit::LensToken(Token::Unplayed), None);
+    assert!(s.select.tabs.filters.is_empty());
+}
+
+#[test]
+fn the_progress_button_has_a_different_icon_from_sort() {
+    let (mut s, _songs, mut now) = menu_look("progress-icon");
+    s.cfg.clear_lamps = true;
+    let c = settled(&mut s, &mut now);
+    let icon = |hit| {
+        let [x, y, _, h] = hit_rect(&c, |target| *target == hit).expect("button");
+        c.shapes
+            .iter()
+            .filter(|shape| {
+                shape.fill == render::rgba(0xe8e8f2, 1.0)
+                    && inside(shape.center, [x + 5.0, y, 13.0, h], 0.0)
+            })
+            .map(|shape| shape.half)
+            .collect::<Vec<_>>()
+    };
+    let sort = icon(Hit::SortList);
+    let progress = icon(Hit::ClearProgress);
+    assert!(!sort.is_empty() && !progress.is_empty());
+    assert_ne!(sort, progress);
+}
+
+#[test]
 fn surfaces_are_parted_by_tone_with_lines_only_round_what_is_pressed_or_selected() {
     let (mut s, _songs, mut now) = menu_look("select-look-edges");
     let c = settled(&mut s, &mut now);
@@ -1814,6 +1856,41 @@ fn local_play(s: &State, player: &str, score: u64, accuracy: f64) -> crate::scor
         file: std::path::PathBuf::new(),
         mods: String::new(),
         pp: None,
+    }
+}
+
+#[test]
+fn the_leaderboard_pages_keep_the_scrollable_rows_above_the_play_button() {
+    for classic in [false, true] {
+        let songs = Songs::new(&format!("board-page-{classic}"), &[maps::basics()]);
+        let mut cfg = harness::config();
+        cfg.legacy_menu = classic;
+        let mut s = state_with(cfg, songs.entries());
+        let mut now = Instant::now();
+        ready(&mut s, &mut now);
+        s.scores = (1..=20)
+            .map(|score| local_play(&s, if score == 1 { "tail" } else { "player" }, score, 1.0))
+            .collect();
+        let c = frame(&mut s, now);
+        assert!(hit_rect(&c, |h| *h == Hit::BoardPage).is_some());
+        s.click(Hit::BoardPage, None);
+        settle(&mut s, &mut now);
+        let c = frame(&mut s, now);
+        let [x, y, w, h] = s.board_rect.expect("a scrollable leaderboard");
+        let play = hit_rect(&c, |h| *h == Hit::Key(KeyCode::Enter)).expect("Play button");
+        assert!(
+            y + h <= play[1] - style::space::SECTION - 10.0 + 0.01,
+            "classic={classic}, board={:?}, button={play:?}",
+            s.board_rect
+        );
+        let scale = f64::from(s.window_h / render::VIRTUAL_HEIGHT);
+        s.mouse_moved(
+            f64::from(x + w / 2.0) * scale,
+            f64::from(y + h / 2.0) * scale,
+        );
+        s.wheel(-50);
+        let c = frame(&mut s, now + Duration::from_millis(16));
+        assert!(harness::shows(&c, "tail"), "the last score is visible");
     }
 }
 
@@ -3581,12 +3658,12 @@ fn a_board_row_s_value_and_its_age_under_it_have_room_between_them() {
 }
 
 #[test]
-fn the_collection_button_is_on_the_search_row_once_there_are_collections() {
+fn the_collection_button_is_on_the_search_row_with_or_without_collections() {
     let (mut s, _songs, mut now) = menu_look("select-look-collection");
     let c = settled(&mut s, &mut now);
     assert!(
-        hit_rect(&c, |h| *h == Hit::CollectionPick).is_none(),
-        "none without collections"
+        hit_rect(&c, |h| *h == Hit::CollectionPick).is_some(),
+        "available before the first collection"
     );
     s.select.collections = vec![ui::Shown {
         name: "dans".into(),
@@ -3828,7 +3905,8 @@ fn the_sort_and_filter_panel_has_room_for_every_label_and_song_select_s_colours(
         "length (minutes)",
         "status",
         "not played yet",
-        "reset",
+        "Reset filters",
+        "Reset sort",
     ] {
         assert!(has(t), "{t:?} whole: {texts:?}");
     }

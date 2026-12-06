@@ -135,10 +135,8 @@ impl Screen for MapEditor {
         }
         view.sessions = state.mapping_ok();
         view.update(frame.now, state.audio.as_ref());
-        if let Some(mode) = view.take_session_request()
-            && let Some(dir) = view.ed.path.parent().map(Path::to_path_buf)
-        {
-            state.open_mapping(&dir, mode);
+        if let Some(mode) = view.take_session_request() {
+            state.open_mapping(&view.ed.path, mode);
         }
         if let Some(speed) = view.take_rate_request() {
             self.out.reload = Some((view.entry, speed));

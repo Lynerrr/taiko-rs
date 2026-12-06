@@ -144,6 +144,7 @@ impl Screen for MarathonScreen {
             KeyCode::Tab => {
                 self.drop_load(state);
                 if state.journey_skip_quiet(0.0) {
+                    self.go_now = false;
                     self.entered = None;
                 }
             }
@@ -882,31 +883,35 @@ fn draw_wheel(
             "ДЛИНА {len_s}   BPM {bpm_s}";
             [] [len_s, bpm_s]
         );
+        let rate = super::journey::speed_label(speed);
+        let rate_width = rate
+            .as_ref()
+            .map_or(0.0, |rate| Canvas::text_width(7.0, rate) + 10.0);
+        let room = inner_w - rate_width - if rate.is_some() { 16.0 } else { 8.0 };
+        let (status, scol) = source_line(&q.source, loading);
+        let status = Canvas::fit(8.0, room / 2.0, &status);
+        let st_w = Canvas::text_width(8.0, &status);
+        let meta = Canvas::fit(8.0, room - st_w, &meta);
         c.text(hero_x + pad, meta_y, 8.0, rgba(0x9a9ab0, 1.0), &meta);
-        // The speed it plays at: a recommended rate, or the player's DT/HT/rate over it.
-        if let Some(rate) = super::journey::speed_label(speed) {
+        if let Some(rate) = rate {
             let rx = hero_x + pad + Canvas::text_width(8.0, &meta) + 8.0;
-            let rw = Canvas::text_width(7.0, &rate) + 10.0;
             c.round_rect(
                 [rx, meta_y - 3.0],
-                [rw, 14.0],
+                [rate_width, 14.0],
                 style::radius::SMALL,
                 rgba(0x22d4c0, 0.24),
                 rgba(0x22d4c0, 0.9),
                 1.0,
             );
-            c.text_centered(rx + rw / 2.0, meta_y, 7.0, rgba(0x62f2df, 1.0), &rate);
+            c.text_centered(
+                rx + rate_width / 2.0,
+                meta_y,
+                7.0,
+                rgba(0x62f2df, 1.0),
+                &rate,
+            );
         }
-
-        let (status, scol) = source_line(&q.source, loading);
-        let st_w = Canvas::text_width(8.0, &status);
-        c.text(
-            hero_x + hero_w - pad - st_w,
-            meta_y,
-            8.0,
-            rgba(scol, 1.0),
-            &status,
-        );
+        c.text_right(hero_x + hero_w - pad, meta_y, 8.0, rgba(scol, 1.0), &status);
 
         // Countdown / progress bar inset inside the bottom edge of the hero card.
         let bar_y_bot = hero_y + hero_h - 11.0;
@@ -1093,7 +1098,7 @@ fn draw_summary(state: &State, m: &Marathon, c: &mut Canvas, now: Instant) {
     c.round_rect(
         [x, y],
         [pw, ph],
-        10.0,
+        style::radius::MODAL,
         rgba(style::PANEL_COLD, 0.99),
         rgba(
             if is_hc_end {
@@ -1534,9 +1539,9 @@ impl State {
             return;
         };
         m.end(MarathonEnd::Quit, Instant::now());
+        self.stop_audio();
         if self.journey.in_play {
             self.report_smoothness();
-            self.stop_audio();
             self.journey.in_play = false;
             self.journey.playing_cached = None;
         }

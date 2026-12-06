@@ -260,6 +260,14 @@ fn map_editor_alone_and_in_a_mapping_session() {
 #[test]
 fn guide_pages() {
     let (mut s, _songs, mut now) = client("screen-guide");
+    // A first start's short guide.
+    s.cfg.guide_seen = false;
+    for (k, page) in guide::ONBOARDING.into_iter().enumerate() {
+        s.guide.page = Some(page);
+        assert_snapshot(&format!("screen-guide-start-{k}"), &shot(&mut s, &mut now));
+    }
+    // The whole guide, from Settings.
+    s.cfg.guide_seen = true;
     for page in 0..guide::PAGES {
         s.guide.page = Some(page);
         assert_snapshot(&format!("screen-guide-{page}"), &shot(&mut s, &mut now));

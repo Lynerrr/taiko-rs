@@ -265,14 +265,7 @@ pub(crate) fn draw_move_ask(c: &mut Canvas, ask: &MoveAsk) {
     let bw = (w - 32.0).min(480.0);
     let (bx, inner) = ((w - bw) / 2.0, bw - 32.0);
     let (top, bh) = (128.0, 212.0);
-    c.round_rect(
-        [bx, top],
-        [bw, bh],
-        10.0,
-        rgba(style::PANEL, 0.98),
-        rgba(style::PANEL_EDGE, 1.0),
-        1.5,
-    );
+    style::modal_frame(c, [bx, top, bw, bh], style::PANEL_EDGE);
     let title = tr!(
         "Move taiko.rs maps out of osu!'s Songs folder?",
         "taiko.rsの譜面をosu!のSongsフォルダから移動しますか？",

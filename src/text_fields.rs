@@ -3,8 +3,8 @@ use crate::text_input::{Field, Modifiers, Rules, TextInput};
 use crate::*;
 
 impl State {
-    fn input_value(&self) -> Option<(Field, String)> {
-        if self.shot_view.is_some()
+    fn text_input_blocked(&self) -> bool {
+        self.shot_view.is_some()
             || self.quit_asked
             || self.crash_shown()
             || self.support_shown()
@@ -15,7 +15,10 @@ impl State {
             || self.changelog.is_some()
             || self.medals.is_some()
             || self.unlock.showing()
-        {
+    }
+
+    fn input_value(&self) -> Option<(Field, String)> {
+        if self.text_input_blocked() {
             return None;
         }
         if self.social_keys() {
@@ -333,7 +336,7 @@ impl State {
             self.input_drag = false;
             return true;
         }
-        if !pressed {
+        if !pressed || self.text_input_blocked() {
             return false;
         }
         let (x, y) = self.mouse_virtual();
@@ -349,7 +352,13 @@ impl State {
         if self.hit_at(x, y).is_some_and(|h| !self.is_text_field(h)) {
             return false;
         }
+        if self.social_keys() && region.field != Field::Social {
+            return false;
+        }
         if let Field::Account(id) = region.field {
+            if !self.scene.screen_is::<MpMenu>() {
+                return false;
+            }
             use multiplayer::Row;
             self.mp_menu.select(match id {
                 0 => Row::User,
@@ -362,6 +371,13 @@ impl State {
         }
         // Clicking a search field focuses it before placement; other fields are already active.
         if region.field == Field::SongSearch {
+            if !self.scene.is_select()
+                || self.on_menu()
+                || self.mod_select.is_some()
+                || self.select.naming.is_some()
+            {
+                return false;
+            }
             self.select.searching = true;
         }
         let Some(field) = self.sync_text_input() else {
@@ -382,6 +398,10 @@ impl State {
         if !self.input_drag {
             return false;
         }
+        if self.text_input_blocked() {
+            self.input_drag = false;
+            return false;
+        }
         let (x, _) = self.mouse_virtual();
         if let Some(region) = self
             .input_regions
@@ -389,8 +409,43 @@ impl State {
             .rev()
             .find(|r| Some(r.field) == self.input_focus)
         {
+            let field = region.field;
             self.text_input.place(region.offset(x), true);
+            self.store_text_input(field);
         }
         true
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn ime_cursor_area(&self) -> Option<[f64; 4]> {
+        if !self.focused || self.text_input_blocked() || !self.takes_text() {
+            return None;
+        }
+        let field = self
+            .input_focus
+            .or_else(|| self.scene.is_select().then_some(Field::SongSearch));
+        let (x, y, height) = self
+            .input_regions
+            .iter()
+            .rev()
+            .find(|r| Some(r.field) == field)
+            .map_or((self.window_width() / 2.0, 344.0, 24.0), |region| {
+                let [left, top, width, height] = region.rect;
+                let caret = self.text_input.caret;
+                let x = region
+                    .stops
+                    .iter()
+                    .find(|&&(offset, _)| caret == offset)
+                    .map_or(left, |&(_, x)| x.clamp(left, left + width));
+                (x, top, height)
+            });
+        let scale = f64::from(self.window_h.max(1.0) / render::VIRTUAL_HEIGHT);
+        let [left, top, ..] = self.letterbox.unwrap_or_default();
+        Some([
+            f64::from(left) + f64::from(x) * scale,
+            f64::from(top) + f64::from(y) * scale,
+            1.0,
+            f64::from(height) * scale,
+        ])
     }
 }

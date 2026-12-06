@@ -347,10 +347,21 @@ pub(super) fn crash_context() -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn crash_box_words(otherwise: &str) -> String {
     if SEND_CRASH_REPORTS.load(Ordering::Relaxed) {
-        "The next start sends the crash report to the developers by itself, so it can be fixed (Settings > Online > Send crash reports turns that off).".into()
+        "The next start sends the crash report to the developers by itself, so it can be fixed (Settings > System > Send crash reports turns that off).".into()
     } else {
         otherwise.into()
     }
+}
+
+fn trim_report(text: String) -> String {
+    if text.len() <= online::MAX_CRASH_REPORT {
+        return text;
+    }
+    const SEPARATOR: &str = "\n[...]\n";
+    let room = online::MAX_CRASH_REPORT - SEPARATOR.len();
+    let head = text.floor_char_boundary(room / 2);
+    let tail = text.ceil_char_boundary(text.len() - (room - head));
+    format!("{}{SEPARATOR}{}", &text[..head], &text[tail..])
 }
 
 /// Sends last time's crash report to the server in the background: true when it's on its way.
@@ -360,20 +371,7 @@ pub(crate) fn send_crash_report(server: &str, report: &str) -> bool {
         // A local build's crashes are the developer's own, seen already.
         return false;
     }
-    let mut text = scrub_report(report, &system_user_name());
-    if text.len() > online::MAX_CRASH_REPORT {
-        // The start (what crashed) and the end (the log's last lines) say most.
-        let head: String = text.chars().take(online::MAX_CRASH_REPORT / 2).collect();
-        let tail: String = text
-            .chars()
-            .rev()
-            .take(online::MAX_CRASH_REPORT / 2 - 100)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        text = format!("{head}\n[...]\n{tail}");
-    }
+    let text = trim_report(scrub_report(report, &system_user_name()));
     let r = online::CrashReport {
         build: update::BUILD.unwrap_or("local").to_string(),
         os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -454,5 +452,20 @@ mod stderr_tests {
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
 
         write_line_ignoring_errors(&mut writer, format_args!("scanned {} files", 12));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_unicode_crash_report_keeps_its_ends_within_the_byte_limit() {
+        let report = format!("first line\n{}\nlast line", "краш報👀".repeat(3000));
+        let shortened = trim_report(report);
+        assert!(shortened.starts_with("first line\n"));
+        assert!(shortened.ends_with("\nlast line"));
+        assert!(shortened.contains("\n[...]\n"));
+        assert!(shortened.len() <= online::MAX_CRASH_REPORT);
     }
 }

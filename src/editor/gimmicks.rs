@@ -1053,7 +1053,7 @@ mod tests {
             chart.insert_object(o);
         }
         chart.validate().unwrap();
-        let text = chart.to_text();
+        let text = chart.to_text().unwrap();
         let map = crate::beatmap::from_text(&text).expect("the game reads it");
         assert!(!map.notes.is_empty());
     }

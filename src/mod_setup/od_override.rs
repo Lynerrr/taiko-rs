@@ -33,14 +33,7 @@ impl Setup {
             rgba(0x000000, crate::mobile::pick(0.6, 0.97)),
         );
         let (px, py, pw, ph) = crate::mobile::setup_rect(w);
-        c.round_rect(
-            [px, py],
-            [pw, ph],
-            10.0,
-            rgba(0x15151d, 0.99),
-            rgba(COLOUR, 0.9),
-            1.5,
-        );
+        crate::style::modal_frame(c, [px, py, pw, ph], COLOUR);
         let title_w = c.text(
             px + 16.0,
             py + 12.0,
@@ -104,15 +97,17 @@ impl Setup {
             od < MAX,
         );
         let windows = crate::game::Windows::new(od);
+        let x = x0 + 2.0 * bw + vw + 24.0;
+        let text = format!(
+            "300 ±{:.1} ms   100 ±{:.1} ms   miss ±{:.1} ms",
+            windows.great, windows.ok, windows.miss
+        );
         c.text(
-            x0 + 2.0 * bw + vw + 24.0,
+            x,
             y + h / 2.0 - 3.5,
             7.0,
             rgba(0xc8c8d8, 1.0),
-            &format!(
-                "300 ±{:.1} ms   100 ±{:.1} ms   miss ±{:.1} ms",
-                windows.great, windows.ok, windows.miss
-            ),
+            &Canvas::fit(7.0, px + pw - 16.0 - x, &text),
         );
         let about = tr!(
             "Plays every map at this OD, in place of the map's and of what EZ, HR and Precise would make it. The speed still shifts it, so song select shows more than this with DT. Past OD 13.3 the windows shrink ever more slowly instead of reaching zero. Plays aren't saved, and it stays off in multiplayer.",
@@ -126,6 +121,16 @@ impl Setup {
             ty += crate::mobile::pick(12.0, 20.0);
         }
         let (by, back_w, bh, size) = crate::mobile::setup_button(py + ph);
+        c.button(
+            x0,
+            by,
+            back_w,
+            bh,
+            tr!("Default", "初期設定", "По умолчанию"),
+            size,
+            Hit::Key(KeyCode::KeyD),
+            od != DEFAULT,
+        );
         c.button(
             px + pw - back_w - 12.0,
             by,

@@ -1026,8 +1026,8 @@ fn forget_in_cache(cache_path: &Path, paths: &[PathBuf], folder: Option<&Path>) 
 /// every launch. So each set folder's maps are kept in a cache with the folder's modified time,
 /// and a folder whose time hasn't moved isn't opened again: adding, removing or renaming a file
 /// in it moves it.
-// ponytail: a .osu rewritten in place (same name) doesn't move its folder's time, so its new
-// header shows after the folder next changes or the cache file is deleted.
+/// Editing a chart in place may leave the folder's timestamp unchanged. A scan can then reuse
+/// the cached header until the folder changes or the cache is cleared.
 ///
 /// `early` gets the list as the cache has it before anything is looked at on disk, which can take a
 /// minute on a cold hard drive; what's returned is the list as it really is.

@@ -713,6 +713,11 @@ pub struct Diff {
 /// that starts at the map's preview point.
 pub const CLIP_PREFIX: &str = "taiko-rs-preview-clip";
 
+/// Preview audio that starts at 0:00 of the track (e.g. catboy.best's 30 s clip or osu.direct's
+/// full track) is saved under this name so the preview seeks to the map's preview point instead of
+/// shifting 0:00 onto it.
+pub const FULL_PREVIEW_PREFIX: &str = "taiko-rs-preview-full";
+
 impl SetInfo {
     /// Whether `other` is the same set: the website's custom numbers aren't osu!'s.
     pub fn same(&self, other: &SetInfo) -> bool {
@@ -3460,22 +3465,16 @@ fn extract_adding(
             return Err(format!("{name}: {e}"));
         }
     }
-    if dest.is_dir() {
-        if tmp.join(crate::custom::SIDECAR).is_file() {
-            set_aside_older_charts(&tmp, dest);
-        } else {
-            set_aside_overwritten_charts(&tmp, dest);
-        }
-        merge(&tmp, dest).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_dir_all(&tmp);
+    let result = if dest.is_dir() {
+        merge_preserving_charts(&tmp, dest)
     } else {
-        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+        std::fs::rename(&tmp, dest)
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    result.map_err(|e| e.to_string())
 }
 
-/// The suffix a chart put aside by [`set_aside_older_charts`] or [`set_aside_overwritten_charts`]
-/// gets: song select no longer lists it, and renaming it back brings it back.
+/// The suffix of the first backup of a chart replaced by an import.
 pub const SET_ASIDE: &str = "replaced";
 
 fn is_chart_file(path: &Path) -> bool {
@@ -3486,15 +3485,36 @@ fn is_chart_file(path: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("osu") || e.eq_ignore_ascii_case("tko"))
 }
 
-fn put_aside(path: &Path) {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".");
-    aside.push(SET_ASIDE);
-    let aside = PathBuf::from(aside);
-    let _ = std::fs::remove_file(&aside);
-    if let Err(e) = std::fs::rename(path, &aside) {
-        eprintln!("{}: not put aside ({e})", path.display());
+pub(crate) fn put_aside(path: &Path, reserved: impl Fn(&Path) -> bool) -> std::io::Result<()> {
+    use std::io::ErrorKind::AlreadyExists;
+
+    let mut source = std::fs::File::open(path)?;
+    let mut base = path.as_os_str().to_owned();
+    base.push(".");
+    base.push(SET_ASIDE);
+    for number in 1.. {
+        let mut name = base.clone();
+        if number > 1 {
+            name.push(format!(".{number}"));
+        }
+        let backup = PathBuf::from(name);
+        if reserved(&backup) {
+            continue;
+        }
+        match std::fs::File::create_new(&backup) {
+            Ok(mut file) => {
+                let result = std::io::copy(&mut source, &mut file);
+                if result.is_err() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&backup);
+                }
+                return result.map(|_| ());
+            }
+            Err(e) if e.kind() == AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
+    unreachable!()
 }
 
 fn same_contents(a: &Path, b: &Path) -> bool {
@@ -3504,43 +3524,32 @@ fn same_contents(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The website's archive of a custom set (unpacked in `new`) is the whole set: charts in `folder`
-/// that the archive doesn't have (renamed or dropped difficulties), and charts whose contents
-/// differ from what the archive is about to write over them, are renamed to `<file>.replaced`
-/// instead of deleted or overwritten in place: a mapper's unsent work can always come back.
-fn set_aside_older_charts(new: &Path, folder: &Path) {
-    let Ok(dir) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in dir.flatten() {
+fn merge_preserving_charts(new: &Path, folder: &Path) -> std::io::Result<()> {
+    // A custom archive is authoritative even when it drops a difficulty.
+    let replaces_set = new.join(crate::custom::SIDECAR).is_file();
+    let reserved = |backup: &Path| new.join(backup.file_name().unwrap_or_default()).exists();
+    let mut retired = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
         let path = entry.path();
         if !is_chart_file(&path) {
             continue;
         }
         let incoming = new.join(entry.file_name());
-        if !incoming.exists() || !same_contents(&path, &incoming) {
-            put_aside(&path);
+        if incoming.exists() {
+            if !same_contents(&path, &incoming) {
+                put_aside(&path, reserved)?;
+            }
+        } else if replaces_set {
+            put_aside(&path, reserved)?;
+            retired.push(path);
         }
     }
-}
-
-/// Before merging a non-custom archive (`new`) into an existing folder `folder`, any chart file
-/// that would be overwritten with different contents is renamed to `<file>.replaced` first, so
-/// local edits are never silently lost. Charts not in `new` (a player's own difficulties) stay.
-fn set_aside_overwritten_charts(new: &Path, folder: &Path) {
-    let Ok(dir) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in dir.flatten() {
-        let path = entry.path();
-        if !is_chart_file(&path) {
-            continue;
-        }
-        let incoming = new.join(entry.file_name());
-        if incoming.is_file() && !same_contents(&path, &incoming) {
-            put_aside(&path);
-        }
+    merge(new, folder)?;
+    for path in retired {
+        std::fs::remove_file(path)?;
     }
+    Ok(())
 }
 
 /// Moves everything in `from` into `into`, replacing files of the same name.
@@ -3574,31 +3583,85 @@ fn preview_osu_sources(beatmap: u32) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Mirror URLs for a set's preview audio clip (never hits `b.ppy.sh`).
-fn preview_clip_sources(set: u32, beatmap: u32) -> Vec<(&'static str, String)> {
-    vec![
+/// Mirror URLs for a set's preview audio clip (never hits `b.ppy.sh`), ordered by adaptive mirror
+/// health. Dedicated short preview endpoints come first; `osu.direct`'s full-track audio endpoint
+/// is kept as a last-resort fallback. The bool is `true` when the audio starts at the map's
+/// `PreviewTime` (`CLIP_PREFIX`) and `false` when it starts at 0:00 (`FULL_PREVIEW_PREFIX`).
+fn preview_clip_sources(set: u32, beatmap: u32) -> Vec<(&'static str, String, bool)> {
+    preview_clip_sources_with(router(), set, beatmap)
+}
+
+fn preview_clip_sources_with(
+    router: &Mutex<MirrorRouter>,
+    set: u32,
+    beatmap: u32,
+) -> Vec<(&'static str, String, bool)> {
+    let previews = [
+        (
+            "mirror.hinamizawa.ai",
+            format!("https://mirror.hinamizawa.ai/v3/osu/music/preview/{set}"),
+            true,
+        ),
         (
             "catboy.best",
             format!("https://catboy.best/preview/audio/{set}?set=1"),
+            false,
         ),
-        (
+    ];
+    let names: [&str; 2] = [previews[0].0, previews[1].0];
+    let order = router
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .ordered(&names, Instant::now());
+    let mut out: Vec<(&'static str, String, bool)> = order
+        .into_iter()
+        .map(|i| (previews[i].0, previews[i].1.clone(), previews[i].2))
+        .collect();
+    if beatmap > 0 {
+        out.push((
             "osu.direct",
             format!("https://osu.direct/api/media/audio/{beatmap}"),
-        ),
-    ]
-}
-
-/// Mirror URLs for a set's cover/background image (never hits `assets.ppy.sh`).
-fn cover_sources(set: u32, beatmap: Option<u32>) -> Vec<String> {
-    let mut urls = Vec::with_capacity(3);
-    if let Some(beatmap) = beatmap.filter(|id| *id > 0) {
-        urls.push(format!("https://osu.direct/api/media/background/{beatmap}"));
-        urls.push(format!(
-            "https://mirror.hinamizawa.ai/api/media/background/{beatmap}"
+            false,
         ));
     }
-    urls.push(format!("https://catboy.best/preview/background/{set}/set"));
-    urls
+    out
+}
+
+/// Mirror URLs for a set's cover/background image (never hits `assets.ppy.sh`), ordered by
+/// adaptive mirror health.
+fn cover_sources(set: u32, beatmap: Option<u32>) -> Vec<(&'static str, String)> {
+    cover_sources_with(router(), set, beatmap)
+}
+
+fn cover_sources_with(
+    router: &Mutex<MirrorRouter>,
+    set: u32,
+    beatmap: Option<u32>,
+) -> Vec<(&'static str, String)> {
+    let mut candidates = Vec::with_capacity(3);
+    if let Some(beatmap) = beatmap.filter(|id| *id > 0) {
+        candidates.push((
+            "osu.direct",
+            format!("https://osu.direct/api/media/background/{beatmap}"),
+        ));
+        candidates.push((
+            "mirror.hinamizawa.ai",
+            format!("https://mirror.hinamizawa.ai/api/media/background/{beatmap}"),
+        ));
+    }
+    candidates.push((
+        "catboy.best",
+        format!("https://catboy.best/preview/background/{set}/set"),
+    ));
+    let names: Vec<&str> = candidates.iter().map(|(n, _)| *n).collect();
+    let order = router
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .ordered(&names, Instant::now());
+    order
+        .into_iter()
+        .map(|i| (candidates[i].0, candidates[i].1.clone()))
+        .collect()
 }
 
 /// Basic magic-byte check so an HTML error page served with HTTP 200 isn't cached as a cover.
@@ -3606,6 +3669,22 @@ fn looks_like_image(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xD8, 0xFF])
         || bytes.starts_with(b"\x89PNG\r\n\x1A\n")
         || (bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
+}
+
+fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let part = file.with_extension(format!(
+        "{}.part",
+        file.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
+    ));
+    if let Err(e) = std::fs::write(&part, bytes) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&part, file) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Fetches what a preview needs without downloading the set: the difficulty's `.osu`, the
@@ -3617,13 +3696,56 @@ pub fn fetch_preview(set: u32, beatmap: u32) -> Result<PathBuf, String> {
         .unwrap_or_else(|| std::env::temp_dir().join("taiko-rs"))
         .join("previews")
         .join(set.to_string());
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Short timeout: a throttled mirror shouldn't hold the preview up.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(8)))
-        .build()
-        .into();
-    let get = |url: &str| -> Result<(Vec<u8>, String), (String, Option<FailureKind>)> {
+    let cached_cover = covers_dir().join(format!("o{set}.img"));
+    let osu_sources = preview_osu_sources(beatmap);
+    let clip_sources = preview_clip_sources(set, beatmap);
+    let cover_sources = cover_sources(set, Some(beatmap));
+    fetch_preview_into(
+        &dir,
+        Some(&cached_cover),
+        beatmap,
+        &osu_sources,
+        &clip_sources,
+        &cover_sources,
+        router(),
+    )
+}
+
+fn fetch_preview_into(
+    dir: &Path,
+    cached_cover: Option<&Path>,
+    beatmap: u32,
+    osu_sources: &[(&str, String)],
+    clip_sources: &[(&str, String, bool)],
+    cover_sources: &[(&str, String)],
+    router: &Mutex<MirrorRouter>,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let osu = dir.join(format!("{beatmap}.osu"));
+    let have_osu = osu.is_file();
+    let have_clip = clip_in(dir).is_some();
+    let cover = dir.join("cover.jpg");
+    // Reuse the list card's cover when already cached, avoiding a duplicate background fetch.
+    if !cover.is_file()
+        && let Some(src) = cached_cover.filter(|p| p.is_file())
+        && let Ok(bytes) = std::fs::read(src)
+        && looks_like_image(&bytes)
+    {
+        let _ = write_atomic(&cover, &bytes);
+    }
+    let have_cover = cover.is_file();
+
+    let preview_agent = || -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .timeout_recv_response(Some(Duration::from_secs(6)))
+            .timeout_global(Some(Duration::from_secs(8)))
+            .build()
+            .into()
+    };
+    let fetch_bytes = |agent: &ureq::Agent,
+                       url: &str|
+     -> Result<(Vec<u8>, String), (String, Option<FailureKind>)> {
         let mut r = agent
             .get(url)
             .header("User-Agent", USER_AGENT)
@@ -3638,77 +3760,131 @@ pub fn fetch_preview(set: u32, beatmap: u32) -> Result<PathBuf, String> {
             .map_err(|e| (e.to_string(), Some(FailureKind::Transient)))?;
         Ok((bytes, mime))
     };
-    let osu = dir.join(format!("{beatmap}.osu"));
-    if !osu.is_file() {
-        let sources = preview_osu_sources(beatmap);
-        let mut errors = Vec::new();
-        let mut saved = false;
-        for (name, url) in &sources {
-            match get(url) {
-                Ok((bytes, _))
-                    if bytes.starts_with(b"osu file format")
-                        || bytes.windows(15).take(64).any(|w| w == b"osu file format") =>
-                {
-                    record_mirror_success(name);
-                    std::fs::write(&osu, bytes).map_err(|e| e.to_string())?;
-                    saved = true;
-                    break;
-                }
-                Ok(_) => errors.push(format!("{name}: not a beatmap")),
-                Err((e, kind)) => {
-                    if let Some(kind) = kind {
-                        record_mirror_failure(name, kind);
+
+    let (osu_res, clip_res) = std::thread::scope(|s| {
+        let osu_handle = (!have_osu).then(|| {
+            let osu_path = &osu;
+            s.spawn(move || -> Result<(), String> {
+                let agent = preview_agent();
+                let mut errors = Vec::new();
+                for (name, url) in osu_sources {
+                    match fetch_bytes(&agent, url) {
+                        Ok((bytes, _))
+                            if bytes.starts_with(b"osu file format")
+                                || bytes.windows(15).take(64).any(|w| w == b"osu file format") =>
+                        {
+                            if is_known_mirror(name) {
+                                router
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_success(name, Instant::now());
+                            }
+                            write_atomic(osu_path, &bytes).map_err(|e| e.to_string())?;
+                            return Ok(());
+                        }
+                        Ok(_) => {
+                            if is_known_mirror(name) {
+                                router
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_failure(name, FailureKind::Transient, Instant::now());
+                            }
+                            errors.push(format!("{name}: not a beatmap"));
+                        }
+                        Err((e, kind)) => {
+                            if let Some(kind) = kind
+                                && is_known_mirror(name)
+                            {
+                                router
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_failure(name, kind, Instant::now());
+                            }
+                            errors.push(format!("{name}: {e}"));
+                        }
                     }
-                    errors.push(format!("{name}: {e}"));
                 }
-            }
-        }
-        if !saved {
-            return Err(format!("difficulty: {}", errors.join("; ")));
-        }
-    }
-    let have_clip = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with(CLIP_PREFIX))
-        })
-        .unwrap_or(false);
-    if !have_clip {
-        let mut clip_errors = Vec::new();
-        let mut saved_clip = false;
-        for (name, url) in preview_clip_sources(set, beatmap) {
-            match get(&url) {
-                Ok((bytes, mime)) if !bytes.is_empty() && !mime.contains("text/html") => {
-                    let ext = if mime.contains("ogg") || bytes.starts_with(b"OggS") {
-                        "ogg"
-                    } else {
-                        "mp3"
-                    };
-                    std::fs::write(dir.join(format!("{CLIP_PREFIX}.{ext}")), bytes)
-                        .map_err(|e| e.to_string())?;
-                    saved_clip = true;
-                    break;
+                Err(format!("difficulty: {}", errors.join("; ")))
+            })
+        });
+
+        let clip_handle = (!have_clip).then(|| {
+            s.spawn(move || -> Result<(), String> {
+                let agent = preview_agent();
+                let mut clip_errors = Vec::new();
+                for (name, url, starts_at_preview) in clip_sources {
+                    match fetch_bytes(&agent, url) {
+                        Ok((bytes, mime))
+                            if !bytes.is_empty()
+                                && !mime.contains("text/html")
+                                && !mime.contains("json") =>
+                        {
+                            if is_known_mirror(name) {
+                                router
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_success(name, Instant::now());
+                            }
+                            let ext = if mime.contains("ogg") || bytes.starts_with(b"OggS") {
+                                "ogg"
+                            } else {
+                                "mp3"
+                            };
+                            let prefix = if *starts_at_preview {
+                                CLIP_PREFIX
+                            } else {
+                                FULL_PREVIEW_PREFIX
+                            };
+                            write_atomic(&dir.join(format!("{prefix}.{ext}")), &bytes)
+                                .map_err(|e| e.to_string())?;
+                            return Ok(());
+                        }
+                        Ok(_) => {
+                            if is_known_mirror(name) {
+                                router
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_failure(name, FailureKind::Transient, Instant::now());
+                            }
+                            clip_errors.push(format!("{name}: empty or non-audio response"));
+                        }
+                        Err((e, kind)) => {
+                            if let Some(kind) = kind
+                                && is_known_mirror(name)
+                            {
+                                router
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_failure(name, kind, Instant::now());
+                            }
+                            clip_errors.push(format!("{name}: {e}"));
+                        }
+                    }
                 }
-                Ok(_) => clip_errors.push(format!("{name}: empty or non-audio response")),
-                Err((e, _)) => clip_errors.push(format!("{name}: {e}")),
-            }
-        }
-        if !saved_clip {
-            return Err(format!("music: {}", clip_errors.join("; ")));
-        }
-    }
-    let cover = dir.join("cover.jpg");
-    if !cover.is_file() {
-        // Optional: the preview works without a background.
-        for url in cover_sources(set, Some(beatmap)) {
-            if let Ok((bytes, _)) = get(&url)
-                && looks_like_image(&bytes)
-            {
-                let _ = std::fs::write(&cover, bytes);
-                break;
-            }
-        }
-    }
+                Err(format!("music: {}", clip_errors.join("; ")))
+            })
+        });
+
+        let _cover_handle = (!have_cover).then(|| {
+            let cover_path = &cover;
+            s.spawn(move || {
+                // Optional: short timeout so a slow background never holds up the preview.
+                let _ = fetch_cover_from(cover_sources, cover_path, router, Duration::from_secs(5));
+            })
+        });
+
+        let osu_res = osu_handle.map_or(Ok(()), |h| {
+            h.join()
+                .unwrap_or_else(|_| Err("difficulty: panicked".into()))
+        });
+        let clip_res = clip_handle.map_or(Ok(()), |h| {
+            h.join().unwrap_or_else(|_| Err("music: panicked".into()))
+        });
+        (osu_res, clip_res)
+    });
+
+    osu_res?;
+    clip_res?;
     Ok(osu)
 }
 
@@ -3732,55 +3908,97 @@ pub fn cover_name(set: &SetInfo) -> String {
 /// the website). Err when it has none or it couldn't be fetched.
 pub fn fetch_cover(set: &SetInfo) -> Result<(), String> {
     crate::offline::internet()?;
-    let urls = match &set.custom {
-        Some(c) if c.background => vec![format!("{}/c/{}/bg", crate::online::WEBSITE, set.id)],
+    let sources = match &set.custom {
+        Some(c) if c.background => {
+            vec![(
+                "taiko.rs",
+                format!("{}/c/{}/bg", crate::online::WEBSITE, set.id),
+            )]
+        }
         Some(_) => return Err("no background".into()),
         None => cover_sources(set.id, set.diffs.first().map(|d| d.id)),
     };
     let dir = covers_dir();
-    fetch_cover_from(&urls, &dir.join(cover_name(set)))
+    fetch_cover_from(
+        &sources,
+        &dir.join(cover_name(set)),
+        router(),
+        Duration::from_secs(8),
+    )
 }
 
-fn fetch_cover_from(urls: &[String], file: &Path) -> Result<(), String> {
+fn fetch_cover_from(
+    sources: &[(&str, String)],
+    file: &Path,
+    router: &Mutex<MirrorRouter>,
+    timeout: Duration,
+) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_connect(Some(Duration::from_secs(4).min(timeout)))
+        .timeout_recv_response(Some(Duration::from_secs(6).min(timeout)))
+        .timeout_global(Some(timeout))
         .build()
         .into();
     let mut last_err = "no cover source".to_string();
-    for url in urls {
-        let bytes = match agent
+    for (name, url) in sources {
+        let reply = agent
             .get(url)
             .header("User-Agent", USER_AGENT)
             .call()
-            .and_then(|mut r| r.body_mut().with_config().limit(8 << 20).read_to_vec())
-        {
+            .map_err(|e| (e.to_string(), classify_ureq_error(&e)));
+        let bytes = match reply.and_then(|mut r| {
+            r.body_mut()
+                .with_config()
+                .limit(8 << 20)
+                .read_to_vec()
+                .map_err(|e| (e.to_string(), Some(FailureKind::Transient)))
+        }) {
             Ok(bytes) => bytes,
-            Err(e) => {
-                last_err = e.to_string();
+            Err((e, kind)) => {
+                if let Some(kind) = kind
+                    && is_known_mirror(name)
+                {
+                    router
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .record_failure(name, kind, Instant::now());
+                }
+                last_err = e;
                 continue;
             }
         };
         if !looks_like_image(&bytes) {
+            if is_known_mirror(name) {
+                router
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_failure(name, FailureKind::Transient, Instant::now());
+            }
             last_err = "not an image".into();
             continue;
         }
-        let part = file.with_extension("part");
-        std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-        return std::fs::rename(&part, file).map_err(|e| e.to_string());
+        if is_known_mirror(name) {
+            router
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_success(name, Instant::now());
+        }
+        return write_atomic(file, &bytes).map_err(|e| e.to_string());
     }
     Err(last_err)
 }
 
-/// The clip file in a preview folder.
+/// The preview audio file in a preview folder (either a `PreviewTime`-offset clip or a
+/// start-of-track fallback).
 pub fn clip_in(dir: &Path) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with(CLIP_PREFIX))
+        .find(|n| n.starts_with(CLIP_PREFIX) || n.starts_with(FULL_PREVIEW_PREFIX))
 }
 
 /// The beatmap set ID a library folder or map belongs to: "123456 Artist - Title" folders, as
@@ -4250,6 +4468,63 @@ mod tests {
     }
 
     #[test]
+    fn reimporting_twice_keeps_both_local_edits() {
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("taiko-import-backups-{}", std::process::id()));
+        let archive = root.join("set.osz");
+        let dest = root.join("set");
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("Oni.osu", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"archive").unwrap();
+        zip.finish().unwrap();
+
+        let chart = dest.join("Oni.osu");
+        std::fs::write(&chart, b"first edit").unwrap();
+        extract(&archive, &dest).unwrap();
+        std::fs::write(&chart, b"second edit").unwrap();
+        extract(&archive, &dest).unwrap();
+        let current = std::fs::read(&chart);
+        let first = std::fs::read(dest.join("Oni.osu.replaced"));
+        let second = std::fs::read(dest.join("Oni.osu.replaced.2"));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(current.unwrap(), b"archive");
+        assert_eq!(first.unwrap(), b"first edit");
+        assert_eq!(second.unwrap(), b"second edit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_stops_if_it_cannot_back_up_the_chart() {
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("taiko-import-backup-error-{}", std::process::id()));
+        let archive = root.join("set.osz");
+        let dest = root.join("set");
+        std::fs::create_dir_all(&dest).unwrap();
+        let name = format!("{}.osu", "a".repeat(251));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"archive").unwrap();
+        zip.finish().unwrap();
+
+        let chart = dest.join(name);
+        std::fs::write(&chart, b"local edit").unwrap();
+        let result = extract(&archive, &dest);
+        let current = std::fs::read(&chart);
+        let partial = partial_of(&dest).exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(current.unwrap(), b"local edit");
+        assert!(!partial);
+    }
+
+    #[test]
     fn importing_a_set_again_keeps_what_else_is_in_its_folder() {
         use std::io::Write;
         let root = std::env::temp_dir().join(format!("taiko-rs-extract-{}", std::process::id()));
@@ -4669,9 +4944,9 @@ mod tests {
         let mut urls: Vec<String> = Vec::new();
         urls.extend(osu_file_sources());
         urls.extend(preview_osu_sources(75).into_iter().map(|(_, u)| u));
-        urls.extend(preview_clip_sources(1, 75).into_iter().map(|(_, u)| u));
-        urls.extend(cover_sources(1, Some(75)));
-        urls.extend(cover_sources(1, None));
+        urls.extend(preview_clip_sources(1, 75).into_iter().map(|(_, u, _)| u));
+        urls.extend(cover_sources(1, Some(75)).into_iter().map(|(_, u)| u));
+        urls.extend(cover_sources(1, None).into_iter().map(|(_, u)| u));
         for m in MIRRORS {
             urls.push(m.search.into());
             urls.push(m.set.into());
@@ -4738,13 +5013,230 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("taiko-rs-cover-fallback-{}", std::process::id()));
         let file = dir.join("o1.img");
-        let urls = vec![
-            format!("{base}/err"),
-            format!("{base}/html"),
-            format!("{base}/ok"),
+        let router = Mutex::new(MirrorRouter::new(default_mirror_order(), None));
+        let sources = vec![
+            ("osu.direct", format!("{base}/err")),
+            ("catboy.best", format!("{base}/html")),
+            ("mirror.hinamizawa.ai", format!("{base}/ok")),
         ];
-        fetch_cover_from(&urls, &file).unwrap();
+        fetch_cover_from(&sources, &file, &router, Duration::from_secs(5)).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), jpeg);
+        // Failing mirrors were put in cooldown so subsequent cover requests try the working one first.
+        let ordered = cover_sources_with(&router, 1, Some(75));
+        assert_eq!(ordered[0].0, "mirror.hinamizawa.ai");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_clip_sources_prefer_short_previews_and_respect_mirror_health() {
+        let router = Mutex::new(MirrorRouter::new(default_mirror_order(), None));
+        let default = preview_clip_sources_with(&router, 2645097, 5970506);
+        assert_eq!(default[0].0, "mirror.hinamizawa.ai");
+        assert!(default[0].1.contains("/v3/osu/music/preview/2645097"));
+        assert!(default[0].2, "hinamizawa preview starts at PreviewTime");
+        assert_eq!(default[1].0, "catboy.best");
+        assert!(!default[1].2, "catboy preview starts at 0:00");
+        // Full-track osu.direct audio stays last as a fallback.
+        assert_eq!(default[2].0, "osu.direct");
+        assert!(!default[2].2, "osu.direct full audio starts at 0:00");
+
+        // When hinamizawa enters cooldown, catboy.best moves ahead of it, while osu.direct stays last.
+        router.lock().unwrap().record_failure(
+            "mirror.hinamizawa.ai",
+            FailureKind::Transient,
+            Instant::now(),
+        );
+        let failover = preview_clip_sources_with(&router, 2645097, 5970506);
+        assert_eq!(failover[0].0, "catboy.best");
+        assert_eq!(failover[1].0, "mirror.hinamizawa.ai");
+        assert_eq!(failover[2].0, "osu.direct");
+    }
+
+    #[test]
+    fn fetch_preview_reuses_cached_cover_and_records_clip_mirror_failures() {
+        use std::io::{BufRead, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let cover_hits = Arc::new(AtomicUsize::new(0));
+        let cover_hits_srv = Arc::clone(&cover_hits);
+        let ogg = b"OggS\x00\x02preview-clip".to_vec();
+        let osu_body = b"osu file format v14\n[General]\nMode: 1\n".to_vec();
+        let ogg_reply = ogg.clone();
+        let osu_reply = osu_body.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                match path {
+                    "/osu" => {
+                        let _ = write!(
+                            out,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            osu_reply.len()
+                        );
+                        let _ = out.write_all(&osu_reply);
+                    }
+                    "/clip-fail" => {
+                        let _ = out.write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    "/clip-ok" => {
+                        let _ = write!(
+                            out,
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            ogg_reply.len()
+                        );
+                        let _ = out.write_all(&ogg_reply);
+                    }
+                    "/cover" => {
+                        cover_hits_srv.fetch_add(1, Ordering::Relaxed);
+                        let _ = out.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("taiko-rs-preview-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cached_cover = dir.join("o1.img");
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        std::fs::write(&cached_cover, &jpeg).unwrap();
+
+        let preview_dir = dir.join("preview");
+        let router = Mutex::new(MirrorRouter::new(default_mirror_order(), None));
+        let osu_sources = vec![("osu.direct", format!("{base}/osu"))];
+        let clip_sources = vec![
+            ("catboy.best", format!("{base}/clip-fail"), false),
+            ("mirror.hinamizawa.ai", format!("{base}/clip-ok"), true),
+        ];
+        let cover_sources = vec![("osu.direct", format!("{base}/cover"))];
+
+        let osu_path = fetch_preview_into(
+            &preview_dir,
+            Some(&cached_cover),
+            75,
+            &osu_sources,
+            &clip_sources,
+            &cover_sources,
+            &router,
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read(&osu_path).unwrap(), osu_body);
+        assert_eq!(
+            std::fs::read(preview_dir.join(format!("{CLIP_PREFIX}.ogg"))).unwrap(),
+            ogg
+        );
+        assert_eq!(std::fs::read(preview_dir.join("cover.jpg")).unwrap(), jpeg);
+        assert_eq!(
+            cover_hits.load(Ordering::Relaxed),
+            0,
+            "cached list cover must be reused without an HTTP request"
+        );
+        // catboy.best returned 403 -> put in blocked cooldown and skipped next time.
+        let next_clips = preview_clip_sources_with(&router, 1, 75);
+        assert_eq!(next_clips[0].0, "mirror.hinamizawa.ai");
+        assert!(
+            !next_clips.iter().any(|(n, _, _)| *n == "catboy.best"),
+            "blocked mirror must be skipped while healthy mirrors exist"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_of_track_preview_fallback_uses_full_preview_prefix() {
+        use std::io::{BufRead, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let mp3 = b"ID3\x04\x00start-of-track".to_vec();
+        let osu_body = b"osu file format v14\n[General]\nMode: 1\n".to_vec();
+        let mp3_reply = mp3.clone();
+        let osu_reply = osu_body.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut out = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("");
+                if path == "/osu" {
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        osu_reply.len()
+                    );
+                    let _ = out.write_all(&osu_reply);
+                } else {
+                    let _ = write!(
+                        out,
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        mp3_reply.len()
+                    );
+                    let _ = out.write_all(&mp3_reply);
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "taiko-rs-preview-full-prefix-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let router = Mutex::new(MirrorRouter::new(default_mirror_order(), None));
+        let osu_sources = vec![("osu.direct", format!("{base}/osu"))];
+        let clip_sources = vec![("catboy.best", format!("{base}/mp3"), false)];
+        let cover_sources: Vec<(&str, String)> = Vec::new();
+
+        fetch_preview_into(
+            &dir,
+            None,
+            75,
+            &osu_sources,
+            &clip_sources,
+            &cover_sources,
+            &router,
+        )
+        .unwrap();
+
+        let saved = clip_in(&dir).expect("clip_in must find start-of-track preview");
+        assert_eq!(saved, format!("{FULL_PREVIEW_PREFIX}.mp3"));
+        assert!(!saved.starts_with(CLIP_PREFIX));
+        assert_eq!(std::fs::read(dir.join(&saved)).unwrap(), mp3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

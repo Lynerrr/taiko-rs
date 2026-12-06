@@ -260,6 +260,25 @@ fn the_config_keeps_the_source_and_each_lens() {
 }
 
 #[test]
+fn resetting_filters_preserves_the_current_sort_order() {
+    let lib = library();
+    let mut s = select(&lib);
+    s.lens_pick(sort_item(SortMode::Title), &lib);
+    s.lens_pick(order_item(Order::Artist), &lib);
+    s.lens_pick(LensItem::Desc, &lib);
+    s.lens_pick(LensItem::Unplayed, &lib);
+    let sort = s.lens();
+    s.lens_pick(LensItem::Reset, &lib);
+    assert!(s.tabs.filters.is_empty());
+    assert_eq!(s.lens(), sort);
+
+    s.lens_pick(LensItem::Unplayed, &lib);
+    s.lens_pick(LensItem::ResetSort, &lib);
+    assert_ne!(s.lens(), sort);
+    assert!(s.tabs.filters.unplayed);
+}
+
+#[test]
 fn the_lens_filters_and_orders_the_list() {
     let lib = library();
     let mut s = select(&lib);
@@ -289,7 +308,7 @@ fn the_lens_filters_and_orders_the_list() {
     s.lens_pick(order_item(Order::Added), &lib);
     let _ = writeln!(out, "one list, newest first:");
     list(&mut out, &s, &lib);
-    s.lens_pick(LensItem::Reset, &lib);
+    s.lens_pick(LensItem::ResetSort, &lib);
     let _ = writeln!(out, "reset:");
     list(&mut out, &s, &lib);
 

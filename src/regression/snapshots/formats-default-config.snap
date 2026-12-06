@@ -19,14 +19,15 @@ show_playfield_size = true
 saved_presets =
 # where each playfield size was last put: WxH@x/y (fractions of the screen)
 preset_spots =
-# what offset is set by: osu (0 is osu!'s, the output latency counts as there) | sound
+# what offset is set by: osu (timed against the mixer) | sound
 # (0 is hitting exactly on the sound you hear, the latency is taken off)
 offset_scale = osu
+offset_version = 2
 # the global offset on the osu! scale: positive brings the notes earlier
 offset = 0
 # the same for older versions of the game (positive shifts the notes later), worked out with
 # the output latency below; if it is changed there, the new value is the one used
-offset_ms = -23
+offset_ms = 0
 offset_latency_ms = 0
 # notes drawn this many ms early to make up for display latency (judging is unaffected)
 visual_offset_ms = 0
@@ -119,7 +120,7 @@ skin =
 # draw maps with the skin images in their own folder
 map_skins = true
 # main menu notes glitch when hit, and the whole screen with them and between menus
-menu_glitch = true
+menu_glitch = false
 # interface colour: red (the default), pink, purple, blue, teal, green, yellow, orange or #rrggbb
 accent = red
 # Discord status ("Playing taiko.rs"); app id empty = the built-in one
@@ -147,8 +148,6 @@ notify_messages = true
 notify_mentions = true
 notify_requests = true
 # multiplayer
-mp_port = 7777
-mp_address =
 # online server (accounts, lobbies) and the account logged in there
 online_server = tls://130.78.31.127:17801
 online_user =

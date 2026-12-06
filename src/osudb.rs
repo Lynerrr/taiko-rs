@@ -66,21 +66,24 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0x00 => Some(String::new()),
             0x0b => {
-                let (mut len, mut shift) = (0usize, 0);
-                loop {
-                    let byte = self.u8()?;
-                    len |= ((byte & 0x7f) as usize) << shift;
-                    if byte & 0x80 == 0 {
-                        break;
-                    }
-                    shift += 7;
-                    if shift > 35 {
-                        return None;
-                    }
-                }
+                let len = self.string_len()?;
                 Some(String::from_utf8_lossy(self.take(len)?).into_owned())
             }
             _ => None,
+        }
+    }
+
+    fn string_len(&mut self) -> Option<usize> {
+        let mut len = 0u32;
+        let mut shift = 0;
+        loop {
+            let byte = self.u8()?;
+            let place = 1u32.checked_shl(shift)?;
+            len |= u32::from(byte & 0x7f).checked_mul(place)?;
+            if byte & 0x80 == 0 {
+                return usize::try_from(len).ok();
+            }
+            shift += 7;
         }
     }
 }
@@ -103,7 +106,7 @@ fn parse_osu_db(b: &[u8]) -> Option<HashMap<String, DbMap>> {
     r.i64()?; // unlock date
     r.string()?; // player name
     let count = r.i32()?.max(0) as usize;
-    let mut out = HashMap::with_capacity(count);
+    let mut out = HashMap::new();
     for _ in 0..count {
         if version < NO_ENTRY_SIZE_VERSION {
             r.i32()?;
@@ -221,7 +224,7 @@ pub(crate) fn parse_collections(b: &[u8]) -> Option<Vec<(String, Vec<String>)>> 
     let mut r = Reader { b, at: 0 };
     r.i32()?; // version
     let count = r.i32()?.max(0) as usize;
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::new();
     for _ in 0..count {
         let name = r.string()?;
         let n = r.i32()?.max(0) as usize;
@@ -260,6 +263,31 @@ pub fn load(songs: &Path) -> Option<OsuDb> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_truncated_database_does_not_allocate_its_declared_entry_count() {
+        let mut osu = (FLOAT_STARS_VERSION).to_le_bytes().to_vec();
+        osu.extend_from_slice(&[0; 14]);
+        osu.extend_from_slice(&i32::MAX.to_le_bytes());
+        assert!(parse_osu_db(&osu).is_none());
+        let mut collection = (FLOAT_STARS_VERSION).to_le_bytes().to_vec();
+        collection.extend_from_slice(&i32::MAX.to_le_bytes());
+        assert!(parse_collections(&collection).is_none());
+    }
+
+    #[test]
+    fn string_lengths_that_overflow_32_bits_are_rejected() {
+        let mut reader = Reader {
+            b: &[0x80, 0x80, 0x80, 0x80, 0x10],
+            at: 0,
+        };
+        assert_eq!(reader.string_len(), None);
+        let mut reader = Reader {
+            b: &[0xff, 0xff, 0xff, 0xff, 0x0f],
+            at: 0,
+        };
+        assert_eq!(reader.string_len(), Some(u32::MAX as usize));
+    }
+
     use super::*;
 
     fn s(out: &mut Vec<u8>, v: &str) {

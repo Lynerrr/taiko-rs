@@ -94,12 +94,13 @@ impl From<crate::game::Sound> for Sfx {
 /// One sound per `Sfx`.
 pub type Sounds = [Arc<[f32]>; 14];
 
-enum Cmd {
+pub(crate) enum Cmd {
     /// `base`: the song frame the track's first sample belongs at (a partial decode).
     Play {
         track: Arc<Track>,
         start_frame: i64,
         base: i64,
+        looping: bool,
     },
     /// Replaces the playing track without moving the play position.
     Swap {
@@ -243,6 +244,7 @@ impl StreamRecovery {
 struct PlaybackState {
     track: Option<Arc<Track>>,
     base: i64,
+    looping: bool,
     anchor_frame: i64,
     anchor_at: Instant,
     paused: bool,
@@ -255,6 +257,7 @@ impl PlaybackState {
         Self {
             track: None,
             base: 0,
+            looping: false,
             anchor_frame: 0,
             anchor_at: now,
             paused: false,
@@ -288,6 +291,7 @@ fn resume_frame(playback: &PlaybackState, stamp: Stamp, rate: u32, now: Instant)
 struct InitialMixer {
     track: Option<Arc<Track>>,
     base: i64,
+    looping: bool,
     frame: i64,
     paused: bool,
     epoch: u64,
@@ -348,7 +352,8 @@ fn open_output_stream(
             stamp.clone(),
             volume.clone(),
             callbacks.clone(),
-            config.sample_rate,
+            // Prepared music, hitsounds and the game clock still use the original rate.
+            preferred_rate.unwrap_or(config.sample_rate),
             channels,
             initial,
         );
@@ -418,11 +423,14 @@ pub struct Engine {
     recovery: StreamRecovery,
     buffer_frames: u32,
     stamp: Arc<Mutex<Stamp>>,
-    /// The last Play / Seek sent.
+    /// The last change invalidating the callback's clock stamp.
     epoch: AtomicU64,
     volume: Arc<[AtomicU32; 3]>,
+    /// The sample rate of prepared audio and the game clock, kept across device changes.
     pub rate: u32,
     pub description: String,
+    #[cfg(test)]
+    test_output: bool,
 }
 
 impl Engine {
@@ -472,7 +480,63 @@ impl Engine {
             volume,
             rate: opened.rate,
             description: opened.description,
+            #[cfg(test)]
+            test_output: false,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn silent_for_tests(rate: u32) -> Self {
+        let now = Instant::now();
+        Self {
+            stream: None,
+            stream_broken: Arc::default(),
+            callback_count: Arc::default(),
+            commands: Mutex::new(mpsc::channel().0),
+            playback: Mutex::new(PlaybackState::new(now)),
+            recovery: StreamRecovery::new(),
+            buffer_frames: 0,
+            stamp: Arc::new(Mutex::new(Stamp {
+                playing: false,
+                frame: 0,
+                at: now,
+                latency: Duration::ZERO,
+                reported: Duration::ZERO,
+                settled: false,
+                epoch: 0,
+            })),
+            epoch: AtomicU64::new(0),
+            volume: Arc::default(),
+            rate,
+            description: String::new(),
+            test_output: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commands_for_tests(&self) -> Receiver<Cmd> {
+        let (tx, rx) = mpsc::channel();
+        *self.commands.lock().unwrap() = tx;
+        rx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stamp_for_tests(&self, now: Instant, ms: f64) {
+        let mut stamp = self.stamp.lock().unwrap();
+        stamp.playing = true;
+        stamp.at = now;
+        stamp.epoch = self.epoch.load(Ordering::Relaxed);
+        stamp.frame = (ms * f64::from(self.rate) / 1000.0).round() as i64;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_ms_for_tests(&self) -> f64 {
+        self.playback.lock().unwrap().anchor_frame as f64 * 1000.0 / f64::from(self.rate)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paused_for_tests(&self) -> bool {
+        self.playback.lock().unwrap().paused
     }
 
     fn send(&self, cmd: Cmd) {
@@ -493,6 +557,10 @@ impl Engine {
     /// exponential backoff, preserving the active track, position, pause state and hitsounds.
     /// Returns true if a rebuild succeeded on this call.
     pub fn poll_recovery(&mut self, now: Instant) -> bool {
+        #[cfg(test)]
+        if self.test_output {
+            return false;
+        }
         let error_flagged = self.stream.is_none() || self.stream_broken.load(Ordering::Acquire);
         let callbacks = self.callback_count.load(Ordering::Relaxed);
         if !self.recovery.should_rebuild(now, error_flagged, callbacks) {
@@ -504,6 +572,7 @@ impl Engine {
             InitialMixer {
                 track: playback.track.clone(),
                 base: playback.base,
+                looping: playback.looping,
                 frame: resume_frame(&playback, stamp, self.rate, now),
                 paused: playback.paused,
                 epoch: playback.epoch,
@@ -526,7 +595,6 @@ impl Engine {
                 self.stream = Some(opened.stream);
                 self.stream_broken = opened.broken;
                 self.callback_count = opened.callbacks;
-                self.rate = opened.rate;
                 self.description = opened.description;
                 self.recovery.on_rebuild_succeeded();
                 eprintln!(
@@ -549,12 +617,21 @@ impl Engine {
 
     /// Plays part of a song: `base` is the song frame the track's first sample belongs at.
     pub fn play_part(&self, track: Arc<Track>, base: i64, start_ms: f64) {
+        self.start_track(track, base, start_ms, false);
+    }
+
+    pub(crate) fn play_loop(&self, track: Arc<Track>, start_ms: f64) {
+        self.start_track(track, 0, start_ms, true);
+    }
+
+    fn start_track(&self, track: Arc<Track>, base: i64, start_ms: f64, looping: bool) {
         let start_frame = (start_ms / 1000.0 * self.rate as f64).round() as i64;
         let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
             p.track = Some(track.clone());
             p.base = base;
+            p.looping = looping;
             p.anchor_frame = start_frame;
             p.anchor_at = Instant::now();
             p.paused = false;
@@ -564,6 +641,7 @@ impl Engine {
             track,
             start_frame,
             base,
+            looping,
         });
         self.send(Cmd::Epoch(epoch));
     }
@@ -574,6 +652,7 @@ impl Engine {
             let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
             p.track = Some(track.clone());
             p.base = base;
+            p.looping = false;
         }
         self.send(Cmd::Swap { track, base });
     }
@@ -592,12 +671,16 @@ impl Engine {
     }
 
     pub fn stop(&self) {
+        let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut p = self.playback.lock().unwrap_or_else(|e| e.into_inner());
             p.track = None;
+            p.looping = false;
             p.paused = false;
+            p.epoch = epoch;
         }
         self.send(Cmd::Stop);
+        self.send(Cmd::Epoch(epoch));
     }
 
     /// The next song played fades in over `in_ms` while the one playing now fades out over
@@ -678,7 +761,10 @@ impl Engine {
     /// Song position (ms) audible at `now`. None while nothing plays, while the stream is broken
     /// or recovering, and until the callback has applied the last Play / Seek.
     pub fn position_ms(&self, now: Instant) -> Option<f64> {
-        if self.stream.is_none() || self.stream_broken.load(Ordering::Acquire) {
+        let has_output = self.stream.is_some();
+        #[cfg(test)]
+        let has_output = has_output || self.test_output;
+        if !has_output || self.stream_broken.load(Ordering::Acquire) {
             return None;
         }
         let stamp = *self.stamp.lock().unwrap_or_else(|e| e.into_inner());
@@ -712,10 +798,13 @@ fn build<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
+    let output_rate = config.sample_rate;
     device
         .build_output_stream(
             config,
-            move |out: &mut [T], callback: &OutputCallbackInfo| mixer.render(out, callback),
+            move |out: &mut [T], callback: &OutputCallbackInfo| {
+                mixer.render(out, callback, output_rate)
+            },
             move |e| {
                 eprintln!("audio stream error: {e}");
                 if is_fatal_stream_error(e.kind()) {
@@ -820,10 +909,13 @@ struct Mixer {
     callback_count: Arc<AtomicU64>,
     channels: usize,
     rate: u32,
+    output_remainder: u64,
+    output_samples: [(f32, f32); 2],
     steady: SteadyLatency,
     track: Option<Arc<Track>>,
     /// Song frame of the track's first sample.
     base: i64,
+    looping: bool,
     frame: i64,
     epoch: u64,
     paused: bool,
@@ -891,9 +983,12 @@ impl Mixer {
             callback_count,
             channels,
             rate,
+            output_remainder: 0,
+            output_samples: [(0.0, 0.0); 2],
             steady: SteadyLatency::new(),
             track: initial.and_then(|i| i.track.clone()),
             base: initial.map_or(0, |i| i.base),
+            looping: initial.is_some_and(|i| i.looping),
             frame: initial.map_or(0, |i| i.frame),
             epoch: initial.map_or(0, |i| i.epoch),
             paused: initial.is_some_and(|i| i.paused),
@@ -910,11 +1005,18 @@ impl Mixer {
     }
 
     fn apply(&mut self, cmd: Cmd) {
+        if matches!(
+            cmd,
+            Cmd::Play { .. } | Cmd::Seek(_) | Cmd::Stop | Cmd::Pause(_)
+        ) {
+            self.output_samples = [(0.0, 0.0); 2];
+        }
         match cmd {
             Cmd::Play {
                 track,
                 start_frame,
                 base,
+                looping,
             } => {
                 let fade = self.fade_next.take();
                 self.drop_outgoing();
@@ -923,7 +1025,9 @@ impl Mixer {
                     match fade {
                         // A streamed song is read once a callback into one buffer: it can't
                         // play beside another.
-                        Some((out, into)) if out > 0 && !self.paused && old.stream.is_none() => {
+                        Some((out, into))
+                            if out > 0 && !self.paused && !self.looping && old.stream.is_none() =>
+                        {
                             self.outgoing = Some(Outgoing {
                                 track: old,
                                 base: self.base,
@@ -940,6 +1044,7 @@ impl Mixer {
                 }
                 self.base = base;
                 self.frame = start_frame;
+                self.looping = looping;
                 self.paused = false;
                 self.pending.clear();
             }
@@ -948,6 +1053,7 @@ impl Mixer {
                     let _ = self.garbage.send(Garbage::Track(old));
                 }
                 self.base = base;
+                self.looping = false;
             }
             Cmd::Seek(f) => {
                 self.frame = f;
@@ -964,6 +1070,7 @@ impl Mixer {
                 self.pending.clear();
                 self.fade_next = None;
                 self.fade_in = (0, 0);
+                self.looping = false;
                 self.drop_outgoing();
                 if let Some(old) = self.track.take() {
                     let _ = self.garbage.send(Garbage::Track(old));
@@ -1055,8 +1162,14 @@ impl Mixer {
                         self.frame += 1;
                     }
                 } else {
-                    if at >= 0 && (at as usize) < track.frames() {
-                        let i = at as usize * 2;
+                    let frames = track.frames();
+                    if at >= 0 && frames > 0 && (self.looping || (at as usize) < frames) {
+                        let index = if self.looping {
+                            at as usize % frames
+                        } else {
+                            at as usize
+                        };
+                        let i = index * 2;
                         l = track.samples[i] * vol;
                         r = track.samples[i + 1] * vol;
                     }
@@ -1088,6 +1201,7 @@ impl Mixer {
         &mut self,
         out: &mut [T],
         callback: &OutputCallbackInfo,
+        output_rate: u32,
     ) {
         self.callback_count.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
@@ -1099,7 +1213,7 @@ impl Mixer {
         let reported = timestamp.playback.duration_since(timestamp.callback);
         let latency = if cfg!(windows) {
             self.steady
-                .of(reported, out.len() / self.channels, self.rate)
+                .of(reported, out.len() / self.channels, output_rate)
         } else {
             self.steady.callbacks = self.steady.callbacks.saturating_add(1);
             reported
@@ -1121,9 +1235,19 @@ impl Mixer {
             };
         }
 
+        self.mix_into(out, output_rate);
+        if crate::audiolog::STALL.load(Ordering::Relaxed) != 0 {
+            std::thread::sleep(Duration::from_millis(
+                crate::audiolog::STALL.swap(0, Ordering::Relaxed) as u64,
+            ));
+        }
+    }
+
+    fn mix_into<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], output_rate: u32) {
         let channels = self.channels;
         let focus_to = f32::from_bits(self.volume[2].load(Ordering::Relaxed));
-        let secs = (out.len() / channels.max(1)) as f32 / self.rate.max(1) as f32;
+        let output_frames = out.len() / channels;
+        let secs = output_frames as f32 / output_rate as f32;
         self.focus = focus_step(self.focus, focus_to, secs);
         let music_vol = f32::from_bits(self.volume[0].load(Ordering::Relaxed)) * self.focus;
         let fx_vol = f32::from_bits(self.volume[1].load(Ordering::Relaxed)) * self.focus;
@@ -1135,7 +1259,10 @@ impl Mixer {
             let at = self.frame - self.base;
             s.want(at);
             if !self.paused {
-                let n = (out.len() / channels.max(1) * 2).min(self.stream_buf.len());
+                let input_frames = (self.output_remainder
+                    + output_frames as u64 * u64::from(self.rate))
+                    / u64::from(output_rate);
+                let n = (input_frames as usize * 2).min(self.stream_buf.len());
                 streamed_frames = s.read(at.max(0), &mut self.stream_buf[..n]);
                 if at >= 0 && streamed_frames == 0 && (at as usize) < s.frames() {
                     s.stalls.fetch_add(1, Ordering::Relaxed);
@@ -1144,30 +1271,23 @@ impl Mixer {
         }
         let mut frames_read = 0;
         for frame in out.chunks_mut(channels) {
-            if !self.pending.is_empty() {
-                self.start_due();
-            }
-            let (mut l, mut r) = self.mix_music_frame(music_vol, &mut frames_read, streamed_frames);
-            for v in &mut self.voices {
-                let buf = &self.sounds[v.sound as usize];
-                let fade = if v.fade == 0 {
-                    1.0
-                } else {
-                    v.fade as f32 / CHOKE_FRAMES as f32
-                };
-                if let Some(s) = buf.get(v.pos) {
-                    l += s * fx_vol * v.volume * fade;
-                    r += s * fx_vol * v.volume * fade;
+            let (l, r) = if output_rate == self.rate {
+                self.mix_frame(music_vol, fx_vol, &mut frames_read, streamed_frames)
+            } else {
+                self.output_remainder += u64::from(self.rate);
+                while self.output_remainder >= u64::from(output_rate) {
+                    self.output_remainder -= u64::from(output_rate);
+                    let mixed =
+                        self.mix_frame(music_vol, fx_vol, &mut frames_read, streamed_frames);
+                    self.output_samples = [self.output_samples[1], mixed];
                 }
-                v.pos += 1;
-                if v.fade > 0 {
-                    v.fade -= 1;
-                    if v.fade == 0 {
-                        v.pos = buf.len();
-                    }
-                }
-            }
-            let (l, r) = self.limiter.apply(l, r);
+                let [(prev_l, prev_r), (next_l, next_r)] = self.output_samples;
+                let mix = self.output_remainder as f32 / output_rate as f32;
+                (
+                    prev_l + (next_l - prev_l) * mix,
+                    prev_r + (next_r - prev_r) * mix,
+                )
+            };
             match channels {
                 1 => frame[0] = T::from_sample((l + r) * 0.5),
                 _ => {
@@ -1182,11 +1302,39 @@ impl Mixer {
         let sounds = &self.sounds;
         self.voices
             .retain(|v| v.pos < sounds[v.sound as usize].len());
-        if crate::audiolog::STALL.load(Ordering::Relaxed) != 0 {
-            std::thread::sleep(Duration::from_millis(
-                crate::audiolog::STALL.swap(0, Ordering::Relaxed) as u64,
-            ));
+    }
+
+    fn mix_frame(
+        &mut self,
+        music_vol: f32,
+        fx_vol: f32,
+        frames_read: &mut usize,
+        streamed_frames: usize,
+    ) -> (f32, f32) {
+        if !self.pending.is_empty() {
+            self.start_due();
         }
+        let (mut l, mut r) = self.mix_music_frame(music_vol, frames_read, streamed_frames);
+        for v in &mut self.voices {
+            let buf = &self.sounds[v.sound as usize];
+            let fade = if v.fade == 0 {
+                1.0
+            } else {
+                v.fade as f32 / CHOKE_FRAMES as f32
+            };
+            if let Some(s) = buf.get(v.pos) {
+                l += s * fx_vol * v.volume * fade;
+                r += s * fx_vol * v.volume * fade;
+            }
+            v.pos += 1;
+            if v.fade > 0 {
+                v.fade -= 1;
+                if v.fade == 0 {
+                    v.pos = buf.len();
+                }
+            }
+        }
+        self.limiter.apply(l, r)
     }
 }
 
@@ -1517,6 +1665,7 @@ mod tests {
 
         // Paused mid-song (e.g. minimized during pause, headphones replugged): exact frame kept.
         let paused = PlaybackState {
+            looping: false,
             track: Some(silence(rate as usize * 5)),
             base: 0,
             anchor_frame: 96_000,
@@ -1536,6 +1685,7 @@ mod tests {
 
         // Play/Seek issued while the stream was already dead (epoch mismatch): uses anchor.
         let unapplied = PlaybackState {
+            looping: false,
             track: Some(silence(rate as usize * 5)),
             base: 0,
             anchor_frame: 12_000,
@@ -1577,6 +1727,7 @@ mod tests {
         let initial = InitialMixer {
             track: Some(track.clone()),
             base: 100,
+            looping: true,
             frame: 24_000,
             paused: true,
             epoch: 9,
@@ -1595,6 +1746,7 @@ mod tests {
         );
         assert!(Arc::ptr_eq(m.track.as_ref().unwrap(), &track));
         assert_eq!(m.base, 100);
+        assert!(m.looping);
         assert_eq!(m.frame, 24_000);
         assert!(m.paused);
         assert_eq!(m.epoch, 9);
@@ -1616,7 +1768,94 @@ mod tests {
             track,
             start_frame: at,
             base: 0,
+            looping: false,
         });
+    }
+
+    #[test]
+    fn looping_pcm_keeps_a_continuous_song_frame() {
+        let mut mixer = mixer();
+        let track = Arc::new(Track {
+            samples: vec![0.1, 0.1, 0.2, 0.2],
+            rate: 1.0,
+            stream: None,
+        });
+        mixer.apply(Cmd::Play {
+            track: track.clone(),
+            start_frame: -1,
+            base: 0,
+            looping: true,
+        });
+        for sample in [0.0, 0.1, 0.2, 0.1, 0.2, 0.1] {
+            assert_eq!(mixer.mix_music_frame(1.0, &mut 0, 0), (sample, sample));
+        }
+        assert_eq!(mixer.frame, 5);
+        mixer.apply(Cmd::Play {
+            track,
+            start_frame: 2,
+            base: 0,
+            looping: false,
+        });
+        assert_eq!(mixer.mix_music_frame(1.0, &mut 0, 0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_different_device_rate_keeps_music_and_hits_on_the_same_clock() {
+        let mut mixer = mixer();
+        mixer.volume[0].store(1.0f32.to_bits(), Ordering::Relaxed);
+        mixer.volume[1].store(1.0f32.to_bits(), Ordering::Relaxed);
+        mixer.volume[2].store(1.0f32.to_bits(), Ordering::Relaxed);
+        mixer.sounds = Arc::new(std::array::from_fn(|_| Arc::from([0.2; 240])));
+        let mut track = Track {
+            samples: vec![0.0; 960],
+            rate: 1.0,
+            stream: None,
+        };
+        track.samples[240 * 2..].fill(0.3);
+        mixer.apply(Cmd::Play {
+            track: Arc::new(track),
+            start_frame: 0,
+            base: 0,
+            looping: false,
+        });
+        mixer.apply(Cmd::SfxAt(240, Sfx::Don, 1.0));
+        let mut out = [0.0f32; 960 * 2];
+        mixer.mix_into(&mut out[..758], 96_000);
+        mixer.mix_into(&mut out[758..], 96_000);
+        assert_eq!(mixer.frame, 480, "the device and game cover the same time");
+        assert_eq!(out[479 * 2], 0.0, "no audio before the beat");
+        assert_eq!(out[483 * 2], 0.5, "music and the hitsound start together");
+    }
+
+    #[test]
+    fn stopped_engine_ignores_the_previous_callbacks_clock_stamp() {
+        let engine = Engine::silent_for_tests(48_000);
+        let now = Instant::now();
+        engine.play(silence(48_000), 0.0);
+        engine.stamp_for_tests(now, 500.0);
+        assert_eq!(engine.position_ms(now), Some(500.0));
+        engine.stop();
+        assert_eq!(engine.position_ms(now), None);
+    }
+
+    #[test]
+    fn stop_clears_looping_state() {
+        let mut mixer = mixer();
+        let track = Arc::new(Track {
+            samples: vec![0.1, 0.1, 0.2, 0.2],
+            rate: 1.0,
+            stream: None,
+        });
+        mixer.apply(Cmd::Play {
+            track,
+            start_frame: 0,
+            base: 0,
+            looping: true,
+        });
+        assert!(mixer.looping);
+        mixer.apply(Cmd::Stop);
+        assert!(!mixer.looping);
+        assert!(mixer.track.is_none());
     }
 
     /// Runs the frames of a callback the way `render` does for sounds: the song frame each voice
@@ -1653,12 +1892,14 @@ mod tests {
             track: constant(48_000, 0.5),
             start_frame: 100,
             base: 0,
+            looping: false,
         });
         m.apply(Cmd::Crossfade(4, 2));
         m.apply(Cmd::Play {
             track: constant(48_000, 0.25),
             start_frame: 0,
             base: 0,
+            looping: false,
         });
         let old: Vec<f32> = (0..5).map(|_| m.outgoing_frame(1.0).0).collect();
         assert_eq!(old, vec![0.5, 0.375, 0.25, 0.125, 0.0]);
@@ -1671,6 +1912,7 @@ mod tests {
             track: constant(48_000, 0.5),
             start_frame: 0,
             base: 0,
+            looping: false,
         });
         assert!(m.outgoing.is_none());
         assert_eq!(m.fade_in_gain(), 1.0);
@@ -1682,12 +1924,14 @@ mod tests {
             track: constant(48_000, 0.5),
             start_frame: 0,
             base: 0,
+            looping: false,
         });
         m.apply(Cmd::Crossfade(4, 2));
         m.apply(Cmd::Play {
             track: constant(48_000, 0.5),
             start_frame: 0,
             base: 0,
+            looping: false,
         });
         assert!(m.outgoing.is_some());
         m.apply(Cmd::Stop);
@@ -1701,6 +1945,7 @@ mod tests {
             track: constant(48_000, 0.5),
             start_frame: 100,
             base: 0,
+            looping: false,
         });
         m.apply(Cmd::Crossfade(4, 2));
         // Negative lead-in of 2 frames: fade-in must not burn out during silence before frame 0.
@@ -1708,6 +1953,7 @@ mod tests {
             track: constant(48_000, 0.4),
             start_frame: -2,
             base: 0,
+            looping: false,
         });
         m.apply(Cmd::Pause(true));
         let mut frames_read = 0;
@@ -1768,6 +2014,7 @@ mod tests {
                 track: silence(100),
                 start_frame: 0,
                 base: 0,
+                looping: false,
             },
         ];
         for cmd in cmds {
@@ -2121,9 +2368,39 @@ mod tests {
         }
     }
 
+    fn stretch_click_track(rate: u32, beat_ms: f64, beats: u32, tail_ms: f64) -> Track {
+        let sr = rate as f64;
+        let len = ((beats as f64 * beat_ms + tail_ms) / 1000.0 * sr) as usize;
+        let mut samples = vec![0.0f32; len * 2];
+        let click_len = (sr * 0.045) as usize;
+        let mut noise = Noise(0x2545_f491);
+        for b in 0..beats {
+            let start = (b as f64 * beat_ms / 1000.0 * sr).round() as usize;
+            let accent = b % 4 == 0;
+            let freq = if accent { 1760.0 } else { 1320.0 };
+            let gain = if accent { 0.75 } else { 0.55 };
+            for i in 0..click_len {
+                let Some(frame) = samples.get_mut((start + i) * 2..(start + i) * 2 + 2) else {
+                    break;
+                };
+                let t = i as f32 / sr as f32;
+                let tone = (t * freq * std::f32::consts::TAU).sin() * (-t * 110.0).exp();
+                let tick = noise.next() * (-t * 900.0).exp() * 0.6;
+                let v = (tone + tick) * gain;
+                frame[0] += v;
+                frame[1] += v;
+            }
+        }
+        Track {
+            samples,
+            rate: 1.0,
+            stream: None,
+        }
+    }
+
     #[test]
     fn stretching_stops_when_its_called_off() {
-        let track = metronome(48000, 500.0, 8, 0.0);
+        let track = stretch_click_track(48000, 500.0, 8, 0.0);
         let called_off = Arc::new(AtomicBool::new(true));
         let on_a_thread = {
             let called_off = called_off.clone();
@@ -2219,7 +2496,7 @@ mod tests {
     #[test]
     fn keep_pitch_stays_on_the_beat_at_rates_close_to_1x() {
         let sr = 48000;
-        let mut input = metronome(sr, 500.0, 40, 1000.0);
+        let mut input = stretch_click_track(sr, 500.0, 40, 1000.0);
         for (i, v) in input.samples.chunks_mut(2).enumerate() {
             let tone = 0.15 * (i as f32 * std::f32::consts::TAU * 196.0 / sr as f32).sin();
             v[0] += tone;
@@ -2257,7 +2534,7 @@ mod tests {
         // Clicks every 500 ms: after stretching, each must start where its time / rate says,
         // or every DT/HT map would play off its notes.
         let sr = 48000;
-        let input = metronome(sr, 500.0, 16, 1000.0);
+        let input = stretch_click_track(sr, 500.0, 16, 1000.0);
         for rate in [0.75, 1.3, 1.5] {
             let out = change_rate(
                 Track {
@@ -2298,7 +2575,7 @@ mod tests {
     #[test]
     fn wind_up_puts_beats_where_the_speed_map_says() {
         let sr = 48000;
-        let input = metronome(sr, 500.0, 24, 1000.0);
+        let input = stretch_click_track(sr, 500.0, 24, 1000.0);
         let speed = crate::mods::Speed {
             r0: 1.0,
             r1: 1.5,
@@ -2533,29 +2810,33 @@ fn mix(a: &[f32], b: &[f32]) -> Vec<f32> {
     out
 }
 
-/// A metronome track: a sharp click exactly on every beat (accented every 4th), for offset
-/// calibration. Each click's transient starts on the exact sample of its beat.
-pub fn metronome(rate: u32, beat_ms: f64, beats: u32, tail_ms: f64) -> Track {
-    let sr = rate as f64;
-    let len = ((beats as f64 * beat_ms + tail_ms) / 1000.0 * sr) as usize;
-    let mut samples = vec![0.0f32; len * 2];
-    let click_len = (sr * 0.045) as usize;
-    let mut noise = Noise(0x2545_f491);
-    for b in 0..beats {
-        let start = (b as f64 * beat_ms / 1000.0 * sr).round() as usize;
-        let accent = b % 4 == 0;
-        let freq = if accent { 1760.0 } else { 1320.0 };
-        let gain = if accent { 0.75 } else { 0.55 };
-        for i in 0..click_len {
-            let Some(frame) = samples.get_mut((start + i) * 2..(start + i) * 2 + 2) else {
-                break;
-            };
-            let t = i as f32 / sr as f32;
-            let tone = (t * freq * std::f32::consts::TAU).sin() * (-t * 110.0).exp();
-            let tick = noise.next() * (-t * 900.0).exp() * 0.6;
-            let v = (tone + tick) * gain;
-            frame[0] += v;
-            frame[1] += v;
+/// The loop and its chart share an integer number of samples per beat, so repetitions cannot drift.
+pub(crate) fn metronome_beat_frames(rate: u32, beat_ms: f64) -> usize {
+    ((beat_ms * f64::from(rate) / 1000.0).round() as usize).max(1)
+}
+
+pub(crate) fn metronome(rate: u32, beat_frames: usize) -> Track {
+    let beat_frames = beat_frames.max(1);
+    let sr = rate as f32;
+    let mut samples = vec![0.0; beat_frames * crate::calibrate::PHRASE_BEATS as usize * 2];
+    let sample_frames = ((sr * 0.090) as usize).min(beat_frames);
+    for (beat, phrase) in samples.chunks_exact_mut(beat_frames * 2).enumerate() {
+        let (frequency, gain, decay) = if beat == 0 {
+            (590.0, 0.92, 45.0)
+        } else {
+            (770.0, 0.75, 55.0)
+        };
+        for (i, frame) in phrase.as_chunks_mut::<2>().0[..sample_frames]
+            .iter_mut()
+            .enumerate()
+        {
+            let t = i as f32 / sr;
+            let phase = t * std::f32::consts::TAU;
+            let fundamental = phase * frequency;
+            let body = 0.72 * fundamental.cos() + 0.28 * (fundamental * 1.46).cos();
+            let attack = (phase * 2100.0).cos() * (-t * 350.0).exp();
+            let fade = ((sample_frames - i) as f32 / (sr * 0.010)).min(1.0);
+            frame.fill(gain * fade * (0.82 * body * (-t * decay).exp() + 0.18 * attack));
         }
     }
     Track {

@@ -110,8 +110,12 @@ impl Cache {
         if crate::store::with(|s| self.save_to(s)).is_some() {
             return;
         }
-        self.dirty = false;
-        let Some(path) = file() else { return };
+        if let Some(path) = file() {
+            self.save_file(&path);
+        }
+    }
+
+    fn save_file(&mut self, path: &std::path::Path) {
         let mut rows: Vec<_> = self.sets.iter().collect();
         rows.sort();
         let text: String = rows
@@ -123,9 +127,11 @@ impl Cache {
             let _ = std::fs::create_dir_all(dir);
         }
         if std::fs::write(&tmp, text)
-            .and_then(|_| std::fs::rename(&tmp, &path))
-            .is_err()
+            .and_then(|_| std::fs::rename(&tmp, path))
+            .is_ok()
         {
+            self.dirty = false;
+        } else {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -197,5 +203,24 @@ mod tests {
         let mut got: Vec<_> = c.iter().collect();
         got.sort();
         assert_eq!(got, vec![(5, "loved"), (8, "pending")]);
+    }
+
+    #[test]
+    fn an_unwritable_set_status_file_keeps_the_cache_dirty_for_retry() {
+        let dir =
+            std::env::temp_dir().join(format!("taiko-set-status-retry-{}", std::process::id()));
+        std::fs::write(&dir, b"not a directory").unwrap();
+        let path = dir.join("set-status.tsv");
+        let mut cache = Cache::default();
+        cache.put(7, "ranked", 123);
+        cache.save_file(&path);
+        let retry = cache.dirty;
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(retry);
+        cache.save_file(&path);
+        assert!(!cache.dirty);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "7\tranked\t123\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

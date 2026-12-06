@@ -464,6 +464,7 @@ mod in_song_select {
     fn menu_item(s: &mut State, action: ui::MenuAction) {
         let row = s.select.cursor();
         s.select.menu = Some(ui::SongMenu {
+            cursor: None,
             previous: None,
             row,
             header: false,

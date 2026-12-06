@@ -54,8 +54,6 @@ pub(crate) fn browse_text() -> String {
     tr!("Browse...", "参照...", "Обзор...").into()
 }
 
-/// The library entry for a lobby map: same artist/title/difficulty, then the exact file hash.
-/// Only those few candidates are hashed, so this stays cheap with a huge library.
 /// A path for a settings row: its last two folders.
 pub(crate) fn short_path(dir: &std::path::Path) -> String {
     let parts: Vec<_> = dir.components().collect();
@@ -84,8 +82,8 @@ pub(crate) fn size_char(code: KeyCode) -> Option<char> {
 /// A typed setting value as a number: units after it ("ms", "%", "x") are fine, a comma works
 /// as the decimal point, and "off" / "unlimited" are 0.
 pub(crate) fn parse_number(text: &str) -> Option<f64> {
-    let t = text.trim().to_ascii_lowercase();
-    if ["off", "unlimited", "none"].contains(&t.as_str()) {
+    let t = text.trim().to_lowercase();
+    if ["off", "unlimited", "none", "выкл", "нет", "オフ"].contains(&t.as_str()) {
         return Some(0.0);
     }
     let num: String = t
@@ -182,7 +180,12 @@ impl Screen for SettingsScreen {
             state.draw_mobile_settings(canvas);
             state.draw_mobile_choices(canvas);
         } else {
-            settings::tab_bar(canvas, 1, if from_game { "game paused" } else { "" });
+            let badge = if from_game {
+                tr!("game paused", "ゲームを一時停止中", "игра на паузе")
+            } else {
+                ""
+            };
+            settings::tab_bar(canvas, 1, badge);
             let searching = !state.settings_ui.search.is_empty();
             let footer = if state.settings_ui.editing.as_ref().is_some_and(|e| {
                 matches!(
@@ -190,25 +193,56 @@ impl Screen for SettingsScreen {
                     Item::SongsFolder | Item::TjaFolder | Item::DataFolder
                 )
             }) {
-                "type the folder's path   Ctrl+V paste   Enter set   Esc cancel".to_string()
+                tr!(
+                    "type the folder's path   Ctrl+V paste   Enter set   Esc cancel",
+                    "フォルダーのパスを入力   Ctrl+V 貼り付け   Enter 確定   Esc キャンセル",
+                    "Введите путь к папке   Ctrl+V вставить   Enter сохранить   Esc отменить"
+                )
+                .to_string()
             } else if state.settings_ui.editing.is_some() {
-                "type a value   Enter set   Esc cancel".to_string()
+                tr!(
+                    "type a value   Enter set   Esc cancel",
+                    "値を入力   Enter 確定   Esc キャンセル",
+                    "Введите значение   Enter сохранить   Esc отменить"
+                )
+                .to_string()
             } else {
                 let enter = match state.settings_ui.item().kind() {
-                    Kind::List => "Enter list",
-                    Kind::Value => "Enter type a value",
-                    Kind::Toggle => "Enter toggle",
-                    Kind::Key => "Enter rebind",
-                    Kind::Action => "Enter go",
+                    Kind::List => tr!("Enter list", "Enter 一覧を開く", "Enter открыть список"),
+                    Kind::Value => tr!(
+                        "Enter type a value",
+                        "Enter 値を入力",
+                        "Enter ввести значение"
+                    ),
+                    Kind::Toggle => tr!("Enter toggle", "Enter 切り替え", "Enter переключить"),
+                    Kind::Key => tr!("Enter rebind", "Enter キーを変更", "Enter сменить клавишу"),
+                    Kind::Action => tr!("Enter go", "Enter 実行", "Enter выполнить"),
                 };
                 let back = if searching {
-                    "Esc clear the search"
+                    tr!(
+                        "Esc clear the search",
+                        "Esc 検索を消去",
+                        "Esc очистить поиск"
+                    )
                 } else if from_game {
-                    "Esc back to pause menu"
+                    tr!(
+                        "Esc back to pause menu",
+                        "Esc ポーズに戻る",
+                        "Esc вернуться в паузу"
+                    )
                 } else {
-                    "Esc or Tab back"
+                    tr!(
+                        "Esc or Tab back",
+                        "Esc または Tab で戻る",
+                        "Esc или Tab назад"
+                    )
                 };
-                format!("Type to search   Up/Down select   Left/Right change   {enter}   {back}")
+                tr!(
+                    "Type to search   Up/Down select   Left/Right change   {enter}   {back}",
+                    "入力して検索   上下で選択   左右で変更   {enter}   {back}",
+                    "Введите запрос   Вверх/вниз выбрать   Влево/вправо изменить   {enter}   {back}";
+                    [] [enter, back]
+                )
             };
             state.refresh_key_clashes();
             let this = &*state;

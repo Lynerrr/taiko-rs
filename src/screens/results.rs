@@ -8,6 +8,7 @@ use crate::*;
 /// make a video of it. Also a score opened from a leaderboard or a link (`results.opened`).
 pub(crate) struct ResultsScreen {
     pub(crate) results: Box<Results>,
+    pub(crate) submit_key: Option<String>,
     /// The map played.
     pub(crate) entry: usize,
     /// The map is no longer in the library (e.g. Songs folder changed in Settings).
@@ -25,7 +26,7 @@ pub(crate) struct ResultsScreen {
 
 impl ResultsScreen {
     pub(crate) fn scene(results: Box<Results>, entry: usize, from: Option<f64>) -> Scene {
-        Self::scene_slice(results, entry, from, None)
+        Self::scene_slice(results, entry, from, None, None)
     }
 
     pub(crate) fn scene_slice(
@@ -33,9 +34,11 @@ impl ResultsScreen {
         entry: usize,
         from: Option<f64>,
         to: Option<f64>,
+        submit_key: Option<String>,
     ) -> Scene {
         Scene::Other(Box::new(ResultsScreen {
             results,
+            submit_key,
             entry,
             gone: false,
             from,
@@ -82,6 +85,10 @@ impl Screen for ResultsScreen {
         true
     }
 
+    fn account_corner(&self) -> bool {
+        true
+    }
+
     fn closes_main_menu(&self) -> bool {
         true
     }
@@ -96,10 +103,6 @@ impl Screen for ResultsScreen {
 
     fn menu_screen(&self) -> Option<u8> {
         Some(2)
-    }
-
-    fn finger_scrolls(&self) -> bool {
-        true
     }
 
     fn map_entry(&self) -> Option<usize> {
@@ -118,6 +121,28 @@ impl Screen for ResultsScreen {
         true
     }
 
+    fn mouse_button(&mut self, state: &mut State, pressed: bool) -> bool {
+        if !pressed
+            || self.results.entrance_settled()
+            || state.on_menu()
+            || state.settings_ui.dropdown.is_some()
+        {
+            return false;
+        }
+        let (vx, vy) = state.mouse_virtual();
+        if state
+            .readout_rect
+            .is_some_and(|r| vx >= r[0] && vx <= r[0] + r[2] && vy >= r[1] && vy <= r[1] + r[3])
+        {
+            return false;
+        }
+        if state.hit_at(vx, vy).is_none() {
+            self.results.skip_entrance();
+            return true;
+        }
+        false
+    }
+
     fn key(&mut self, state: &mut State, key: Key) {
         let Key {
             code,
@@ -125,16 +150,7 @@ impl Screen for ResultsScreen {
             window,
             ..
         } = key;
-        if repeat
-            && !matches!(
-                code,
-                KeyCode::ArrowUp
-                    | KeyCode::ArrowDown
-                    | KeyCode::Backspace
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-            )
-        {
+        if repeat && code != KeyCode::Backspace {
             return;
         }
         if state.handle_global_key(code, window) {
@@ -154,17 +170,7 @@ impl Screen for ResultsScreen {
             self.held = true;
         }
         match code {
-            KeyCode::ArrowDown
-            | KeyCode::ArrowUp
-            | KeyCode::PageDown
-            | KeyCode::PageUp
-            | KeyCode::Home
-            | KeyCode::End => {
-                results.scroll(matches!(
-                    code,
-                    KeyCode::ArrowDown | KeyCode::PageDown | KeyCode::End
-                ));
-            }
+            KeyCode::Tab => results.next_tab(),
             KeyCode::KeyR if state.modifiers_ctrl => {
                 if !self.gone && self.entry < state.library.len() {
                     state.retry_slice(self.entry, self.from, self.to);
@@ -258,7 +264,6 @@ impl Screen for ResultsScreen {
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
         let results = &mut self.results;
         results.poll();
-        results.animate(canvas.dt_ms);
         // Back to the preview point when the song ends, like osu!.
         if let (Some((track, again)), Some(a)) = (&results.music, &state.audio) {
             let end = track.frames() as f64 / a.rate as f64 * 1000.0;
@@ -268,7 +273,34 @@ impl Screen for ResultsScreen {
         }
         results.journey = state.playing_journey();
         results.journey_save = state.journey.playing_cached.is_some();
-        results.draw(canvas);
+        results.gone = self.gone;
+        results.head = (!self.gone)
+            .then(|| state.library.get(self.entry))
+            .flatten()
+            .map(|e| {
+                let rate = results
+                    .mods
+                    .rate_override()
+                    .map_or(results.rate.unwrap_or(1.0), |(r, _)| r);
+                ui::Head {
+                    title: e.title().to_string(),
+                    artist: e.artist().to_string(),
+                    version: e.meta.version.clone(),
+                    creator: e.meta.creator.clone(),
+                    level: e.meta.level,
+                    // The played mods' and speed's, once the breakdown has them.
+                    stars: results
+                        .breakdown
+                        .map(|b| b.stars as f32)
+                        .or_else(|| state.stars.get(self.entry, rate)),
+                    status: state.map_status(self.entry),
+                    liked: state.select.is_liked(e),
+                    picture: preview::background_path(e),
+                }
+            });
+        results.part = results_part(self.from, self.to);
+        results.nonstop = None;
+        let mut next = false;
         if results.journey
             && state.cfg.journey_flow == crate::config::JourneyFlow::Nonstop
             && !self.held
@@ -280,27 +312,17 @@ impl Screen for ResultsScreen {
                 self.count_from = Some(frame.now);
             }
             let from = self.count_from.unwrap_or(results.shown);
-            let left = NONSTOP_RESULTS.saturating_sub(frame.now.saturating_duration_since(from));
-            if left.is_zero() {
-                let failed = results.failed;
-                state.journey_next_from_results(failed);
-                state.journey.autostart = true;
-                return None;
-            }
-            let secs = left.as_secs_f32().ceil() as u32;
-            let line = tr!(
-                "Next map in {secs}...   Enter: now   Esc: stop",
-                "{secs}秒後に次の譜面...   Enter: 今すぐ   Esc: 止める",
-                "Следующая карта через {secs}...   Enter: сейчас   Esc: стоп";
-                [] [secs]
-            );
-            canvas.text_centered(
-                canvas.width / 2.0,
-                canvas.height - 16.0,
-                8.0,
-                crate::render::rgba(0x22d4c0, 1.0),
-                &line,
-            );
+            let waited = frame.now.saturating_duration_since(from);
+            let left = NONSTOP_RESULTS.saturating_sub(waited);
+            next = left.is_zero();
+            let done = waited.as_secs_f32() / NONSTOP_RESULTS.as_secs_f32();
+            results.nonstop = Some((done.min(1.0), left.as_secs_f32().ceil() as u32));
+        }
+        results.draw(canvas);
+        if next {
+            let failed = results.failed;
+            state.journey_next_from_results(failed);
+            state.journey.autostart = true;
         }
         None
     }
@@ -309,20 +331,48 @@ impl Screen for ResultsScreen {
 /// How long Journey's Non-stop shows a play's results before the next map.
 const NONSTOP_RESULTS: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A play sent to the online leaderboards: what the server answered, or, when it never did or
-/// said to try later (`online::try_later`), the play to send again (`score_outbox`).
 pub(crate) enum Sent {
-    Answered {
-        reply: Result<online::Reply, String>,
-        key: Option<String>,
-        /// Sent again from the outbox, not from the results just shown.
-        again: bool,
-    },
-    Unanswered {
-        error: String,
-        unsent: Box<score_outbox::Unsent>,
-        again: bool,
-    },
+    Answered(Result<online::Reply, String>),
+    Unanswered(String),
+}
+
+pub(crate) struct Submission {
+    pub(crate) key: String,
+    pub(crate) again: bool,
+    stage: SubmitStage,
+}
+
+enum SubmitStage {
+    Preparing(Receiver<score_outbox::Unsent>, String),
+    Sending(Receiver<Sent>),
+}
+
+impl Submission {
+    #[cfg(test)]
+    pub(crate) fn disconnected_retry(key: String) -> Self {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        Self {
+            key,
+            again: true,
+            stage: SubmitStage::Sending(rx),
+        }
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        outbox: &mut score_outbox::Outbox,
+    ) -> Result<Sent, mpsc::TryRecvError> {
+        match &self.stage {
+            SubmitStage::Preparing(rx, token) => {
+                let unsent = rx.try_recv()?;
+                outbox.prepared(unsent.clone());
+                self.stage = SubmitStage::Sending(send_play(unsent, token.clone()));
+                Err(mpsc::TryRecvError::Empty)
+            }
+            SubmitStage::Sending(rx) => rx.try_recv(),
+        }
+    }
 }
 
 const PLAY_MARK_WAIT: Duration = Duration::from_secs(5);
@@ -330,97 +380,65 @@ const PLAY_MARK_WAIT: Duration = Duration::from_secs(5);
 /// Sends a play to the online leaderboards on a background thread, with a key of its own so
 /// it can go again should the server not answer.
 pub(crate) fn submit_score(
-    server: String,
+    mut unsent: score_outbox::Unsent,
     token: String,
-    player: String,
-    mut play: online::ScoreSubmit,
-    path: PathBuf,
-    params: pp::Play,
     play_mark: Option<Receiver<Option<String>>>,
-) -> Receiver<Sent> {
+    again: bool,
+) -> Submission {
+    let key = unsent.key().to_owned();
+    let stage = if let Some(path) = unsent.prepare_from.take().map(PathBuf::from) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let play = &mut unsent.play;
+            if let Some(answer) = play_mark {
+                play.play_mark = answer.recv_timeout(PLAY_MARK_WAIT).ok().flatten();
+            }
+            if crate::tja_maps::is_course(&path) {
+                play.tja = crate::tja_maps::board(&path);
+            } else {
+                play.stars = stars::star_rating_played(
+                    &path,
+                    play.map.rate,
+                    mods::Mods::from_list(&play.map.mods),
+                    play.scroll_speed.unwrap_or(1.0),
+                    play.map.seed.unwrap_or(0),
+                    mods::HalfRule::of_pp_version(play.pp_version),
+                );
+                play.md5 = std::fs::read(&path)
+                    .ok()
+                    .map(|bytes| download::md5_hex(&bytes));
+            }
+            let _ = tx.send(unsent);
+        });
+        SubmitStage::Preparing(rx, token)
+    } else {
+        SubmitStage::Sending(send_play(unsent, token))
+    };
+    Submission { key, again, stage }
+}
+
+fn send_play(unsent: score_outbox::Unsent, token: String) -> Receiver<Sent> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        // A short play can end before the server's answer to its start is in.
-        if let Some(answer) = play_mark {
-            play.play_mark = answer.recv_timeout(PLAY_MARK_WAIT).ok().flatten();
-        }
-        if crate::tja_maps::is_course(&path) {
-            // A TJA chart's board checks the play on its chart, sent along: no file, no stars.
-            play.tja = crate::tja_maps::board(&path);
-        } else {
-            play.stars = stars::star_rating_played(
-                &path,
-                params.rate,
-                params.mods,
-                params.scroll_speed,
-                params.seed,
-                params.half,
-            );
-            play.md5 = std::fs::read(&path)
-                .ok()
-                .map(|bytes| download::md5_hex(&bytes));
-        }
-        play.operation_key.get_or_insert_with(score_outbox::new_key);
-        let unsent = score_outbox::Unsent {
-            server,
-            player,
-            queued: score_outbox::unix_now(),
-            play,
+        let request = online::Request::SubmitScore {
+            token,
+            play: Box::new(unsent.play),
         };
-        let _ = tx.send(send_play(unsent, &token, false));
+        let sent = match online::exchange(&unsent.server, request) {
+            Ok((online::Reply::Error(error), _)) if online::try_later(&error) => {
+                Sent::Unanswered(error)
+            }
+            Ok((online::Reply::Error(error), _)) => Sent::Answered(Err(error)),
+            Ok((reply, _)) => Sent::Answered(Ok(reply)),
+            Err(error) => Sent::Unanswered(error),
+        };
+        let _ = tx.send(sent);
     });
     rx
 }
 
-/// Sends `unsent` again, on a background thread.
-pub(crate) fn resend_score(unsent: score_outbox::Unsent, token: String) -> Receiver<Sent> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(send_play(unsent, &token, true));
-    });
-    rx
-}
-
-fn send_play(unsent: score_outbox::Unsent, token: &str, again: bool) -> Sent {
-    let key = unsent.play.operation_key.clone();
-    let request = online::Request::SubmitScore {
-        token: token.to_string(),
-        play: Box::new(unsent.play.clone()),
-    };
-    match online::exchange(&unsent.server, request) {
-        // Not taken just now (the server's database was out of reach): kept like a play it
-        // never answered, so the same key goes again.
-        Ok((online::Reply::Error(error), _)) if online::try_later(&error) => Sent::Unanswered {
-            error,
-            unsent: Box::new(unsent),
-            again,
-        },
-        Ok((online::Reply::Error(e), _)) => Sent::Answered {
-            reply: Err(e),
-            key,
-            again,
-        },
-        Ok((reply, _)) => Sent::Answered {
-            reply: Ok(reply),
-            key,
-            again,
-        },
-        Err(error) => Sent::Unanswered {
-            error,
-            unsent: Box::new(unsent),
-            again,
-        },
-    }
-}
-
-/// "Artist - Title [Version]  1.10x  +HDHR  from 1:23" for a results screen.
 pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64>) -> String {
-    let part = match (from, to) {
-        (Some(f), Some(t)) => format!("  {} - {}", fmt_time(f), fmt_time(t)),
-        (Some(f), None) => format!("  from {}", fmt_time(f)),
-        (None, Some(t)) => format!("  to {}", fmt_time(t)),
-        (None, None) => String::new(),
-    };
+    let part = results_part(from, to).map_or_else(String::new, |p| format!("  {p}"));
     // A TJA chart says so: its scores stay on this computer.
     let tja = if matches!(m.windows, beatmap::WindowSource::Arcade { .. }) {
         "  · TJA"
@@ -430,9 +448,16 @@ pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64
     format!("{} - {} [{}]{part}{tja}", m.artist, m.title, m.version)
 }
 
-/// A results screen's background work (`ui::Detail`): the pp breakdown of `play` on the map at
-/// `path`; with a replay file, the whole play's stats from it; with an online score id, its
-/// replay fetched from `server` first (and saved, see `scores::save_online`).
+/// The part of a map practised, from `from` to `to` (None: all of it).
+pub(crate) fn results_part(from: Option<f64>, to: Option<f64>) -> Option<String> {
+    match (from, to) {
+        (Some(f), Some(t)) => Some(format!("{} - {}", fmt_time(f), fmt_time(t))),
+        (Some(f), None) => Some(format!("from {}", fmt_time(f))),
+        (None, Some(t)) => Some(format!("to {}", fmt_time(t))),
+        (None, None) => None,
+    }
+}
+
 /// Whether plays on library map `e` give pp (only ranked, approved and loved ones do, as on
 /// osu!): the online server's verdict (`pp_verdict`), else from the mirrors' status, else
 /// osu!.db's; None when it isn't known.

@@ -1,6 +1,5 @@
-//! The main menu: a lane like the one in a song. The sections ride it as notes, the kat keys
-//! bring one to the hit circle and a don key hits it. It's a layer over song select, so the
-//! music and the background just carry on.
+//! The main menu shares song select's music and background so the camera can move between them
+//! without restarting the preview.
 
 use crate::game::{DON, KAT};
 use crate::hit::{Canvas, Hit};
@@ -13,19 +12,17 @@ pub enum Item {
     Journey,
     Multiplayer,
     Download,
-    Medals,
     Editor,
     Settings,
     Exit,
 }
 
-pub const ITEMS: [Item; 8] = [
+pub const ITEMS: [Item; 7] = [
     Item::Play,
     Item::Journey,
     Item::Editor,
     Item::Multiplayer,
     Item::Download,
-    Item::Medals,
     Item::Settings,
     Item::Exit,
 ];
@@ -257,24 +254,6 @@ const PENCIL: Icon = [
     "..#.............",
     "................",
 ];
-const MEDAL: Icon = [
-    "..###......###..",
-    "...###....###...",
-    "....###..###....",
-    ".....######.....",
-    "......####......",
-    ".....######.....",
-    "...##########...",
-    "..####....####..",
-    "..###......###..",
-    ".###...##...###.",
-    ".###...##...###.",
-    "..###......###..",
-    "..####....####..",
-    "...##########...",
-    ".....######.....",
-    "................",
-];
 const CROSS: Icon = [
     "................",
     ".##..........##.",
@@ -301,7 +280,6 @@ impl Item {
             Item::Journey => tr!("JOURNEY", "ジャーニー", "JOURNEY"),
             Item::Multiplayer => tr!("MULTIPLAYER", "マルチ", "МУЛЬТИПЛЕЕР"),
             Item::Download => tr!("DOWNLOAD", "ダウンロード", "ЗАГРУЗКА"),
-            Item::Medals => tr!("MEDALS", "メダル", "МЕДАЛИ"),
             Item::Editor => tr!("EDITOR", "エディタ", "РЕДАКТОР"),
             Item::Settings => tr!("SETTINGS", "設定", "НАСТРОЙКИ"),
             Item::Exit => tr!("EXIT", "終了", "ВЫХОД"),
@@ -331,12 +309,6 @@ impl Item {
                 "Найти и скачать новые карты"
             )
             .into(),
-            Item::Medals => tr!(
-                "What you've earned, and what's next",
-                "獲得したメダルと次の目標",
-                "Что уже получено и что дальше"
-            )
-            .into(),
             Item::Editor => tr!(
                 "Make your own maps and share them",
                 "自分の譜面を作って公開しよう",
@@ -358,7 +330,6 @@ impl Item {
             Item::Play | Item::Download => DON,
             Item::Journey => 0x22c8b8,
             Item::Multiplayer | Item::Settings => KAT,
-            Item::Medals => 0xE8B020,
             Item::Editor => 0x9b6cff,
             Item::Exit => 0x6f6f86,
         }
@@ -375,7 +346,6 @@ impl Item {
             Item::Journey => &INFINITY,
             Item::Multiplayer => &PEOPLE,
             Item::Download => &ARROW,
-            Item::Medals => &MEDAL,
             Item::Editor => &PENCIL,
             Item::Settings => &crate::style::GEAR,
             Item::Exit => &CROSS,
@@ -477,8 +447,6 @@ pub struct Frame<'a> {
     pub song: Option<&'a str>,
     pub maps: usize,
     pub paused: bool,
-    /// How long the game has been running and how long of it was in songs (seconds).
-    pub session: (f64, f64),
     /// Hit notes glitch as they spin, and the screen with them (the player's setting).
     pub glitch: bool,
     /// The camera is on its way to or from song select (`menu_shift`): the background routes and
@@ -681,7 +649,6 @@ impl Menu {
             self.draw_routes(c, f, eggs);
         }
         crate::settings::brand_with(c, |c, x, y, size| eggs.draw_logo(c, x, y, size));
-        draw_session(c, f.session);
         // The light from the screen's edges is the screen's, not the menu's: carried off with the
         // camera it would slide in across song select.
         if !f.shifting {
@@ -786,8 +753,6 @@ impl Menu {
         (1.0 - (self.clock - self.beat_at) / BEAT_MS).clamp(0.0, 1.0) * self.kiai
     }
 
-    /// A frame of the kiai: eases in and out of it, and on each beat in it the drum plays itself
-    /// (rim, face, other rim, face) and the circle throws sparks.
     fn feel_kiai(&mut self, on: bool, beat: Option<(f64, f64)>, dt_ms: f32) {
         approach(
             &mut self.kiai,
@@ -1113,8 +1078,6 @@ impl Menu {
         }
         for (i, item) in ITEMS.iter().enumerate() {
             let x = left + (i as f32 + 0.5) * slot;
-            // In a kiai they hop on the beat, every other one higher.
-            // On every beat they bounce, every other one higher; in a kiai, higher still.
             let high = i as i64 % 2 == self.beat_no.rem_euclid(2);
             // Outside a kiai they float: a slow wave with the music (one rise and fall every two
             // beats, each note a little behind the one before), or with the clock when none
@@ -1274,7 +1237,7 @@ impl Menu {
             x - 0.5,
             lane_mid() - 28.0 * k,
             1.0,
-            56.0,
+            56.0 * k,
             rgba(0xffffff, 0.2),
         );
     }
@@ -1377,35 +1340,6 @@ impl Menu {
             self.new_chip(c, x, title_y() + 4.0, 12.0);
         }
     }
-}
-
-/// `secs` as the menu shows it: "45s", "12m", "1h 02m".
-fn time_text(secs: f64) -> String {
-    let s = secs.max(0.0) as u64;
-    match (s / 3600, s / 60 % 60) {
-        (0, 0) => format!("{s}s"),
-        (0, m) => format!("{m}m"),
-        (h, m) => format!("{h}h {m:02}m"),
-    }
-}
-
-/// How long the game has been running, and how much of that was in songs.
-fn draw_session(c: &mut Canvas, (running, playing): (f64, f64)) {
-    let (running, playing) = (time_text(running), time_text(playing));
-    let text = tr!(
-        "Running {running}   In songs {playing}",
-        "起動 {running}   プレイ {playing}",
-        "Запущено {running}   В песнях {playing}"; [] [running, playing]);
-    let (w, h) = (Canvas::text_width(7.0, &text), Canvas::text_height(7.0));
-    c.round_rect(
-        [18.0, 47.5],
-        [w + 8.0, h + 4.0],
-        3.0,
-        rgba(0x0b0b10, 0.6),
-        rgba(0x0b0b10, 0.0),
-        0.0,
-    );
-    c.text(22.0, 50.0, 7.0, rgba(0xc8c8d8, 1.0), &text);
 }
 
 /// A note `r` units in radius, its pixels a whole number of screen pixels: it grows in steps,
@@ -1800,14 +1734,6 @@ fn draw_footer(c: &mut Canvas, f: &Frame) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn times_read_at_a_glance() {
-        assert_eq!(super::time_text(45.9), "45s");
-        assert_eq!(super::time_text(12.0 * 60.0), "12m");
-        assert_eq!(super::time_text(3720.0), "1h 02m");
-        assert_eq!(super::time_text(-1.0), "0s");
-    }
-
     use super::*;
 
     /// `pixel_ring` as it was drawn when every cell took a hypot to place it.
@@ -2144,7 +2070,6 @@ mod tests {
             song: None,
             maps: 0,
             paused: false,
-            session: (0.0, 0.0),
             glitch: m.glitch,
             shifting,
             away: None,

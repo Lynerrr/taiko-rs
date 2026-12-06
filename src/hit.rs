@@ -119,6 +119,8 @@ pub enum Hit {
     JourneyLevelOpen,
     JourneyNext,
     JourneySave,
+    /// A tab of the results' right column (`ui::Tab::index`).
+    ResultsTab(u8),
     /// Journey's offer to a signed-out player: log in (false) or make an account (true).
     JourneyLogin(bool),
     /// Journey goes on offline, with the library only.
@@ -223,6 +225,8 @@ pub enum Hit {
     /// Song select's divider between the song list and the panel (dragged).
     SplitList,
     Overlay,
+    /// The moderation question's buttons: the action (true), or Cancel.
+    Confirm(bool),
     /// The leaderboard's tabs: local (false) or online (true).
     BoardTab(bool),
     /// Song select's right column: the tab with the preview.
@@ -249,10 +253,14 @@ pub enum Hit {
     SocialBack,
     SocialTab(crate::social::Tab),
     SocialRow(usize),
-    SocialAction(usize, crate::social::Action),
+    SocialAction(crate::social::Target, crate::social::Action),
     SocialNote(usize),
-    /// An admin takes this global chat line (its index) down.
-    SocialDeleteChat(usize),
+    /// An admin takes a global chat line down: the one said `at` (unix seconds) by the player
+    /// whose `social::name_id` is `from`.
+    SocialDeleteChat {
+        at: u64,
+        from: u64,
+    },
     /// A chat line naming a map set (`/np`): downloads it, or picks it in song select.
     ChatMap(u32),
     /// An invite's card in a conversation: join the mapping session (true), or decline it.

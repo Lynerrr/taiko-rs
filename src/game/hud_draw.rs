@@ -13,6 +13,7 @@ impl Play {
             && self.game.paused().is_none()
             && !self.game.mute_hits()
             && !self.view.watched
+            && !self.view.replaying
             && self.game.replay().is_none()
     }
 
@@ -56,12 +57,8 @@ impl Play {
             draw_scare(c, ((t - at) / SCARE_MS) as f32, t);
         }
 
-        if self.game.can_skip()
-            && self.game.paused().is_none()
-            && !self.game.mute_hits()
-            && !self.view.watched
-        {
-            if touch && self.game.replay().is_none() {
+        if self.show_intro_skip() {
+            if touch {
                 c.button(
                     w / 2.0 - 80.0,
                     321.0,
@@ -787,7 +784,7 @@ impl Play {
     }
 
     /// The hit error meter around (`cx`, `my`).
-    pub(super) fn draw_hit_error(&self, c: &mut Canvas, t: f64, cx: f32, my: f32) {
+    pub(crate) fn draw_hit_error(&self, c: &mut Canvas, t: f64, cx: f32, my: f32) {
         let scale = 150.0 / self.game.windows().miss as f32;
         let wnd = |ms: f64| ms as f32 * scale;
         c.round_rect(

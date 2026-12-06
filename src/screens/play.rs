@@ -4,6 +4,7 @@
 use super::results::{ResultsScreen, map_gives_pp, results_job, results_title, submit_score};
 use super::screen::{Frame, Key, Screen};
 use crate::*;
+use std::sync::mpsc::{self, Receiver};
 
 /// The Discord status line for a map played from Journey says so: loading, playing and its
 /// results read "Journey: ..." so friends see the session, not a lone map.
@@ -537,6 +538,7 @@ impl Screen for PlayScreen {
         // Offset advice is for live play (and its line would sit on the replay timeline).
         game.view.show_offset_hint =
             state.cfg.show_offset_hint && state.cfg.show_map_info && !watching;
+        game.view.replaying = watching;
         game.view.offset_key = state
             .cfg
             .hotkeys
@@ -640,19 +642,10 @@ impl Screen for PlayScreen {
             && !state.auto
             && game.replay().is_none()
             && state.editor_back.is_none()
-            && crate::clears::eligible(game.mods())
-            && let Some(lamp) = crate::clears::Lamp::of(
-                game.failed(),
-                game.stats().great,
-                game.stats().ok,
-                game.stats().miss,
-            )
         {
-            state
-                .select
-                .clears
-                .record(state.library[self.entry].hash(), lamp);
+            record_clear_lamp(state, self.entry);
         }
+        let game = state.play.as_deref_mut()?;
         if done && state.editor_back.is_some() {
             // A test play has no results: back to the editor.
             self.out.test_over = true;
@@ -748,36 +741,12 @@ impl Screen for PlayScreen {
                 results.job = Some(results_job(e.path.clone(), play, None, None));
                 None
             };
+            let mut submit_key = None;
             if game.record() {
-                let e = &state.library[self.entry];
-                let st = game.stats();
-                let replay = scores::Replay {
-                    version: scores::new_version(),
-                    map_hash: e.hash(),
-                    map_path: e.path.to_string_lossy().into_owned(),
-                    map_label: e.label(),
-                    player: state.cfg.mp_name.clone(),
-                    date: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                    rate: game.rate(),
-                    keep_pitch: state.cfg.rate_keep_pitch,
-                    anti_mash: true,
-                    mods: game.mods().list(),
-                    scroll_speed: game.scroll_speed(),
-                    score: st.score,
-                    accuracy: st.accuracy(),
-                    max_combo: st.max_combo,
-                    great: st.great,
-                    ok: st.ok,
-                    miss: st.miss,
-                    ur: st.unstable_rate(),
-                    inputs: game.take_inputs(),
-                    seed: game.seed(),
-                    timeline: game.take_timeline(),
-                };
                 if failed {
+                    let e = &state.library[self.entry];
+                    let replay =
+                        build_replay(&state.cfg.mp_name, state.cfg.rate_keep_pitch, e, game);
                     // Only until the next fail, unless the player keeps it: a failed play never
                     // ranks or goes online.
                     match scores::save_last_failed(&replay) {
@@ -788,127 +757,29 @@ impl Screen for PlayScreen {
                         Err(e) => eprintln!("couldn't save the failed play's replay: {e}"),
                     }
                 } else {
-                    let finished = replay.pp_play();
-                    let prepared = state
-                        .pp_prepared
-                        .wait()
-                        .flatten()
-                        .filter(|ready| ready.is_for(&finished));
-                    let pp = match prepared {
-                        Some(ready) => ready.breakdown(&finished).map(|b| b.pp),
-                        None => pp::play_pp(&e.path, &finished),
-                    };
-                    results.pp = pp.filter(|_| results.no_pp.is_none());
-                    if pp.is_none() && results.no_pp.is_none() {
-                        results.no_pp = Some("the map couldn't be rated");
-                    }
-                    // What the secret medals look for in a whole play.
-                    if self.from.is_none() && self.to.is_none() && !game.mods().unranked() {
-                        crate::ura::whole_play(&state.cfg, replay.accuracy);
-                    }
-                    // Whole plays go to the online leaderboards too, when logged in; TJA charts'
-                    // only to a server with TJA boards, else they stay on this computer.
-                    if self.from.is_none()
-                        && self.to.is_none()
-                        && !state.cfg.online_token.is_empty()
-                        && !game.mods().unranked()
-                        && (!e.is_tja() || state.tja_boards)
-                    {
-                        let m = &game.map().meta;
-                        let play = online::ScoreSubmit {
-                            map: net::MapInfo {
-                                hash: replay.map_hash,
-                                artist: m.artist.clone(),
-                                title: m.title.clone(),
-                                version: m.version.clone(),
-                                rate: replay.rate,
-                                from: None,
-                                set_id: e.set_id(),
-                                mods: replay.mods.clone(),
-                                multiverse: None,
-                                shapeshift: None,
-                                seed: (replay.seed != 0).then_some(replay.seed),
-                                defense: None,
-
-                                stats: None,
-                                host_mods: false,
-                                freestyle: false,
-                            },
-                            score: replay.score,
-                            accuracy: replay.accuracy,
-                            max_combo: replay.max_combo,
-                            great: replay.great,
-                            ok: replay.ok,
-                            miss: replay.miss,
-                            pp,
-                            date: replay.date,
-                            replay_version: replay.version,
-                            inputs: replay.inputs.clone(),
-                            rolls: Some(game.stats().roll_ticks),
-                            operation_key: None,
-                            tja: None,
-                            from_journey: state.journey.in_play,
-                            timeline: replay.timeline.clone(),
-                            play_mark: None,
-                            stars: None,
-                            pp_version: online::PP_VERSION,
-                            scroll_speed: Some(replay.scroll_speed),
-                            play_ms: Some(game.played_ms() as u64),
-                            md5: None,
-                            timing: {
-                                let (latency_ms, reported_latency_ms) = state
-                                    .audio
-                                    .as_ref()
-                                    .map(|a| a.latencies_ms())
-                                    .unwrap_or_default();
-                                Some(online::PlayTiming {
-                                    os: std::env::consts::OS.into(),
-                                    present: state.present.name().into(),
-                                    offset_ms: state.play_offset,
-                                    visual_lead_ms: frame.visual_offset - state.pace_shift_ms,
-                                    latency_ms,
-                                    reported_latency_ms,
-                                })
-                            },
-                        };
-                        state.submits.push(submit_score(
-                            state.cfg.online_server.clone(),
-                            state.cfg.online_token.clone(),
-                            state.cfg.online_user.clone(),
-                            play.fit(),
-                            e.path.clone(),
-                            replay.pp_play(),
-                            state.play_mark.take(),
-                        ));
-                        // Counted with the play itself.
-                        state.playing = None;
-                        results.total_due = true;
-                        state
-                            .online_boards
-                            .remove(&(replay.map_hash, game.mods().relax()));
-                    }
-                    match scores::save(&replay, pp) {
-                        Ok(row) => {
-                            results.replay = Some(row.file.clone());
-                            state.scores.push(row);
-                            let all = scores::top(
-                                &state.scores,
-                                replay.map_hash,
-                                usize::MAX,
-                                game.mods().relax(),
-                            );
-                            let rank = all
-                                .iter()
-                                .position(|r| r.date == replay.date && r.score == replay.score)
-                                .map(|p| p + 1);
-                            results.rank = rank.map(|r| (r, all.len()));
+                    let ranked_play =
+                        self.from.is_none() && self.to.is_none() && !game.mods().unranked();
+                    if let Some(settled) = settle_passed_play(
+                        state,
+                        self.entry,
+                        frame.visual_offset,
+                        state.journey.in_play,
+                        ranked_play,
+                    ) {
+                        results.pp = settled.pp.filter(|_| results.no_pp.is_none());
+                        if settled.pp.is_none() && results.no_pp.is_none() {
+                            results.no_pp = Some("the map couldn't be rated");
                         }
-                        Err(e) => eprintln!("couldn't save the replay: {e}"),
+                        results.total_due = settled.submit_key.is_some();
+                        submit_key = settled.submit_key;
+                        results.replay = settled.replay_file;
+                        results.rank = settled.rank;
                     }
                 }
             }
             // A marathon has no results: on to the next map.
             if marathon {
+                let game = state.play.as_deref()?;
                 let st = game.stats();
                 let item = state.journey.current().map(|q| q.item.clone());
                 let play = item.map(|item| crate::journey::MarathonPlay {
@@ -934,8 +805,285 @@ impl Screen for PlayScreen {
                 self.entry,
                 self.from,
                 self.to,
+                submit_key,
             ));
         }
         None
     }
+}
+
+/// Outcome of keeping and optionally submitting a passed play.
+pub(crate) struct SettledPlay {
+    pub(crate) pp: Option<f64>,
+    pub(crate) replay_file: Option<PathBuf>,
+    pub(crate) rank: Option<(usize, usize)>,
+    pub(crate) submit_key: Option<String>,
+}
+
+/// Starts background play-mark and pp preparation for an eligible play, or clears any stale ones.
+pub(crate) fn prepare_score_work(state: &mut State, entry: usize, game: &Play, eligible: bool) {
+    state.play_mark = (eligible
+        && state.play_marks
+        && !state.cfg.online_token.is_empty()
+        && entry < state.library.len())
+    .then(|| {
+        request_play_mark(
+            state.cfg.online_server.clone(),
+            state.cfg.online_token.clone(),
+            state.library[entry].hash(),
+            game.rate(),
+        )
+    });
+    let mods = game.mods();
+    state.pp_prepared = if eligible && pp::gives_pp(mods) && entry < state.library.len() {
+        let path = state.library[entry].path.clone();
+        let play = pp::Play {
+            great: 0,
+            ok: 0,
+            miss: 0,
+            max_combo: 0,
+            rate: game.rate(),
+            mods,
+            scroll_speed: game.scroll_speed(),
+            seed: game.seed(),
+            half: game.half(),
+        };
+        Job::spawn_below_normal(move || pp::prepare(&path, &play))
+    } else {
+        Job::idle()
+    };
+}
+
+/// None when the server didn't answer with one.
+fn request_play_mark(
+    server: String,
+    token: String,
+    map: u64,
+    rate: f64,
+) -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mark = match online::call(&server, online::Request::PlayMark { token, map, rate }) {
+            Ok(online::Reply::PlayMark { mark }) => Some(mark),
+            _ => None,
+        };
+        let _ = tx.send(mark);
+    });
+    rx
+}
+
+/// Records the clear lamp for `State::play` on `entry` when its mods are clear-eligible.
+pub(crate) fn record_clear_lamp(state: &mut State, entry: usize) {
+    let Some(game) = state.play.as_deref() else {
+        return;
+    };
+    let Some(e) = state.library.get(entry) else {
+        return;
+    };
+    if crate::clears::eligible(game.mods())
+        && let Some(lamp) = crate::clears::Lamp::of(
+            game.failed(),
+            game.stats().great,
+            game.stats().ok,
+            game.stats().miss,
+        )
+    {
+        state.select.clears.record(e.hash(), lamp);
+    }
+}
+
+fn build_replay(player: &str, keep_pitch: bool, e: &Entry, game: &mut Game) -> scores::Replay {
+    let st = game.stats();
+    scores::Replay {
+        version: scores::new_version(),
+        map_hash: e.hash(),
+        map_path: e.path.to_string_lossy().into_owned(),
+        map_label: e.label(),
+        player: player.to_string(),
+        date: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        rate: game.rate(),
+        keep_pitch,
+        anti_mash: true,
+        mods: game.mods().list(),
+        scroll_speed: game.scroll_speed(),
+        score: st.score,
+        accuracy: st.accuracy(),
+        max_combo: st.max_combo,
+        great: st.great,
+        ok: st.ok,
+        miss: st.miss,
+        ur: st.unstable_rate(),
+        inputs: game.take_inputs(),
+        seed: game.seed(),
+        timeline: game.take_timeline(),
+    }
+}
+
+/// Saves a passed play's local replay, calculates its pp, and submits it online when ranked and
+/// logged in.
+pub(crate) fn settle_passed_play(
+    state: &mut State,
+    entry: usize,
+    visual_offset: f64,
+    from_journey: bool,
+    ranked_play: bool,
+) -> Option<SettledPlay> {
+    let player = state.cfg.mp_name.clone();
+    let keep_pitch = state.cfg.rate_keep_pitch;
+    let (path, set_id, is_tja, replay, artist, title, version, roll_ticks, played_ms, game_mods) = {
+        let e = state.library.get(entry)?;
+        let game = state.play.as_deref_mut()?;
+        let replay = build_replay(&player, keep_pitch, e, game);
+        let m = &game.map().meta;
+        (
+            e.path.clone(),
+            e.set_id(),
+            e.is_tja(),
+            replay,
+            m.artist.clone(),
+            m.title.clone(),
+            m.version.clone(),
+            game.stats().roll_ticks,
+            game.played_ms() as u64,
+            game.mods(),
+        )
+    };
+    let finished = replay.pp_play();
+    let prepared = state
+        .pp_prepared
+        .wait()
+        .flatten()
+        .filter(|ready| ready.is_for(&finished));
+    let pp = match prepared {
+        Some(ready) => ready.breakdown(&finished).map(|b| b.pp),
+        None => pp::play_pp(&path, &finished),
+    };
+    if ranked_play {
+        crate::ura::whole_play(&state.cfg, replay.accuracy);
+    }
+    // Whole plays go to the online leaderboards too, when logged in; TJA charts'
+    // only to a server with TJA boards, else they stay on this computer.
+    let submitted =
+        ranked_play && !state.cfg.online_token.is_empty() && (!is_tja || state.tja_boards);
+    let submit_key = if submitted {
+        let key = score_outbox::new_key();
+        let mut waiting_mark = state.play_mark.take();
+        let play_mark = match waiting_mark.as_ref().map(Receiver::try_recv) {
+            Some(Ok(mark)) => {
+                waiting_mark = None;
+                mark
+            }
+            _ => None,
+        };
+        let play = online::ScoreSubmit {
+            map: net::MapInfo {
+                hash: replay.map_hash,
+                artist,
+                title,
+                version,
+                rate: replay.rate,
+                from: None,
+                set_id,
+                mods: replay.mods.clone(),
+                multiverse: None,
+                shapeshift: None,
+                seed: (replay.seed != 0).then_some(replay.seed),
+                defense: None,
+                stats: None,
+                host_mods: false,
+                freestyle: false,
+            },
+            score: replay.score,
+            accuracy: replay.accuracy,
+            max_combo: replay.max_combo,
+            great: replay.great,
+            ok: replay.ok,
+            miss: replay.miss,
+            pp,
+            date: replay.date,
+            replay_version: replay.version,
+            inputs: replay.inputs.clone(),
+            rolls: Some(roll_ticks),
+            operation_key: Some(key.clone()),
+            tja: None,
+            from_journey,
+            timeline: replay.timeline.clone(),
+            play_mark,
+            stars: None,
+            pp_version: online::PP_VERSION,
+            scroll_speed: Some(replay.scroll_speed),
+            play_ms: Some(played_ms),
+            md5: None,
+            timing: {
+                let (latency_ms, reported_latency_ms) = state
+                    .audio
+                    .as_ref()
+                    .map(|a| a.latencies_ms())
+                    .unwrap_or_default();
+                let pace = if state.cfg.vsync_compensation && state.present == PresentChoice::Fifo {
+                    state.pace_shift_ms
+                } else {
+                    0.0
+                };
+                Some(online::PlayTiming {
+                    os: std::env::consts::OS.into(),
+                    present: state.present.name().into(),
+                    offset_ms: state.play_offset,
+                    visual_lead_ms: visual_offset - pace,
+                    latency_ms,
+                    reported_latency_ms,
+                })
+            },
+        };
+        let unsent = score_outbox::Unsent {
+            server: state.cfg.online_server.clone(),
+            player: state.cfg.online_user.clone(),
+            queued: score_outbox::unix_now(),
+            play: play.fit(),
+            prepare_from: Some(path.into_os_string()),
+        };
+        state.score_outbox.push(unsent.clone());
+        state.submits.push(submit_score(
+            unsent,
+            state.cfg.online_token.clone(),
+            waiting_mark,
+            false,
+        ));
+        // Counted with the play itself.
+        state.playing = None;
+        state
+            .online_boards
+            .remove(&(replay.map_hash, game_mods.relax()));
+        Some(key)
+    } else {
+        state.play_mark = None;
+        None
+    };
+    let mut replay_file = None;
+    let mut rank = None;
+    match scores::save(&replay, pp) {
+        Ok(row) => {
+            let file = row.file.clone();
+            state.scores.push(row);
+            let all = scores::top(
+                &state.scores,
+                replay.map_hash,
+                usize::MAX,
+                game_mods.relax(),
+            );
+            let pos = all.iter().position(|r| r.file == file).map(|p| p + 1);
+            rank = pos.map(|r| (r, all.len()));
+            replay_file = Some(file);
+        }
+        Err(e) => eprintln!("couldn't save the replay: {e}"),
+    }
+    Some(SettledPlay {
+        pp,
+        replay_file,
+        rank,
+        submit_key,
+    })
 }
