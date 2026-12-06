@@ -93,6 +93,12 @@ fn extract_osk(path: &Path) -> Result<PathBuf, String> {
             [only] if only.is_dir() => only,
             _ => &tmp,
         };
+        if dest.exists() {
+            return Err(format!(
+                "{} already exists and is not a folder",
+                dest.display()
+            ));
+        }
         std::fs::rename(root, &dest).map_err(|e| e.to_string())?;
         Ok(dest)
     })();
