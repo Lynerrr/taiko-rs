@@ -915,7 +915,7 @@
 "analysing maps {done} / {total}" = "正在分析谱面 {done} / {total}"
 "and {more} more" = "以及另外 {more} 人"
 "and {more} more medals" = "以及另外 {more} 枚勋章"
-"arrows choose   Space change (Shift back)   E own colours   S save preset   [ ] presets   R shuffle   Esc back" = "方向键选择   空格更改（Shift 返回）   E 自选颜色   S 保存预设   [ ] 切换预设   R 随机   Esc 返回"
+"arrows choose   Space change (Shift back)   - / + fields   E own colours   S save preset   [ ] presets   R shuffle   Esc back" = "方向键选择   空格更改（Shift 返回）   - / + 轨道数   E 自选颜色   S 保存预设   [ ] 切换预设   R 随机   Esc 返回"
 "arrows choose   Space pick   Shift + Left/Right move a shape   D defaults   Tab next tab   Esc back" = "方向键选择   空格确定   Shift + 左/右键移动形状   D 恢复默认   Tab 切换标签   Esc 返回"
 "arrows move  Enter pick  Esc close" = "方向键移动  Enter 选择  Esc 关闭"
 "arrows move  Enter pick  Esc or Ctrl+S close" = "方向键移动  Enter 选择  Esc 或 Ctrl+S 关闭"

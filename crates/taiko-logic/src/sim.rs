@@ -708,6 +708,8 @@ pub struct Game {
     /// Multiverse's universes when the play brought its own (a lobby host's); None: the
     /// player's, as they set them up.
     universes: Option<[Universe; multiverse::COUNT]>,
+    /// Multiverse's active playfield count override (2..=8); None uses the client setting.
+    universe_count: Option<usize>,
     /// A branching chart's branches as played (see `branches`).
     branches: Option<branches::BranchRun>,
 }
@@ -1105,6 +1107,30 @@ pub fn parked(f: usize) -> (f32, f32) {
     )
 }
 
+/// Home orbit anchor `(left_frac, mid_y, lean)` for playfield `f` when `count` fields are active.
+/// Matches `HOMES[f]` identically at `count == FIELD_COUNT`.
+pub fn home_for(f: usize, count: usize) -> (f32, f32, f32) {
+    let count = multiverse::clamp_count(count);
+    if count == FIELD_COUNT {
+        return HOMES[f];
+    }
+    let slot = (f * (FIELD_COUNT - 1) + (count - 1) / 2) / (count - 1);
+    let y = 140.0 + (350.0 - 140.0) * (f as f32 / (count - 1) as f32);
+    (HOMES[slot].0, y, HOMES[slot].2)
+}
+
+/// Parked position `(left_frac, y)` for playfield `f` when `count` fields are active.
+/// At `count < FIELD_COUNT`, fields spread evenly across `140..=350` so switches span the screen
+/// and at least one field is always >= 80 units away vertically.
+pub fn parked_for(f: usize, count: usize) -> (f32, f32) {
+    let count = multiverse::clamp_count(count);
+    if count == FIELD_COUNT {
+        return parked(f);
+    }
+    let (left, mid, _) = home_for(f, count);
+    (left.min(0.97 - FIELD_W), mid.clamp(140.0, 350.0))
+}
+
 /// Whether Random makes the note at `time` a don.
 pub(crate) fn random_don(time: f64, seed: u64) -> bool {
     let salt = if seed == 0 {
@@ -1364,6 +1390,7 @@ impl Game {
             log: None,
             shape_order,
             universes: None,
+            universe_count: None,
             defense: None,
             branches: None,
         };
@@ -1398,6 +1425,11 @@ impl Game {
             self.shapeshift = s;
             self.shape_order = shape_order(&self.map, self.mods, s);
         }
+    }
+
+    /// Overrides the active Multiverse playfield count (`2..=8`) for this play.
+    pub fn set_universe_count(&mut self, count: Option<usize>) {
+        self.universe_count = count.map(multiverse::clamp_count);
     }
 
     /// Plays this map as one of a Defense team (`team` in turn order, we're `me`): the notes of

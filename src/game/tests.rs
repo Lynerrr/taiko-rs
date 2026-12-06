@@ -1256,6 +1256,63 @@ fn multiverse_calls_the_next_playfield_and_moves_the_focus_on_bars() {
     assert!(at(3950.0)[next].grow > 1.0 && (done[next].grow - 1.0).abs() < 1e-6);
 }
 
+#[test]
+fn multiverse_fewer_fields_balances_switches_spacing_and_draw_count() {
+    let base = kiai_game("MV");
+
+    for count in multiverse::MIN_COUNT..=multiverse::COUNT {
+        let mut g = kiai_game("MV").game;
+        g.set_universe_count(Some(count));
+        let mut play = Play::new(g);
+        let sw = &play.view.focus_switches;
+        assert!(!sw.is_empty(), "count={count} must produce focus switches");
+        let mut cur = multiverse::first_focus(count);
+        for s in sw {
+            assert!(s.field < count, "switch field {} >= count {count}", s.field);
+            assert_ne!(
+                s.field, cur,
+                "consecutive switch must pick a different field"
+            );
+            assert!(
+                (parked_for(s.field, count).1 - parked_for(cur, count).1).abs() >= 80.0,
+                "count={count}: fields {cur} and {} too close",
+                s.field
+            );
+            cur = s.field;
+        }
+        // Fewer fields accelerate switches relative to the 8-field baseline.
+        if count <= 5 {
+            assert!(
+                sw.len() > base.view.focus_switches.len(),
+                "count={count} should switch more often than 8 fields ({} vs {})",
+                sw.len(),
+                base.view.focus_switches.len()
+            );
+        }
+        // Verify drawing works cleanly at every field count.
+        let mut c = Canvas::default();
+        c.clear(853.3);
+        play.draw_playfield(&mut c, 1.0);
+        assert!(!c.shapes.is_empty());
+    }
+
+    // 2 fields draws significantly fewer shapes than 8 fields.
+    let mut g2 = kiai_game("MV").game;
+    g2.set_universe_count(Some(2));
+    let mut p2 = Play::new(g2);
+    let mut c2 = Canvas::default();
+    c2.clear(853.3);
+    p2.draw_playfield(&mut c2, 1.0);
+
+    let mut g8 = kiai_game("MV").game;
+    g8.set_universe_count(Some(8));
+    let mut p8 = Play::new(g8);
+    let mut c8 = Canvas::default();
+    c8.clear(853.3);
+    p8.draw_playfield(&mut c8, 1.0);
+    assert!(c2.shapes.len() < c8.shapes.len());
+}
+
 /// `TAIKO_MOD_SHOTS=<dir>`: a few frames of every mod as PNGs (drawn on the CPU), to look at.
 #[test]
 fn mod_shots() {

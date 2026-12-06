@@ -230,11 +230,13 @@ impl State {
             }
         }
         if let Some(setup) = &self.universe_setup {
+            let count = multiverse::clamp_count(self.cfg.multiverse_count);
             setup.draw(
                 canvas,
                 &self.cfg.universes,
+                count,
                 &self.cfg.universe_presets,
-                game::FIRST_FOCUS,
+                multiverse::first_focus(count),
             );
         }
         if let Some(setup) = &self.shapeshift_setup {
