@@ -208,3 +208,75 @@ fn menu_notes_turn_into_garland_and_preserve_stray_gold_note() {
     assert!(gold_plain.at.is_some());
     assert_eq!(gold_garland.at, gold_plain.at);
 }
+
+#[test]
+fn pressing_play_detaches_santa_hat_and_drops_it_downward() {
+    use crate::hit::Canvas;
+    use crate::menu::{Frame, Menu};
+    use crate::render::{self, Theme};
+    use crate::season::Season;
+
+    render::set_frame_theme(Some(Theme {
+        animations: true,
+        season: Season::NewYear,
+        ..Theme::default()
+    }));
+
+    let mut menu = Menu::new();
+    let mut eggs = crate::eggs::MenuEggs::new(1);
+    let f = Frame {
+        maps: 10,
+        song: None,
+        paused: false,
+        beat: None,
+        kiai: false,
+        ghosts: None,
+        lane_dim: 1.0,
+        glitch: true,
+        shifting: false,
+        away: None,
+    };
+
+    // Draw one frame so the hat sits on the Play note and records its starting anchor.
+    let mut c0 = Canvas::default();
+    c0.clear(853.3);
+    c0.dt_ms = 16.0;
+    menu.draw(&mut c0, &f, &mut eggs);
+
+    // Hit Play: detaches the hat.
+    menu.hit();
+
+    let mut f_away = f;
+    f_away.away = Some(crate::menu::Item::Play);
+    f_away.shifting = true;
+
+    let mut c_early = Canvas::default();
+    c_early.clear(853.3);
+    c_early.dt_ms = 50.0;
+    menu.draw(&mut c_early, &f_away, &mut eggs);
+
+    let mut c_late = Canvas::default();
+    c_late.clear(853.3);
+    c_late.dt_ms = 450.0;
+    menu.draw(&mut c_late, &f_away, &mut eggs);
+
+    render::set_frame_theme(None);
+
+    // Both frames render the falling hat; the later frame has rotated shapes further down.
+    let max_y_early = c_early
+        .shapes
+        .iter()
+        .filter(|s| s.angle.abs() > 0.01)
+        .map(|s| s.center[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y_late = c_late
+        .shapes
+        .iter()
+        .filter(|s| s.angle.abs() > 0.01)
+        .map(|s| s.center[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_y_late > max_y_early + 40.0,
+        "expected falling Santa hat to drop downward (early={max_y_early}, late={max_y_late})"
+    );
+}
