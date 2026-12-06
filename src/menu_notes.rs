@@ -375,7 +375,7 @@ pub fn draw(
             .partition_point(|n| n.time < view.time - ms * PAST as f64);
         // Furthest first, so the nearer ones lie on top.
         let until = from + view.notes[from..].partition_point(|n| n.time <= view.time + ms);
-        for (offset, note) in view.notes[from..until].iter().enumerate().rev() {
+        for note in view.notes[from..until].iter().rev() {
             let along = ((note.time - view.time) / ms) as f32;
             let [x, y] = route_point(route, along, secs, width, swell);
             if gold.note == Some((k, note.time)) {
@@ -388,9 +388,9 @@ pub fn draw(
             let ends = ((along + PAST) / PAST)
                 .min((1.0 - along) * 8.0)
                 .clamp(0.0, 1.0);
+            let col = crate::season::garland_bulb_colour(universe.don(), universe.kat(), note.kat);
             let r = route.r * if note.big { 1.45 } else { 1.0 } + kick * 1.5;
             if garland {
-                let col = crate::season::garland_bulb_colour(k, note.kat, note.big, from + offset);
                 crate::season::draw_garland_bulb(
                     c,
                     x,
@@ -402,11 +402,6 @@ pub fn draw(
                     kick,
                 );
             } else {
-                let col = if note.kat {
-                    universe.kat()
-                } else {
-                    universe.don()
-                };
                 crate::game::shaped_note(
                     c,
                     universe.shape,
@@ -570,17 +565,12 @@ pub fn draw_more(c: &mut Canvas, view: &View, clock: f32, shift: usize, crowd: C
             let ends = ((along + PAST) / PAST)
                 .min((1.0 - along) * 8.0)
                 .clamp(0.0, 1.0);
+            let col = crate::season::garland_bulb_colour(universe.don(), universe.kat(), note.kat);
             let r = route.r * if note.big { 1.45 } else { 1.0 } + crowd.kick * 1.5;
             let a = route.alpha * MORE_ALPHA * bright * ends;
             if garland {
-                let col = crate::season::garland_bulb_colour(k + 3, note.kat, note.big, start + n);
                 crate::season::draw_garland_bulb(c, x, y, r, col, a * 1.35, crowd.kiai, crowd.kick);
             } else {
-                let col = if note.kat {
-                    universe.kat()
-                } else {
-                    universe.don()
-                };
                 crate::game::shaped_note(c, universe.shape, x, y, r, col, a);
             }
         }

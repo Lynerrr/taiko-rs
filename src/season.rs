@@ -246,7 +246,7 @@ pub fn draw_santa_hat(
 }
 
 /// Number of procedural pixel snowflakes in the fixed-size pool (zero heap allocations).
-const SNOW_COUNT: usize = 72;
+const SNOW_COUNT: usize = 110;
 
 /// Draws multi-layer falling pixel snow across the screen behind UI panels.
 ///
@@ -260,51 +260,58 @@ pub fn draw_snow(c: &mut Canvas, clock_ms: f32, kiai: f32, alpha: f32) {
     let secs = if animated { clock_ms / 1000.0 } else { 0.0 };
     let w = c.width + 24.0;
     let h = render::VIRTUAL_HEIGHT + 24.0;
-    let unit = art_pixel_size(1.0);
-    let kiai_lift = if animated { 1.0 + kiai * 0.35 } else { 1.0 };
+    let unit = art_pixel_size(1.5);
+    let kiai_lift = if animated { 1.0 + kiai * 0.25 } else { 1.0 };
 
     for i in 0..SNOW_COUNT {
         let h1 = hash_u32(i as u32 ^ 0x51a7_9c3d);
         let h2 = hash_u32(i as u32 ^ 0x9e37_79b9);
         let h3 = hash_u32(i as u32 ^ 0x2c1b_3c6d);
 
-        // 3 depth layers: 0 = far 1px dot, 1 = mid 2px square, 2 = near 3px pixel cross.
+        // 3 depth layers: 0 = far 1.5u pixel, 1 = mid 2.5u pixel, 2 = near pixel-art snowflake cross.
         let layer = i % 3;
         let base_x = (h1 as f32 / u32::MAX as f32) * w;
         let base_y = (h2 as f32 / u32::MAX as f32) * h;
         let phase = (h3 as f32 / u32::MAX as f32) * std::f32::consts::TAU;
 
         let (speed_y, sway_amp, sway_freq, base_alpha) = match layer {
-            0 => (12.0, 6.0, 0.45, 0.16),
-            1 => (22.0, 11.0, 0.65, 0.25),
-            _ => (34.0, 16.0, 0.85, 0.36),
+            0 => (14.0, 6.0, 0.45, 0.34),
+            1 => (24.0, 11.0, 0.65, 0.56),
+            _ => (36.0, 16.0, 0.85, 0.78),
         };
 
         let y = (base_y + secs * speed_y).rem_euclid(h) - 12.0;
-        let wind = secs * (3.0 + layer as f32 * 2.5);
+        let wind = secs * (3.5 + layer as f32 * 2.5);
         let sway = (secs * sway_freq + phase).sin() * sway_amp;
         let x = (base_x + wind + sway).rem_euclid(w) - 12.0;
 
         let twinkle = if animated {
-            0.82 + 0.18 * (secs * (1.8 + layer as f32 * 0.5) + phase).sin()
+            0.84 + 0.16 * (secs * (1.8 + layer as f32 * 0.5) + phase).sin()
         } else {
             1.0
         };
-        let a = (base_alpha * twinkle * kiai_lift * alpha).clamp(0.0, 0.75);
+        let a = (base_alpha * twinkle * kiai_lift * alpha).clamp(0.0, 0.92);
         let col = if layer == 2 && (h3 & 3) == 0 {
-            // Occasional icy-cyan sparkle flake.
-            rgba(0xd9f2ff, a)
+            rgba(0xd6f2ff, a)
         } else {
-            rgba(0xf2f6ff, a)
+            rgba(0xf6f9ff, a)
         };
 
         let [sx, sy] = snap_art_position([x, y]);
         match layer {
             0 => c.rect(sx, sy, unit, unit, col),
-            1 => c.rect(sx, sy, unit * 2.0, unit * 2.0, col),
+            1 => c.rect(sx, sy, unit * 1.7, unit * 1.7, col),
             _ => {
-                // Crisp 3x3 pixel-art snowflake cross (centre + 4 arms).
-                let u = unit * 1.5;
+                // Crisp pixel-art snowflake cross with subtle soft halo so it reads over any bg.
+                let u = unit * 1.25;
+                c.circle(
+                    sx + u * 0.5,
+                    sy + u * 0.5,
+                    u * 2.4,
+                    rgba(0xd9f0ff, a * 0.16),
+                    [0.0; 4],
+                    0.0,
+                );
                 c.rect(sx - u, sy, u * 3.0, u, col);
                 c.rect(sx, sy - u, u, u * 3.0, col);
             }
@@ -312,19 +319,10 @@ pub fn draw_snow(c: &mut Canvas, clock_ms: f32, kiai: f32, alpha: f32) {
     }
 }
 
-/// Festive bulb palette for the background `menu_notes` fairy-light garland:
-/// warm gold, festive red, ice cyan, and winter emerald.
-const GARLAND_COLOURS: [u32; 4] = [0xffd34d, 0xff5447, 0x45d3f0, 0x52e088];
-
-/// Picks a festive bulb colour for a `menu_notes` ghost note on `route_index`.
-pub fn garland_bulb_colour(route_index: usize, kat: bool, big: bool, note_index: usize) -> u32 {
-    if big {
-        // Big notes shine in warm gold or bright festive red/cyan depending on don/kat.
-        if kat { 0x6ce5ff } else { 0xffd34d }
-    } else {
-        let idx = (route_index + note_index + usize::from(kat)) % GARLAND_COLOURS.len();
-        GARLAND_COLOURS[idx]
-    }
+/// Picks a fairy-light bulb colour directly from the note's Don/Kat colour so the garland keeps
+/// the beatmap's real Don/Kat pattern readable instead of cycling random colours.
+pub fn garland_bulb_colour(don: u32, kat_col: u32, kat: bool) -> u32 {
+    if kat { kat_col } else { don }
 }
 
 /// Draws one segment of the dark fairy-light garland wire between `a` and `b`.
