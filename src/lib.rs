@@ -17174,11 +17174,16 @@ impl State {
                 self.browse.menu = None;
             }
             Hit::DlRow(i) if i == self.browse.cursor => {
+                self.browse.note_interaction();
                 self.download_key(KeyCode::Enter, None, window)
             }
-            Hit::DlRow(i) => self.browse.cursor = i,
+            Hit::DlRow(i) => {
+                self.browse.cursor = i;
+                self.browse.note_interaction();
+            }
             Hit::DlGet(i) => {
                 self.browse.cursor = i;
+                self.browse.note_interaction();
                 self.download_key(KeyCode::Enter, None, window);
             }
             Hit::SongHeader(row) => self.click(Hit::SongRow(row), window),

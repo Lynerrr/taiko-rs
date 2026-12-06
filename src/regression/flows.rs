@@ -2409,11 +2409,17 @@ fn the_download_tab_can_hide_the_installed_maps() {
     let ids = |s: &State| s.browse.results.iter().map(|r| r.id).collect::<Vec<_>>();
     assert_eq!(ids(&s), [1, 3], "the installed set is left out");
     assert_eq!(s.browse.cursor, 1, "the selection stays on set 3");
-    // Set 3 downloaded from the list: it stays there.
+    // Set 3 downloaded from the list: it briefly shows "installed", slides out, and collapses away.
     s.installed_sets = Some([2, 3].into());
     now += Duration::from_millis(16);
     frame(&mut s, now);
-    assert_eq!(ids(&s), [1, 3]);
+    assert_eq!(ids(&s), [1, 3], "set 3 stays briefly while animating out");
+    for _ in 0..70 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    assert_eq!(ids(&s), [1], "set 3 leaves the list once its exit finishes");
+    assert_eq!(s.browse.cursor, 0);
     // The config keeps the switch.
     let text = s.cfg.to_text();
     assert!(text.contains("download_hide_installed = true"), "{text}");
