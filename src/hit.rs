@@ -229,6 +229,8 @@ pub enum Hit {
     Confirm(bool),
     /// The leaderboard's tabs: local (false) or online (true).
     BoardTab(bool),
+    /// Toggle filtering the map leaderboard to the currently selected mods.
+    BoardModFilter,
     /// Song select's right column: the tab with the preview.
     PreviewTab,
     /// Opens the selected map's page in the browser.

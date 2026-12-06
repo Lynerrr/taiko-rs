@@ -611,6 +611,8 @@ struct State {
     total_follow: Option<(String, bool, Instant)>,
     /// The song select leaderboard shows the server's scores, not the local ones.
     board_online: bool,
+    /// When on, the map leaderboard shows only scores matching the currently selected mods.
+    board_mod_filter: bool,
     /// The right column's body in the main menu's look shows the preview (its Preview tab), not
     /// the leaderboard. Kept from map to map; on again each time song select is come to.
     column_preview: bool,
@@ -659,7 +661,7 @@ struct State {
     /// The leaderboard's rows scrolled past, for which map and tab (a new one starts at the
     /// top), how far it goes, and where its rows were drawn (for the wheel).
     board_scroll: usize,
-    board_for: (u64, bool, bool),
+    board_for: (u64, bool, bool, Option<mods::Mods>),
     board_max: usize,
     board_rect: Option<[f32; 4]>,
     /// Screen units to one of song select's own (it lays itself out in a space of its own
@@ -16802,6 +16804,10 @@ impl State {
             Hit::BoardTab(online) => {
                 self.board_online = online;
                 self.column_preview = false;
+            }
+            Hit::BoardModFilter => {
+                self.board_mod_filter = !self.board_mod_filter;
+                self.board_scroll = 0;
             }
             Hit::PreviewTab => self.column_preview = true,
             Hit::BoardPage => self.mob.flip_board(),

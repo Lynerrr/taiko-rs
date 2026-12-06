@@ -16,10 +16,56 @@ fn score_video_width() -> f32 {
 /// Where a leaderboard's rows start under its buttons.
 pub(crate) const BOARD_HEAD: f32 = 28.0;
 
+/// Short label for the active mod filter chip (`NM` when no mods are selected).
+pub(crate) fn mod_filter_label(mods: mods::Mods) -> String {
+    if mods.is_empty() {
+        "NM".to_string()
+    } else {
+        mods.list().concat()
+    }
+}
+
+/// Parses a score row's mod string (either comma-separated `"HD,HR"` or concatenated `"HDHR"`).
+pub(crate) fn parse_row_mods(s: &str) -> mods::Mods {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return mods::Mods::NONE;
+    }
+    if trimmed.contains([',', ' ', '+']) || trimmed.len() <= 2 {
+        return mods::Mods::parse(trimmed);
+    }
+    if trimmed.is_ascii() && trimmed.len().is_multiple_of(2) {
+        let mut joined = String::with_capacity(trimmed.len() + trimmed.len() / 2);
+        for (i, chunk) in trimmed.as_bytes().chunks(2).enumerate() {
+            if i > 0 {
+                joined.push(',');
+            }
+            if let Ok(part) = std::str::from_utf8(chunk) {
+                joined.push_str(part);
+            }
+        }
+        return mods::Mods::parse(&joined);
+    }
+    mods::Mods::parse(trimmed)
+}
+
+/// Whether a score's mod string matches the active leaderboard mod filter (`None` = show all).
+pub(crate) fn matches_mod_filter(row_mods: &str, filter: Option<mods::Mods>) -> bool {
+    filter.is_none_or(|want| parse_row_mods(row_mods) == want)
+}
+
 /// The leaderboard's Local / Online buttons from `x`, and the way back to the preview and the
 /// map's website ending at `right`;
 /// returns the free span between them, for a hint.
-fn board_tabs(c: &mut Canvas, x: f32, y: f32, online: bool, relax: bool, right: f32) -> [f32; 2] {
+fn board_tabs(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    online: bool,
+    relax: bool,
+    mod_filter: Option<mods::Mods>,
+    right: f32,
+) -> [f32; 2] {
     let mut tx = x;
     for (label, on) in [
         (tr!("Local", "ローカル", "Локально"), false),
@@ -79,6 +125,21 @@ fn board_tabs(c: &mut Canvas, x: f32, y: f32, online: bool, relax: bool, right: 
         hit::Hit::BoardWebsite,
         false,
     );
+    let mod_label = mod_filter.map_or_else(|| "Mods".to_string(), mod_filter_label);
+    let mw = (Canvas::text_width(7.0, &mod_label) + 16.0).min((right - tw - tx - 14.0).max(0.0));
+    if mw >= 36.0 {
+        c.button(
+            tx,
+            y,
+            mw,
+            20.0,
+            &Canvas::fit(7.0, mw - 10.0, &mod_label),
+            7.0,
+            hit::Hit::BoardModFilter,
+            mod_filter.is_some(),
+        );
+        tx += mw + 6.0;
+    }
     [tx + 4.0, right - tw - 10.0]
 }
 
@@ -101,8 +162,9 @@ pub(crate) fn draw_online_leaderboard(
     fits: usize,
     first: usize,
     relax: bool,
+    mod_filter: Option<mods::Mods>,
 ) {
-    let [free, free_end] = board_tabs(c, x, y, true, relax, x + w);
+    let [free, free_end] = board_tabs(c, x, y, true, relax, mod_filter, x + w);
     let note = match board {
         None => Some(tr!("loading...", "読み込み中...", "загрузка...").to_string()),
         Some(Err(e)) => Some(
@@ -281,6 +343,7 @@ pub(crate) fn draw_column_tabs(
     [x, y, w, h]: [f32; 4],
     tab: ColumnTab,
     relax: bool,
+    mod_filter: Option<mods::Mods>,
 ) {
     use crate::style::ink;
     let (ty, th) = (y + (h - 18.0) / 2.0, 18.0);
@@ -301,7 +364,7 @@ pub(crate) fn draw_column_tabs(
             hit::Hit::BoardTab(true),
         ),
     ];
-    let tx = crate::style::tab_row(c, [x + SECTION_INSET, y, h], SECTION_TAB_GAP, &tabs);
+    let mut tx = crate::style::tab_row(c, [x + SECTION_INSET, y, h], SECTION_TAB_GAP, &tabs);
     // With Relax on, the boards are its scores, which count apart.
     if relax && tab != ColumnTab::Preview {
         let label = "RELAX";
@@ -315,9 +378,43 @@ pub(crate) fn draw_column_tabs(
             ink,
             label,
         );
+        tx += tw + 8.0;
     }
     // The map's website at the right.
     let label = tr!("Website", "ウェブ", "Сайт");
+    let ww = Canvas::text_width(6.5, label) + 12.0;
+    let web_x = x + w - SECTION_INSET - ww;
+    // Mod filter chip on Local / Online tabs: toggles filtering to the currently selected mods.
+    if tab != ColumnTab::Preview {
+        let m_label = mod_filter.map_or_else(|| "Mods".to_string(), mod_filter_label);
+        let max_mw = (web_x - tx - 10.0).max(0.0);
+        let mw = (Canvas::text_width(6.0, &m_label) + 12.0).min(max_mw);
+        if mw >= 28.0 {
+            let mx = tx + 4.0;
+            let on = mod_filter.is_some();
+            let hover = c.hovered(mx, ty + 2.0, mw, th - 4.0);
+            let col = if on {
+                accent()
+            } else if hover {
+                0x8a8aa0
+            } else {
+                0x5a5a70
+            };
+            crate::style::badge(c, [mx, ty + 2.0, mw, th - 4.0], col);
+            c.text_centered(
+                mx + mw / 2.0,
+                Canvas::text_y_mid(ty + th / 2.0, 6.0),
+                6.0,
+                if on {
+                    rgba(0xffffff, 1.0)
+                } else {
+                    rgba(0xffffff, if hover { 0.9 } else { 0.65 })
+                },
+                &Canvas::fit(6.0, mw - 6.0, &m_label),
+            );
+            c.hit(mx, ty, mw, th, hit::Hit::BoardModFilter);
+        }
+    }
     let ww = Canvas::text_width(6.0, label) + 16.0;
     let wx = x + w - SECTION_INSET - ww;
     let hover = c.hovered(wx, ty, ww, th);
@@ -742,15 +839,21 @@ pub(crate) fn draw_leaderboard(
     first: usize,
     total: usize,
     relax: bool,
+    mod_filter: Option<mods::Mods>,
 ) {
-    let [free, free_end] = board_tabs(c, x, y, false, relax, x + w);
+    let [free, free_end] = board_tabs(c, x, y, false, relax, mod_filter, x + w);
     if rows.is_empty() {
-        let none = tr!(
-            "No plays yet: finish one to set a score.",
-            "まだありません - プレイを終えると記録されます",
-            "пока нет - доиграйте карту"
-        );
-        board_note(c, x, y, w, none);
+        let none = if let Some(m) = mod_filter {
+            format!("No plays with {} yet.", mod_filter_label(m))
+        } else {
+            tr!(
+                "No plays yet: finish one to set a score.",
+                "まだありません - プレイを終えると記録されます",
+                "пока нет - доиграйте карту"
+            )
+            .to_string()
+        };
+        board_note(c, x, y, w, &none);
         return;
     }
     let room = free_end - free;
@@ -931,5 +1034,26 @@ mod tests {
             "the video button under the pointer"
         );
         assert!(shows(&c, "+HD,HR"), "the mods still");
+    }
+
+    #[test]
+    fn mod_filter_matches_normalized_mod_combinations_and_nm() {
+        assert_eq!(mod_filter_label(mods::Mods::NONE), "NM");
+        assert_eq!(mod_filter_label(mods::Mods::parse("HD,HR")), "HRHD");
+
+        assert!(matches_mod_filter("HDHR", None));
+        assert!(matches_mod_filter("", None));
+
+        // NM matches only nomod plays.
+        assert!(matches_mod_filter("", Some(mods::Mods::NONE)));
+        assert!(!matches_mod_filter("HD", Some(mods::Mods::NONE)));
+
+        // Mod order and separators in the row string do not matter.
+        let hdhr = Some(mods::Mods::parse("HD,HR"));
+        assert!(matches_mod_filter("HDHR", hdhr));
+        assert!(matches_mod_filter("HRHD", hdhr));
+        assert!(matches_mod_filter("HD,HR", hdhr));
+        assert!(!matches_mod_filter("HD", hdhr));
+        assert!(!matches_mod_filter("HDDT", hdhr));
     }
 }
