@@ -121,6 +121,8 @@ pub enum Hit {
     JourneyLevelOpen,
     JourneyNext,
     JourneySave,
+    /// A tab of the results' right column (`ui::Tab::index`).
+    ResultsTab(u8),
     /// Journey's offer to a signed-out player: log in (false) or make an account (true).
     JourneyLogin(bool),
     /// Journey goes on offline, with the library only.

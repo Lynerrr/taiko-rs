@@ -1688,7 +1688,7 @@ impl Preview {
         let (banner_h, look) = if split {
             (SPLIT_BANNER_H, SPLIT_BANNER)
         } else {
-            (BANNER_H, (BANNER_WHOLE, BANNER_PLATE))
+            (BANNER_H, BANNER_LOOK)
         };
         self.draw_banner(c, e, [x, y, w, banner_h], look);
         // A song picked on its own comes in a part at a time, from the title down (`enter`).
@@ -3212,6 +3212,8 @@ const BLOCK_GAP: f32 = 8.0;
 const PREVIEW_GAP: f32 = 10.0;
 /// How far down the banner's picture stays whole before fading out.
 const BANNER_WHOLE: f32 = 0.45;
+/// The short banner's look (`banner`): how much of the picture shows whole, and its plate.
+pub(crate) const BANNER_LOOK: (f32, (f32, f32)) = (BANNER_WHOLE, BANNER_PLATE);
 /// Split (song select's right column), the banner's height, its look (how far down the picture
 /// stays whole; the plate at its left and its right) and the room under its text. Tall enough
 /// for the picture to show on 720, the text down at its foot over the picture fading out into

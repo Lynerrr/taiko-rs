@@ -148,9 +148,7 @@ mod list_layout_tests;
 
 mod classic;
 mod results;
-#[cfg(test)]
-pub use results::RESULTS_SCROLL;
-pub use results::{Detail, Opened, Results, Total};
+pub use results::{Detail, Head, Opened, Results, Tab, Total};
 pub mod lens;
 pub use lens::{Facets, Filters, LensItem, LensUi, Order, Source, Tabs, Token, course_colour};
 

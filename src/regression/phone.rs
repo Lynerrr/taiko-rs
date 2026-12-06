@@ -124,9 +124,10 @@ fn phone_results() {
     r.pp = Some(123.4);
     s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
     assert_snapshot("phone-results", &shot(&mut s, &mut now));
-    // Logged in, liked: the vote's panel right of the stats, the rows a thumb can hit.
+    // Logged in, liked: the vote is a tab of the right column, its rows ones a thumb can hit.
     let mut r = ui::Results::new(s.library[0].label(), stats, game::Windows::new(5.0));
     r.shown = now - Duration::from_secs(10);
+    r.tab = Some(ui::Tab::Rate);
     r.vote_on = Some(crate::online::PlayedMap {
         hash: s.library[0].hash(),
         name: s.library[0].label(),

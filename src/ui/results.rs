@@ -1,7 +1,13 @@
-//! The results screen as drawn: the score and its numbers, the pp breakdown and the vote on
-//! the map, and what the screen works out in the background.
+//! The results screen as drawn: the map in a header as song select shows it, then cards for the
+//! score, the judgements with the timing and the hands, and the pp breakdown with the vote on the
+//! map, all on one screen in song select's own space; and what the screen works out in the
+//! background.
+
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use super::*;
+use crate::style::{self, Surface, ink, text};
 
 /// What a results screen works out in the background: a leaderboard score's whole stats (its
 /// replay played through), the pp breakdown, and an online score's replay.
@@ -33,8 +39,58 @@ pub struct Opened {
     pub online: bool,
 }
 
+/// The map played as song select's details show it, for the header (the screen fills it in
+/// each frame while the map is in the library).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Head {
+    pub title: String,
+    pub artist: String,
+    pub version: String,
+    pub creator: String,
+    /// A TJA course's level, shown in place of the stars.
+    pub level: Option<f32>,
+    pub stars: Option<f32>,
+    /// Its status on osu! or here (label, colour), as song select's badge.
+    pub status: Option<(&'static str, u32)>,
+    /// One of the player's favourites (song select's heart).
+    pub liked: bool,
+    pub picture: Option<std::path::PathBuf>,
+}
+
+/// What the right column shows. On 16:9 and wider it holds only the pp breakdown with no row of
+/// tabs; narrower, the timing and the hands move into it, and on a phone the vote too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Performance,
+    Timing,
+    Rate,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::Performance, Tab::Timing, Tab::Rate];
+
+    /// Its place in `Tab::ALL` (what `Hit::ResultsTab` carries).
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_index(i: u8) -> Tab {
+        Self::ALL.get(usize::from(i)).copied().unwrap_or_default()
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Performance => tr!("Performance", "パフォーマンス", "PP"),
+            Tab::Timing => tr!("Timing", "タイミング", "Тайминг"),
+            Tab::Rate => tr!("Rate", "評価", "Оценка"),
+        }
+    }
+}
+
 pub struct Results {
     pub shown: std::time::Instant,
+    /// The map's name as one line: the header's when the map has left the library.
     pub title: String,
     pub stats: Stats,
     pub windows: Windows,
@@ -67,9 +123,6 @@ pub struct Results {
     /// What the play did to the player's online pp total, and whether the server is yet to say.
     pub total: Option<Total>,
     pub total_due: bool,
-    /// How far the page is scrolled down (toward the pp), and where it's going.
-    pub scroll: f32,
-    pub scroll_to: f32,
     /// The mods played with, and the speed when it isn't theirs (DT / HT show as mods).
     pub mods: crate::mods::Mods,
     pub rate: Option<f64>,
@@ -83,12 +136,213 @@ pub struct Results {
     /// Active Journey session: swaps the bottom action row to Next map / Save / Journey.
     pub journey: bool,
     pub journey_save: bool,
+    /// The map has left the library: nothing to play again (Enter goes back to song select).
+    pub gone: bool,
+    /// The map for the header (None: it has left the library; `title` stands in).
+    pub head: Option<Head>,
+    /// The part of the map practised ("1:23 - 2:40"), a badge in the header.
+    pub part: Option<String>,
+    /// Journey's Non-stop counting down to the next map: how far it has gone (0 to 1) and the
+    /// whole seconds left.
+    pub nonstop: Option<(f32, u32)>,
+    /// The right column's tab the player picked (narrow screens and phones show the others);
+    /// None: the breakdown, or the timing when there's no pp to break down.
+    pub tab: Option<Tab>,
+    /// The tabs drawn last frame, for Tab to step through (none on a wide screen).
+    tabs_shown: Cell<[Option<Tab>; 3]>,
+    /// When the header's picture was first drawn (it fades in from then).
+    banner_seen: Cell<Option<Instant>>,
 }
 
-/// How far down the results scroll: the pp start a screen below them.
-pub const RESULTS_SCROLL: f32 = 456.0;
-/// The bottom of what scrolls (the buttons stay put under it).
-const RESULTS_VIEW: f32 = 416.0;
+/// Margins of the screen in song select's space: left as its list's, right clear of the friends
+/// tab; the room between two cards and inside one.
+const LEFT: f32 = 24.0;
+const RIGHT: f32 = 36.0;
+const GAP: f32 = 12.0;
+const PAD: f32 = 16.0;
+/// The header: its top (under the fps readout and the profile pill) and height; on a phone,
+/// one line under the phone's top bar.
+const HEAD_TOP: f32 = 44.0;
+const HEAD_H: f32 = 96.0;
+const PHONE_BAR: f32 = 72.0;
+const PHONE_HEAD_H: f32 = 48.0;
+/// The row of buttons at the foot: song select's lane of actions; on a phone, blocks a thumb
+/// can hit (44 of the screen's 480 units).
+const FOOT_H: f32 = crate::ui::FOOT_ROW_H;
+const FOOT_INSET: f32 = crate::ui::FOOT_ROW_INSET;
+const PHONE_BUTTON_H: f32 = 66.0;
+/// Below this width to height the cards go into two columns, the right one with tabs (4:3, 5:4).
+const NARROW_ASPECT: f32 = 1.45;
+/// The share of the lane the main button takes, and the least it gets on a crowded one.
+const MAIN_SHARE: f32 = 0.16;
+const MAIN_MIN_W: f32 = 90.0;
+/// Room for Non-stop's countdown line between the cards and the buttons.
+const COUNTDOWN_ROOM: f32 = 18.0;
+/// Text sizes beyond the shared ones: a judgement's count, the accuracy, the score, the letter
+/// and the pp in the breakdown.
+const COUNT: f32 = 20.0;
+const ACCURACY: f32 = 40.0;
+const SCORE: f32 = 18.0;
+const LETTER: f32 = 112.0;
+const PP: f32 = 34.0;
+/// The judgements' colours.
+const GREAT: u32 = 0xFFD34D;
+const OK: u32 = 0x86E05A;
+const MISS: u32 = 0xFF4B4B;
+const PP_INK: u32 = 0xff8ad8;
+/// A line of caption-over-value cells (the timing's), and the room between sections of a card.
+const LINE_H: f32 = 30.0;
+const SECTION: f32 = 12.0;
+/// The tabs' band at the top of the right column.
+const TABS_H: f32 = 30.0;
+const PHONE_TABS_H: f32 = 66.0;
+
+/// How the screen is laid out for its shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// Three columns: the score, the judgements with the timing and hands, the pp and the vote.
+    Wide,
+    /// Two: the score over the judgements, and the rest behind tabs with the vote under them.
+    Narrow,
+    /// Two as narrow, the vote a tab too, everything big enough for a thumb.
+    Phone,
+}
+
+/// Where everything goes, in the space's units.
+struct Layout {
+    form: Form,
+    head: [f32; 4],
+    /// Wide: the score's, the middle and the right column; else the left and the right.
+    cols: [[f32; 4]; 3],
+    /// The buttons' row: their left, top, the row's width and the buttons' height.
+    foot: [f32; 4],
+}
+
+impl Layout {
+    fn new(w: f32, h: f32, phone: bool, countdown: bool) -> Layout {
+        let (x0, cw) = (LEFT, (w - LEFT - RIGHT).max(1.0));
+        let (head, foot) = if phone {
+            let y = PHONE_BAR + GAP;
+            let foot_y = h - 8.0 - PHONE_BUTTON_H;
+            ([x0, y, cw, PHONE_HEAD_H], [x0, foot_y, cw, PHONE_BUTTON_H])
+        } else {
+            let foot_y = h - 22.0 - FOOT_H + FOOT_INSET;
+            (
+                [x0, HEAD_TOP, cw, HEAD_H],
+                [x0, foot_y, cw, FOOT_H - 2.0 * FOOT_INSET],
+            )
+        };
+        let top = head[1] + head[3] + GAP;
+        let bottom = foot[1] - GAP - if countdown { COUNTDOWN_ROOM } else { 0.0 };
+        let ch = (bottom - top).max(1.0);
+        let form = if phone {
+            Form::Phone
+        } else if w / h >= NARROW_ASPECT {
+            Form::Wide
+        } else {
+            Form::Narrow
+        };
+        let mut cols = [[0.0; 4]; 3];
+        let shares: &[f32] = if form == Form::Wide {
+            &[0.30, 0.36, 0.34]
+        } else {
+            &[0.45, 0.55]
+        };
+        let room = cw - GAP * (shares.len() - 1) as f32;
+        let mut x = x0;
+        for (k, share) in shares.iter().enumerate() {
+            let w = (room * share).floor();
+            // The last column ends exactly at the margin.
+            let w = if k + 1 == shares.len() {
+                x0 + cw - x
+            } else {
+                w
+            };
+            cols[k] = [x, top, w, ch];
+            x += w + GAP;
+        }
+        Layout {
+            form,
+            head,
+            cols,
+            foot,
+        }
+    }
+}
+
+fn line(size: f32) -> f32 {
+    Canvas::text_height(size)
+}
+
+/// `text` as an all-capitals section caption at `[x, y]` (its top).
+fn caption(c: &mut Canvas, x: f32, y: f32, label: &str) -> f32 {
+    let size = text::CAPTION;
+    c.text(
+        x,
+        Canvas::text_y_at(y, size),
+        size,
+        rgba(ink::CAPTION, 1.0),
+        &label.to_uppercase(),
+    )
+}
+
+/// A line of cells across `[x, y, w]`, each a caption over its value (None: being worked out, a
+/// skeleton in its place), `LINE_H` tall.
+fn cells(c: &mut Canvas, [x, y, w]: [f32; 3], items: &[(&str, Option<String>)]) {
+    let cell = w / items.len().max(1) as f32;
+    let vy = y + line(text::CAPTION) + 4.0;
+    for (k, (name, value)) in items.iter().enumerate() {
+        let cx = x + k as f32 * cell;
+        let room = (cell - 8.0).max(0.0);
+        let name = Canvas::fit(text::CAPTION, room, &name.to_uppercase());
+        c.text(
+            cx,
+            Canvas::text_y_at(y, text::CAPTION),
+            text::CAPTION,
+            rgba(ink::CAPTION, 1.0),
+            &name,
+        );
+        match value {
+            Some(v) => {
+                let v = Canvas::fit(text::HEADING, room, v);
+                c.text(
+                    cx,
+                    Canvas::text_y_at(vy, text::HEADING),
+                    text::HEADING,
+                    rgba(ink::PRIMARY, 1.0),
+                    &v,
+                );
+            }
+            None => {
+                let vh = line(text::HEADING);
+                style::skeleton(c, [cx, vy, room.min(48.0), vh], 2.0);
+            }
+        }
+    }
+}
+
+/// A thin bar across `[x, y, w, h]`, `f` of it filled in `col` over the lifted surface.
+fn meter(c: &mut Canvas, [x, y, w, h]: [f32; 4], f: f32, col: u32) {
+    c.round_rect(
+        [x, y],
+        [w, h],
+        h / 2.0,
+        style::surface_fill(Surface::Lifted),
+        rgba(0, 0.0),
+        0.0,
+    );
+    let f = f.clamp(0.0, 1.0);
+    if f > 0.0 {
+        c.round_rect(
+            [x, y],
+            [(w * f).max(h), h],
+            h / 2.0,
+            rgba(col, 1.0),
+            rgba(0, 0.0),
+            0.0,
+        );
+    }
+}
 
 impl Results {
     /// Says `vote` about the map, or takes it back when it's what was said already: the map
@@ -125,8 +379,6 @@ impl Results {
             replay_error: None,
             total: None,
             total_due: false,
-            scroll: 0.0,
-            scroll_to: 0.0,
             mods: crate::mods::Mods::NONE,
             rate: None,
             seed: None,
@@ -135,9 +387,15 @@ impl Results {
             voted_at: None,
             journey: false,
             journey_save: false,
+            gone: false,
+            head: None,
+            part: None,
+            nonstop: None,
+            tab: None,
+            tabs_shown: Cell::new([None; 3]),
+            banner_seen: Cell::new(None),
         }
     }
-
     /// Takes in what the background work found.
     pub fn poll(&mut self) {
         let Some(rx) = &self.job else { return };
@@ -195,373 +453,1197 @@ impl Results {
         self.rate = ((rate - 1.0).abs() > 1e-6 && mods.rate_override().is_none()).then_some(rate);
     }
 
-    /// Scrolls all the way down to the pp (`down`) or back up to the results: there's no
-    /// stopping in between.
-    pub fn scroll(&mut self, down: bool) {
-        self.scroll_to = if down { RESULTS_SCROLL } else { 0.0 };
+    /// The letter the play gets: F when it failed.
+    fn grade(&self) -> &'static str {
+        if self.failed {
+            "F"
+        } else {
+            let s = &self.stats;
+            crate::online::grade(s.great, s.ok, s.miss, s.accuracy())
+        }
     }
 
-    /// Slides the page there, quickly.
-    pub fn animate(&mut self, dt_ms: f32) {
-        crate::render::approach(&mut self.scroll, self.scroll_to, dt_ms, 30.0);
+    /// The next tab of those drawn (Tab), round to the first.
+    pub fn next_tab(&mut self) {
+        let shown: Vec<Tab> = self.tabs_shown.get().into_iter().flatten().collect();
+        if shown.is_empty() {
+            return;
+        }
+        let k = shown.iter().position(|&t| t == self.tab_in(&shown));
+        self.tab = Some(shown[k.map_or(0, |k| (k + 1) % shown.len())]);
+    }
+
+    /// The tab the right column shows of `shown`: the one picked, else the breakdown unless
+    /// there's no pp to break down.
+    fn tab_in(&self, shown: &[Tab]) -> Tab {
+        match self.tab {
+            Some(t) if shown.contains(&t) => t,
+            _ if self.breakdown.is_none()
+                && self.pp.is_none()
+                && self.job.is_none()
+                && shown.contains(&Tab::Timing) =>
+            {
+                Tab::Timing
+            }
+            _ => shown[0],
+        }
+    }
+
+    /// Hit errors and the like still being read from the replay: a skeleton where they go.
+    fn reading(&self) -> bool {
+        self.partial && self.job.is_some()
+    }
+
+    /// A value the replay tells (unknown on a leaderboard score until it's played through):
+    /// None while it's being read, "-" when it can't be.
+    fn known(&self, value: impl FnOnce() -> String) -> Option<String> {
+        if self.reading() {
+            None
+        } else if self.partial {
+            Some("-".into())
+        } else {
+            Some(value())
+        }
     }
 
     pub fn draw(&self, c: &mut Canvas) {
-        let w = c.width;
-        let cx = w / 2.0;
-        // The page scrolls under the buttons: the results, and a screen below them the pp.
-        let page = c.shapes.len();
-        let size = Canvas::fit_size(12.0, 9.0, w - 48.0, &self.title);
-        // Above the friends chip (top right, from y 41).
-        c.text_centered(
-            cx,
-            24.0 + (12.0 - size) / 2.0,
-            size,
-            rgba(0x9a9ab0, 1.0),
-            &Canvas::fit(size, w - 48.0, &self.title),
-        );
-        let s = &self.stats;
-        let acc = s.accuracy() * 100.0;
-        let grade = crate::online::grade(s.great, s.ok, s.miss, s.accuracy());
-        // A failed play gets F, and says so.
-        let grade = if self.failed { "F" } else { grade };
+        // The map's picture calmed as on song select, under everything.
+        style::ground(c, 1.0);
+        let phone = crate::mobile::active();
+        let h = crate::render::ui_space_height(1.0);
+        // As song select: at most twice as wide as tall, in the middle of a wider screen; a
+        // phone uses all of its width.
+        let max_w = if phone { f32::INFINITY } else { 2.0 * h };
+        let space = c.begin_space_in(h, crate::render::TextSizes::UI, max_w);
+        let l = Layout::new(c.width, c.height, phone, self.nonstop.is_some());
         let count = progress(self.shown, 700.0);
-        let pop = progress(self.shown + std::time::Duration::from_millis(450), 300.0);
-        if pop > 0.0 {
-            let size = 70.0 * (1.6 - 0.6 * pop);
-            let col = crate::style::role::grade(grade);
-            c.text_centered(cx, 80.0 + (70.0 - size) / 2.0, size, rgba(col, pop), grade);
+        let enter = |c: &mut Canvas, start: usize, k: u32| {
+            let since = self.shown + Duration::from_millis(60 * u64::from(k));
+            let p =
+                style::motion::entrance(since, style::motion::CONTENT_MS, style::motion::out_quint);
+            if p < 1.0 {
+                c.transform_since(start, [0.0, 0.0], 1.0, 0.0, 12.0 * (1.0 - p));
+                c.fade_since(start, p, 1.0);
+            }
+        };
+        let start = c.shapes.len();
+        self.draw_head(c, l.head, l.form == Form::Phone);
+        enter(c, start, 0);
+        let mut tabs = [None; 3];
+        match l.form {
+            Form::Wide => {
+                let [score, middle, right] = l.cols;
+                let start = c.shapes.len();
+                style::cold_panel(c, score);
+                self.draw_score(c, score, count, false);
+                enter(c, start, 1);
+                let start = c.shapes.len();
+                style::cold_panel(c, middle);
+                self.draw_middle(c, middle);
+                enter(c, start, 2);
+                let start = c.shapes.len();
+                style::cold_panel(c, right);
+                self.draw_right(c, right, &[Tab::Performance], count, false);
+                enter(c, start, 3);
+            }
+            Form::Narrow | Form::Phone => {
+                let [left, right, _] = l.cols;
+                let start = c.shapes.len();
+                style::cold_panel(c, left);
+                let hands_left = self.draw_score(c, left, count, true);
+                enter(c, start, 1);
+                let start = c.shapes.len();
+                style::cold_panel(c, right);
+                let shown: &[Tab] = match (l.form, self.vote_on.is_some()) {
+                    (Form::Phone, true) => &[Tab::Performance, Tab::Timing, Tab::Rate],
+                    _ => &[Tab::Performance, Tab::Timing],
+                };
+                for (slot, &tab) in tabs.iter_mut().zip(shown) {
+                    *slot = Some(tab);
+                }
+                self.draw_right(c, right, shown, count, !hands_left);
+                enter(c, start, 2);
+            }
         }
-        self.draw_mods(c, cx, 44.0);
+        self.tabs_shown.set(tabs);
+        self.draw_foot(c, l.foot, l.form == Form::Phone);
+        if let Some((_, secs)) = self.nonstop {
+            let line = tr!(
+                "Next map in {secs}...   Enter: now   Esc: stop",
+                "{secs}秒後に次の譜面...   Enter: 今すぐ   Esc: 止める",
+                "Следующая карта через {secs}...   Enter: сейчас   Esc: стоп";
+                [] [secs]
+            );
+            let y = l.foot[1] - GAP / 2.0 - COUNTDOWN_ROOM / 2.0;
+            c.text_centered(
+                c.width / 2.0,
+                Canvas::text_y_mid(y, text::BODY),
+                text::BODY,
+                rgba(0x22d4c0, 1.0),
+                &line,
+            );
+        }
+        c.end_space(space);
+    }
+
+    /// The map at the top as song select's details show it: its picture behind the title and the
+    /// artist, the difficulty and who mapped it, its status, the heart and its stars; with the
+    /// play's mods, its speed and the part practised as badges. On a phone, all on one line.
+    fn draw_head(&self, c: &mut Canvas, rect: [f32; 4], phone: bool) {
+        let [x, y, w, h] = rect;
+        style::cold_panel(c, rect);
+        if let Some(picture) = self.head.as_ref().and_then(|m| m.picture.as_deref()) {
+            let since = self.banner_seen.get();
+            let a = match since {
+                Some(t) => progress(t, style::motion::CONTENT_MS),
+                None if crate::render::animations() => 0.0,
+                None => 1.0,
+            };
+            let drawn = crate::preview::banner(c, picture, rect, crate::preview::BANNER_LOOK, a);
+            if drawn && since.is_none() {
+                self.banner_seen.set(Some(crate::render::frame_now()));
+            }
+        }
+        let (lx, rx) = (x + PAD, x + w - PAD);
+        // The play's badges: failed first, the mods, the speed, the part practised.
+        let mut chips: Vec<(String, u32)> = Vec::new();
+        if self.failed {
+            chips.push((tr!("FAILED", "失敗", "ПРОВАЛ").to_string(), 0xEB452C));
+        }
+        chips.extend(
+            self.mods
+                .iter()
+                .map(|m| (m.acronym().to_string(), style::mod_colour(m))),
+        );
+        if let Some(rate) = self.rate {
+            chips.push((format!("{rate:.2}x"), ink::SECONDARY));
+        }
+        if let (Some(part), true) = (&self.part, self.head.is_some()) {
+            chips.push((part.clone(), 0x22d4c0));
+        }
+        let chips: Vec<(&str, u32)> = chips.iter().map(|(l, col)| (l.as_str(), *col)).collect();
+        // A phone draws small text at the font's own size at its half resolution: its badges are
+        // as tall as the difficulty's, to hold it.
+        let (bsize, bh) = if phone {
+            (text::BODY, 18.0)
+        } else {
+            (text::CAPTION, style::BADGE_ROW_H)
+        };
+        // The badges ending at `right` along `top`, within `room`: their width.
+        let badges_to = |c: &mut Canvas, right: f32, top: f32, room: f32| {
+            let start = c.shapes.len();
+            let bw = style::badge_row_in(c, [0.0, top], &chips, room, usize::MAX, [bsize, bh]);
+            c.transform_since(start, [0.0, 0.0], 1.0, right - bw, 0.0);
+            bw
+        };
+        let Some(m) = &self.head else {
+            // The map has left the library: its name as it was, the badges under it.
+            let size = text::HEADING;
+            let title = Canvas::fit(size, w - 2.0 * PAD, &self.title);
+            let ty = if phone { y + h / 2.0 } else { y + 24.0 };
+            c.text(
+                lx,
+                Canvas::text_y_mid(ty, size),
+                size,
+                rgba(ink::PRIMARY, 1.0),
+                &title,
+            );
+            if !phone {
+                style::badge_row(
+                    c,
+                    [lx, y + h - PAD - style::BADGE_ROW_H],
+                    &chips,
+                    w - 2.0 * PAD,
+                    usize::MAX,
+                );
+            }
+            return;
+        };
+        // At the right: the stars, the status and the heart, right to left.
+        let mid = if phone {
+            y + h / 2.0
+        } else {
+            y + PAD + line(text::TITLE) / 2.0
+        };
+        let mut right = rx;
+        // As big as song select's, its box holding the text at half resolution too.
+        let chip = text::HEADING;
+        right -= style::star_chip(c, right, mid - chip / 2.0, chip, m.level, m.stars) + 8.0;
+        if let Some((label, col)) = m.status.filter(|s| !s.0.is_empty()) {
+            let cw = Canvas::text_width(bsize, label) + 12.0;
+            right -= cw;
+            style::badge(c, [right, mid - bh / 2.0, cw, bh], col);
+            let ink = rgba(style::badge_ink(col), 1.0);
+            c.text_centered(
+                right + cw / 2.0,
+                Canvas::text_y_mid(mid, bsize),
+                bsize,
+                ink,
+                label,
+            );
+            right -= 8.0;
+        }
+        if m.liked {
+            right -= 16.0;
+            crate::player::draw_heart(c, right + 3.5, mid - 4.0, 1.0, 0xff5fa2);
+            right -= 6.0;
+        }
+        let rating = style::role::rating(m.level, m.stars);
+        let diff = |c: &mut Canvas, at: f32, top: f32, room: f32| -> f32 {
+            let name = Canvas::fit(text::BODY, (room - 16.0).max(0.0), &m.version);
+            if name.is_empty() {
+                return 0.0;
+            }
+            let cw = Canvas::text_width(text::BODY, &name) + 16.0;
+            style::badge(c, [at, top, cw, 18.0], rating);
+            let ink = rgba(style::badge_ink(rating), 1.0);
+            c.text(
+                at + 8.0,
+                Canvas::text_y_mid(top + 9.0, text::BODY),
+                text::BODY,
+                ink,
+                &name,
+            );
+            cw
+        };
+        if phone {
+            // One line: the badges left of the stars, the title and its difficulty before them.
+            let bw = badges_to(c, right, mid - bh / 2.0, (right - lx) * 0.4);
+            if bw > 0.0 {
+                right -= bw + 10.0;
+            }
+            let room = (right - lx).max(0.0);
+            let size = text::HEADING;
+            let title = Canvas::fit(size, room * 0.6, &m.title);
+            let tw = c.text(
+                lx,
+                Canvas::text_y_mid(mid, size),
+                size,
+                rgba(ink::PRIMARY, 1.0),
+                &title,
+            );
+            let at = lx + tw + 10.0;
+            diff(c, at, mid - 9.0, (right - at).max(0.0));
+            return;
+        }
+        let room = (right - 12.0 - lx).max(0.0);
+        let size = Canvas::fit_size(text::TITLE, text::HEADING, room, &m.title);
+        let title = Canvas::fit(size, room, &m.title);
+        c.text(
+            lx,
+            Canvas::text_y_mid(mid, size),
+            size,
+            rgba(ink::PRIMARY, 1.0),
+            &title,
+        );
+        let ay = mid + line(text::TITLE) / 2.0 + 6.0;
+        let artist = Canvas::fit(text::HEADING, w - 2.0 * PAD, &m.artist);
+        c.text(
+            lx,
+            Canvas::text_y_at(ay, text::HEADING),
+            text::HEADING,
+            rgba(ink::SECONDARY, 1.0),
+            &artist,
+        );
+        // The foot's row: the difficulty and its mapper at the left, the badges at the right.
+        let row = y + h - PAD - 18.0;
+        let bw = badges_to(c, rx, row + (18.0 - bh) / 2.0, (w - 2.0 * PAD) * 0.45);
+        let room = (rx - bw - 16.0 - lx).max(0.0);
+        let cw = diff(c, lx, row, room * 0.6);
+        let mx = lx + cw + if cw > 0.0 { 10.0 } else { 0.0 };
+        if !m.creator.trim().is_empty() && rx - bw - 16.0 - mx > 40.0 {
+            let ty = Canvas::text_y_mid(row + 9.0, text::BODY);
+            let by = tr!("by ", "譜面: ", "маппер: ");
+            let byw = c.text(mx, ty, text::BODY, rgba(ink::CAPTION, 1.0), by);
+            let name = Canvas::fit(text::BODY, (rx - bw - 16.0 - mx - byw).max(0.0), &m.creator);
+            c.text(mx + byw, ty, text::BODY, rgba(ink::PRIMARY, 1.0), &name);
+        }
+    }
+
+    /// The letter on a tile of its colour in `rect`, its corners bracketed (brighter on the beat);
+    /// in a kiai it splits red and cyan as the main menu's titles do.
+    fn draw_letter(&self, c: &mut Canvas, rect: [f32; 4], size: f32) {
+        let [x, y, w, h] = rect;
+        let grade = self.grade();
+        let col = style::role::grade(grade);
+        c.round_rect(
+            [x, y],
+            [w, h],
+            style::radius::CARD,
+            rgba(crate::menu::tint(col, 0x000000, 0.86), 0.9),
+            rgba(0, 0.0),
+            0.0,
+        );
+        style::brackets_in(c, rect, 1.0, col);
+        let pop = progress(self.shown + Duration::from_millis(450), 300.0);
+        if pop <= 0.0 {
+            return;
+        }
+        let start = c.shapes.len();
+        let size = size * (1.25 - 0.25 * pop);
+        let (cx, ty) = (x + w / 2.0, Canvas::text_y_mid(y + h / 2.0, size));
+        let lw = Canvas::text_width(size, grade);
+        // SS in don and kat colours either side, as song select's lists show it.
+        if grade == "SS" {
+            let notes = crate::game::note_colours();
+            c.text(cx - lw / 2.0 - 2.0, ty, size, rgba(notes.don(), 1.0), grade);
+            c.text(cx - lw / 2.0 + 2.0, ty, size, rgba(notes.kat(), 1.0), grade);
+        }
+        style::glitch_text(c, cx - lw / 2.0, ty, size, col, grade, style::kiai() * 3.0);
+        c.fade_since(start, pop, 1.0);
+    }
+
+    /// What's said under the score: whose score it is, the replay's state or the play's place
+    /// among this map's scores, and the Random seed. Each in its colour.
+    fn notes(&self) -> Vec<(String, u32)> {
+        let mut notes = Vec::new();
+        if let Some(o) = &self.opened {
+            let (player, age) = (&o.player, crate::scores::age(o.date));
+            let line = if o.online {
+                tr!("online score by {player}, {age} ago", "{player} のオンラインスコア ({age}前)", "онлайн-результат {player}, {age} назад"; [] [player, age])
+            } else {
+                tr!("local score by {player}, {age} ago", "{player} のローカルスコア ({age}前)", "локальный результат {player}, {age} назад"; [] [player, age])
+            };
+            notes.push((line, ink::SECONDARY));
+        }
+        if let Some(e) = &self.replay_error {
+            notes.push((
+                tr!("no replay: {e}", "リプレイなし: {e}", "нет повтора: {e}"; [] [e]),
+                0xEB452C,
+            ));
+        } else if self.opened.as_ref().is_some_and(|o| o.online) && self.replay.is_none() {
+            let line = tr!(
+                "getting the replay...",
+                "リプレイを取得中...",
+                "загружаю повтор..."
+            );
+            notes.push((line.to_string(), 0x4fb4ff));
+        } else if let Some(who) = &self.watched {
+            notes.push((
+                tr!("replay of {who}", "{who} のリプレイ", "повтор {who}"; [] [who]),
+                0x4fb4ff,
+            ));
+        } else if let Some((rank, of)) = self.rank {
+            notes.push((
+                tr!("#{rank} of {of} local scores on this map", "この譜面のローカルスコア {of} 件中 #{rank}", "#{rank} из {of} локальных результатов на карте"; [] [rank, of]),
+                GREAT,
+            ));
+        }
         if self.mods.has(crate::mods::Mod::Random)
             && let Some(seed) = self.seed
         {
-            c.text_centered(
-                cx,
-                66.0,
-                7.0,
-                rgba(0x9a9ab0, 1.0),
-                &format!("Random seed: {seed}"),
-            );
-        }
-        c.text_centered(
-            cx,
-            170.0,
-            28.0,
-            rgba(0xffffff, 1.0),
-            &format!("{:.2}%", acc * count as f64),
-        );
-        c.text_centered(
-            cx,
-            212.0,
-            16.0,
-            rgba(0xc8c8d8, 1.0),
-            &format!("{:08}", (s.score as f64 * count as f64) as u64),
-        );
-        if let Some(pp) = self.pp {
-            c.text_centered(
-                cx,
-                236.0,
-                10.0,
-                rgba(0xff8ad8, 1.0),
-                &format!("{:.0} pp", pp * count as f64),
-            );
-        }
-
-        let lines = [
-            (0xFFD34D, format!("GREAT  {}", s.great)),
-            (0x86E05A, format!("OK     {}", s.ok)),
-            (0xFF4B4B, format!("MISS   {}", s.miss)),
-            (0xffffff, format!("MAX COMBO  {}", s.max_combo)),
-        ];
-        for (i, (col, text)) in lines.iter().enumerate() {
-            c.text(
-                cx - 170.0,
-                260.0 + i as f32 * 24.0,
-                12.0,
-                rgba(*col, 1.0),
-                text,
-            );
-        }
-        let right = if self.partial {
-            [
-                "UR      -".to_string(),
-                "MEAN    -".into(),
-                "DRUMROLL -".into(),
-                "BIG x2  -".into(),
-            ]
-        } else {
-            [
-                format!("UR      {:.1}", s.unstable_rate()),
-                format!("MEAN    {:+.1} ms", s.mean_error()),
-                format!("DRUMROLL {}", s.roll_ticks),
-                format!("BIG x2  {}", s.strong),
-            ]
-        };
-        for (i, text) in right.iter().enumerate() {
-            c.text(
-                cx + 30.0,
-                260.0 + i as f32 * 24.0,
-                12.0,
-                rgba(0xc8c8d8, 1.0),
-                text,
-            );
-        }
-        self.draw_alternation(c, cx);
-        self.draw_vote(c, cx);
-        let hint = if let Some(o) = &self.opened {
-            let place = if o.online { "online" } else { "local" };
-            format!(
-                "{place} score by {}, {} ago",
-                o.player,
-                crate::scores::age(o.date)
-            )
-        } else if s.errors.len() >= 20 && s.mean_error().abs() > 5.0 {
-            let dir = if s.mean_error() > 0.0 {
-                "late"
-            } else {
-                "early"
-            };
-            format!(
-                "You hit {:.0} ms {dir} on average; press {} a few times to adjust this map's offset.",
-                s.mean_error().abs(),
-                // As with the global offset: lower it when you hit late.
-                if s.mean_error() > 0.0 { "-" } else { "=" }
-            )
-        } else {
-            format!(
-                "Windows: great +-{:.0}  ok +-{:.0} ms",
-                self.windows.great, self.windows.ok
-            )
-        };
-        c.text_centered(
-            cx,
-            380.0,
-            9.0,
-            rgba(0x8a8aa0, 1.0),
-            &Canvas::fit(9.0, w - 48.0, &hint),
-        );
-        if let Some(e) = &self.replay_error {
-            c.text_centered(
-                cx,
-                400.0,
-                9.0,
-                rgba(0xEB452C, 1.0),
-                &Canvas::fit(9.0, w - 48.0, &format!("no replay: {e}")),
-            );
-        } else if self.opened.as_ref().is_some_and(|o| o.online) && self.replay.is_none() {
-            c.text_centered(cx, 400.0, 9.0, rgba(0x4fb4ff, 1.0), "getting the replay...");
-        } else if let Some(who) = &self.watched {
-            c.text_centered(
-                cx,
-                400.0,
-                9.0,
-                rgba(0x4fb4ff, 1.0),
-                &format!("replay of {who}"),
-            );
-        } else if let Some((rank, of)) = self.rank {
-            c.text_centered(
-                cx,
-                400.0,
-                9.0,
-                rgba(0xFFD34D, 1.0),
-                &format!("#{rank} of {of} local scores on this map"),
-            );
-        }
-        self.draw_performance(c, count as f64);
-        c.transform_since(page, [0.0, 0.0], 1.0, 0.0, -self.scroll);
-        c.clip_since(page, 0.0, 0.0, w, RESULTS_VIEW);
-
-        let mut buttons = Vec::new();
-        if self.opened.is_none() {
-            if self.journey {
-                buttons.push(("Next map  (Enter)", Hit::JourneyNext, true));
-                if self.journey_save {
-                    buttons.push(("Save  (S)", Hit::JourneySave, false));
-                }
-            } else {
-                buttons.push(("Retry  (Enter)", Hit::Key(KeyCode::Enter), true));
-            }
-        }
-        if self.replay.is_some() {
-            buttons.push((
-                "Watch replay  (R)",
-                Hit::Key(KeyCode::KeyR),
-                self.opened.is_some(),
+            notes.push((
+                tr!("Random seed: {seed}  (Ctrl+C)", "ランダムシード: {seed}  (Ctrl+C)", "сид Random: {seed}  (Ctrl+C)"; [] [seed]),
+                ink::CAPTION,
             ));
-            buttons.push(("Export video  (V)", Hit::Key(KeyCode::KeyV), false));
         }
-        if self.keep_replay {
-            buttons.push(("Save replay  (K)", Hit::Key(KeyCode::KeyK), false));
-        }
-        let back = if self.opened.is_some() {
-            "Back  (Esc)"
-        } else if self.journey {
-            "Journey  (Esc)"
-        } else {
-            "Song select  (Esc)"
-        };
-        buttons.push((back, Hit::Key(KeyCode::Escape), false));
-        // Taller on a phone: clear of the pill under them.
-        let row_y = if crate::mobile::active() {
-            402.0
-        } else {
-            424.0
-        };
-        c.button_row(row_y, &buttons);
-        // Where the pp went: one click (or the wheel) away, and back.
-        // Where the pp went: a pill under the buttons, its arrows bobbing the way to go.
-        let down = self.scroll_to < RESULTS_SCROLL / 2.0;
-        let (cue, key) = match (down, self.pp) {
-            (true, Some(pp)) => (
-                format!("scroll down: {pp:.0} pp breakdown"),
-                KeyCode::PageDown,
-            ),
-            (true, None) => ("scroll down: performance".to_string(), KeyCode::PageDown),
-            (false, _) => ("scroll up: results".to_string(), KeyCode::PageUp),
-        };
-        let a = progress(self.shown + std::time::Duration::from_millis(600), 300.0);
-        let (cw, ch, cy) = (Canvas::text_width(8.0, &cue) + 48.0, 18.0, 450.0);
-        let x0 = cx - cw / 2.0;
-        let hover = c.hovered(x0, cy, cw, ch);
-        let pink = 0xff8ad8;
-        c.round_rect(
-            [x0, cy],
-            [cw, ch],
-            5.0,
-            rgba(if hover { 0x2b1f2a } else { 0x1d1d27 }, 0.95 * a),
-            rgba(pink, if hover { a } else { 0.75 * a }),
-            1.5,
-        );
-        c.text_centered(
-            cx,
-            cy + (ch - 8.0) / 2.0,
-            8.0,
-            rgba(if hover { 0xffffff } else { pink }, a),
-            &cue,
-        );
-        let t = self.shown.elapsed().as_secs_f32();
-        let bob = 1.5 * (t * 4.0).sin() * if down { 1.0 } else { -1.0 };
-        for ax in [x0 + 14.0, x0 + cw - 14.0] {
-            chevron(c, ax, cy + ch / 2.0 + bob, down, rgba(pink, a));
-        }
-        c.hit(x0, cy, cw, ch, Hit::Key(key));
+        notes
     }
 
-    /// Alternation rate and per-key press counts (LK/LD/RD/RK) under the main stat columns.
-    fn draw_alternation(&self, c: &mut Canvas, cx: f32) {
+    /// The score card: the letter, the accuracy and the score counting up, what's said about
+    /// the play under them. `narrow`: the letter left of the numbers (the pp among them, as the
+    /// breakdown is behind a tab), the judgements under all of it and the hands where they fit
+    /// (whether they did).
+    fn draw_score(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4], count: f32, narrow: bool) -> bool {
         let s = &self.stats;
-        let alt = if self.partial {
-            "ALT -".to_string()
+        let (ix, iw) = (x + PAD, w - 2.0 * PAD);
+        let acc = format!("{:.2}%", s.accuracy() * 100.0 * count as f64);
+        let score = format!("{:08}", (s.score as f64 * count as f64) as u64);
+        let notes = self.notes();
+        let notes_h = if notes.is_empty() {
+            0.0
         } else {
-            match s.alternation_rate() {
-                Some(pct) => format!("ALT {pct:.0}%"),
-                None => "ALT -".to_string(),
-            }
+            SECTION + notes.len() as f32 * (line(text::BODY) + 7.0) + SECTION - 7.0
         };
-        let key_label = |name: &str, count: u32| {
+        let mut cy;
+        if narrow {
+            let tile = (h * 0.26).clamp(96.0, 132.0).min(iw * 0.4);
+            self.draw_letter(c, [ix, y + PAD, tile, tile], LETTER * tile / 150.0);
+            let nx = ix + tile + 18.0;
+            let room = (x + w - PAD - nx).max(0.0);
+            let mut rows: Vec<(String, f32, u32)> = vec![
+                (acc, ACCURACY, ink::PRIMARY),
+                (score, SCORE, ink::SECONDARY),
+            ];
+            if let Some(pp) = self.pp {
+                rows.push((
+                    format!("{:.0} pp", pp * count as f64),
+                    text::HEADING,
+                    PP_INK,
+                ));
+            }
+            let total: f32 =
+                rows.iter().map(|r| line(r.1)).sum::<f32>() + 8.0 * (rows.len() - 1) as f32;
+            let mut ry = y + PAD + (tile - total) / 2.0;
+            for (label, size, col) in &rows {
+                let size = Canvas::fit_size(*size, text::BODY, room, label);
+                c.text(
+                    nx,
+                    Canvas::text_y_at(ry, size),
+                    size,
+                    rgba(*col, 1.0),
+                    label,
+                );
+                ry += line(size) + 8.0;
+            }
+            cy = y + PAD + tile + SECTION;
+        } else {
+            let tile_w = iw.min(190.0);
+            let tile_h = (h * 0.36).clamp(110.0, 170.0);
+            let size = Canvas::fit_size(ACCURACY, text::HEADING, iw, &acc);
+            let whole = tile_h + 18.0 + line(size) + 10.0 + line(SCORE) + SECTION + notes_h;
+            // In the middle of the card, a little over it.
+            let top = y + PAD + ((h - 2.0 * PAD - whole) * 0.4).max(0.0);
+            self.draw_letter(
+                c,
+                [x + (w - tile_w) / 2.0, top, tile_w, tile_h],
+                LETTER * tile_h / 150.0,
+            );
+            cy = top + tile_h + 18.0;
+            c.text_centered(
+                x + w / 2.0,
+                Canvas::text_y_at(cy, size),
+                size,
+                rgba(ink::PRIMARY, 1.0),
+                &acc,
+            );
+            cy += line(size) + 10.0;
+            c.text_centered(
+                x + w / 2.0,
+                Canvas::text_y_at(cy, SCORE),
+                SCORE,
+                rgba(ink::SECONDARY, 1.0),
+                &score,
+            );
+            cy += line(SCORE) + SECTION;
+        }
+        if !notes.is_empty() {
+            style::rule(c, ix, cy, iw);
+            cy += SECTION;
+            for (note, col) in &notes {
+                let size = Canvas::fit_size(text::BODY, text::CAPTION, iw, note);
+                let note = Canvas::fit(size, iw, note);
+                c.text(
+                    ix,
+                    Canvas::text_y_at(cy, size),
+                    size,
+                    rgba(*col, 1.0),
+                    &note,
+                );
+                cy += line(text::BODY) + 7.0;
+            }
+            cy += SECTION - 7.0;
+        }
+        if !narrow {
+            return false;
+        }
+        style::rule(c, ix, cy, iw);
+        cy += SECTION + 4.0;
+        cy += self.draw_judgements(c, [ix, cy, iw]);
+        // The hands under them where there's room (else they go with the timing's tab).
+        if cy + 2.0 * SECTION + self.hands_h() > y + h - PAD {
+            return false;
+        }
+        let gap = ((y + h - PAD - cy - self.hands_h()) / 2.0).min(2.0 * SECTION);
+        style::rule(c, ix, cy + gap, iw);
+        self.draw_hands(c, [ix, cy + 2.0 * gap, iw]);
+        true
+    }
+
+    /// The judgements' natural height (`draw_judgements`).
+    fn judgements_h(&self) -> f32 {
+        let combo = if self.breakdown.is_some() { 9.0 } else { 0.0 };
+        line(text::CAPTION) * 2.0
+            + 14.0
+            + line(COUNT)
+            + 10.0
+            + 8.0
+            + 16.0
+            + line(text::BODY)
+            + combo
+    }
+
+    /// GREAT, OK and MISS side by side, a bar of the three in proportion, and the longest combo
+    /// (against the map's when it's known), across `[x, y, w]` from its top.
+    fn draw_judgements(&self, c: &mut Canvas, [x, y, w]: [f32; 3]) -> f32 {
+        let s = &self.stats;
+        caption(c, x, y, tr!("Judgements", "判定", "Попадания"));
+        let mut cy = y + line(text::CAPTION) + 10.0;
+        let [great, ok, miss] = judgement_names();
+        let counts = [
+            (great, s.great, GREAT),
+            (ok, s.ok, OK),
+            (miss, s.miss, MISS),
+        ];
+        for (k, (name, n, col)) in counts.iter().enumerate() {
+            let cx = x + k as f32 * w / 3.0;
+            c.text(
+                cx,
+                Canvas::text_y_at(cy, text::CAPTION),
+                text::CAPTION,
+                rgba(*col, 1.0),
+                name,
+            );
+            let vy = cy + line(text::CAPTION) + 4.0;
+            c.text(
+                cx,
+                Canvas::text_y_at(vy, COUNT),
+                COUNT,
+                rgba(ink::PRIMARY, 1.0),
+                &n.to_string(),
+            );
+        }
+        cy += line(text::CAPTION) + 4.0 + line(COUNT) + 10.0;
+        let parts = counts.map(|(_, n, col)| (n as f32, col));
+        style::ratio_bar(c, [x, cy, w, 8.0], &parts, 1.0);
+        cy += 8.0 + 16.0;
+        let mid = cy + line(text::BODY) / 2.0;
+        caption(
+            c,
+            x,
+            mid - line(text::CAPTION) / 2.0,
+            tr!("Max combo", "最大コンボ", "Макс. комбо"),
+        );
+        let of = self.breakdown.map(|b| b.max_combo);
+        let mut right = x + w;
+        if let Some(of) = of {
+            let tail = format!(" / {of}");
+            right -= Canvas::text_width(text::BODY, &tail);
+            c.text(
+                right,
+                Canvas::text_y_mid(mid, text::BODY),
+                text::BODY,
+                rgba(ink::CAPTION, 1.0),
+                &tail,
+            );
+        }
+        c.text_right(
+            right,
+            Canvas::text_y_mid(mid, text::BODY),
+            text::BODY,
+            rgba(ink::PRIMARY, 1.0),
+            &s.max_combo.to_string(),
+        );
+        cy += line(text::BODY);
+        if let Some(of) = of.filter(|&of| of > 0) {
+            meter(
+                c,
+                [x, cy + 6.0, w, 3.0],
+                s.max_combo as f32 / of as f32,
+                crate::render::accent(),
+            );
+            cy += 9.0;
+        }
+        cy - y
+    }
+
+    /// Whether the player hit far enough off on average to be told to move the map's offset.
+    fn advice(&self) -> Option<String> {
+        let s = &self.stats;
+        if s.errors.len() < 20 || s.mean_error().abs() <= 5.0 {
+            return None;
+        }
+        let ms = format!("{:.0}", s.mean_error().abs());
+        // As with the global offset: lower it when you hit late.
+        let key = if s.mean_error() > 0.0 { "-" } else { "=" };
+        Some(if s.mean_error() > 0.0 {
+            tr!("{ms} ms late on average: press {key} a few times to adjust this map's offset",
+                "平均 {ms} ms 遅れています: {key} を何回か押して譜面のオフセットを調整",
+                "в среднем на {ms} мс позже: нажми {key} пару раз, чтобы подстроить оффсет карты"; [] [ms, key])
+        } else {
+            tr!("{ms} ms early on average: press {key} a few times to adjust this map's offset",
+                "平均 {ms} ms 早すぎます: {key} を何回か押して譜面のオフセットを調整",
+                "в среднем на {ms} мс раньше: нажми {key} пару раз, чтобы подстроить оффсет карты"; [] [ms, key])
+        })
+    }
+
+    /// The word on the offset as lines across `w` (the callout's inside), and their height.
+    fn advice_lines(&self, w: f32) -> Option<(Vec<String>, f32)> {
+        let advice = self.advice()?;
+        let lines = Canvas::wrap_words(text::BODY, w - 20.0, &advice);
+        let h = lines.len() as f32 * (line(text::BODY) + 5.0) - 5.0 + 16.0;
+        Some((lines, h))
+    }
+
+    /// The timing's height across `w` without its histogram's bars.
+    fn timing_h(&self, w: f32) -> f32 {
+        let below = if self.stats.errors.is_empty() {
+            line(text::BODY)
+        } else {
+            4.0 + line(text::CAPTION)
+        };
+        let advice = self.advice_lines(w).map_or(0.0, |(_, h)| 10.0 + h);
+        line(text::CAPTION) + 10.0 + LINE_H + 12.0 + below + advice
+    }
+
+    /// The timing across `[x, y, w]`: UR, the mean, drumrolls and big notes on one line, the
+    /// hit errors as a histogram `bars` tall with the hit windows on its axis (without the
+    /// errors, an old or leaderboard score, the windows on a line), and a word on the offset
+    /// when the player hit off on average.
+    fn draw_timing(&self, c: &mut Canvas, [x, y, w]: [f32; 3], bars: f32) -> f32 {
+        let s = &self.stats;
+        caption(c, x, y, tr!("Timing", "タイミング", "Тайминг"));
+        let mut cy = y + line(text::CAPTION) + 10.0;
+        cells(
+            c,
+            [x, cy, w],
+            &[
+                ("UR", self.known(|| format!("{:.1}", s.unstable_rate()))),
+                (
+                    tr!("Mean", "平均", "Среднее"),
+                    self.known(|| format!("{:+.1} ms", s.mean_error())),
+                ),
+                (
+                    tr!("Drumroll", "連打", "Роллы"),
+                    self.known(|| s.roll_ticks.to_string()),
+                ),
+                (
+                    tr!("Big x2", "大音符 x2", "Большие x2"),
+                    self.known(|| s.strong.to_string()),
+                ),
+            ],
+        );
+        cy += LINE_H + 12.0;
+        let (great, ok) = (self.windows.great, self.windows.ok);
+        if s.errors.is_empty() {
+            let mid = cy + line(text::BODY) / 2.0;
+            let cw = caption(
+                c,
+                x,
+                mid - line(text::CAPTION) / 2.0,
+                tr!("Hit windows", "判定幅", "Окна попадания"),
+            );
+            let windows = {
+                let [g, o, _] = judgement_names();
+                format!("{g} ±{great:.0} ms   {o} ±{ok:.0} ms")
+            };
+            let room = (w - cw - 10.0).max(0.0);
+            c.text(
+                x + cw + 10.0,
+                Canvas::text_y_mid(mid, text::BODY),
+                text::BODY,
+                rgba(ink::SECONDARY, 1.0),
+                &Canvas::fit(text::BODY, room, &windows),
+            );
+            cy += line(text::BODY);
+        } else {
+            self.draw_histogram(c, [x, cy, w, bars]);
+            cy += bars + 4.0 + line(text::CAPTION);
+        }
+        if let Some((lines, h)) = self.advice_lines(w) {
+            cy += 10.0;
+            c.round_rect(
+                [x, cy],
+                [w, h],
+                style::radius::SMALL,
+                rgba(0x4fb4ff, 0.12),
+                rgba(0x4fb4ff, 0.35),
+                style::tone::LINE,
+            );
+            for (k, l) in lines.iter().enumerate() {
+                let ly = cy + 8.0 + k as f32 * (line(text::BODY) + 5.0);
+                c.text(
+                    x + 10.0,
+                    Canvas::text_y_at(ly, text::BODY),
+                    text::BODY,
+                    rgba(0xbfe3ff, 1.0),
+                    l,
+                );
+            }
+            cy += h;
+        }
+        cy - y
+    }
+
+    /// The hit errors as a histogram over `[x, y, w, h]`: early at the left, late at the right,
+    /// over the great window's band and the ok window's; a line at none and one at the mean, and
+    /// under it the windows' edges marked in ms.
+    fn draw_histogram(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4]) {
+        let s = &self.stats;
+        let (great, ok) = (self.windows.great.max(1.0), self.windows.ok.max(1.0));
+        let span = ok.max(great) * 1.1;
+        let at = |ms: f64| x + w * ((ms + span) / (2.0 * span)) as f32;
+        c.rect(at(-ok), y, at(ok) - at(-ok), h, rgba(OK, 0.06));
+        c.rect(at(-great), y, at(great) - at(-great), h, rgba(GREAT, 0.08));
+        let bins = (((w / 6.0) as usize).clamp(15, 61)) | 1;
+        let bin_ms = 2.0 * span / bins as f64;
+        let mut counts = vec![0u32; bins];
+        for e in &s.errors {
+            let k = ((e + span) / bin_ms).floor().clamp(0.0, (bins - 1) as f64) as usize;
+            counts[k] += 1;
+        }
+        let most = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
+        let bw = w / bins as f32;
+        for (k, &n) in counts.iter().enumerate() {
+            if n == 0 {
+                continue;
+            }
+            let mid_ms = -span + (k as f64 + 0.5) * bin_ms;
+            let col = if mid_ms.abs() <= great { GREAT } else { OK };
+            let bh = ((h - 2.0) * n as f32 / most).max(1.0);
+            c.rect(
+                x + k as f32 * bw + 0.5,
+                y + h - bh,
+                (bw - 1.0).max(1.0),
+                bh,
+                rgba(col, 0.9),
+            );
+        }
+        c.rect(x, y + h, w, style::tone::LINE, rgba(style::tone::EDGE, 1.0));
+        c.rect(at(0.0) - 0.5, y, 1.0, h, rgba(0xffffff, 0.45));
+        c.rect(at(s.mean_error()) - 1.0, y, 2.0, h, rgba(0x4fb4ff, 0.9));
+        let ty = Canvas::text_y_at(y + h + 4.0, text::CAPTION);
+        for ms in [-ok, -great, 0.0, great, ok] {
+            let label = if ms.abs() < 0.5 {
+                "0".to_string()
+            } else if (ms.abs() - ok).abs() < 0.5 {
+                format!("{ms:+.0} ms")
+            } else {
+                format!("{ms:+.0}")
+            };
+            let lw = Canvas::text_width(text::CAPTION, &label);
+            let lx = (at(ms) - lw / 2.0).clamp(x, x + w - lw);
+            c.text(lx, ty, text::CAPTION, rgba(ink::CAPTION, 1.0), &label);
+        }
+    }
+
+    /// The hands' height (`draw_hands`).
+    fn hands_h(&self) -> f32 {
+        line(text::CAPTION) + 10.0 + 10.0 + 6.0 + line(text::BODY)
+    }
+
+    /// The hands across `[x, y, w]`: one bar of the four keys' presses (the left hand's then the
+    /// right's, in the notes' colours), each key's count under it, and how often the hands
+    /// took turns.
+    fn draw_hands(&self, c: &mut Canvas, [x, y, w]: [f32; 3]) -> f32 {
+        let s = &self.stats;
+        caption(c, x, y, tr!("Hands", "手", "Руки"));
+        let alt = match (self.partial, s.alternation_rate()) {
+            (false, Some(pct)) => format!("ALT {pct:.0}%"),
+            _ => "ALT -".to_string(),
+        };
+        let mid = y + line(text::CAPTION) / 2.0;
+        let mw = 44.0;
+        if let (false, Some(pct)) = (self.partial, s.alternation_rate()) {
+            meter(
+                c,
+                [x + w - mw, mid - 2.0, mw, 4.0],
+                (pct / 100.0) as f32,
+                crate::render::accent(),
+            );
+        } else {
+            meter(c, [x + w - mw, mid - 2.0, mw, 4.0], 0.0, 0);
+        }
+        c.text_right(
+            x + w - mw - 8.0,
+            Canvas::text_y_mid(mid, text::BODY),
+            text::BODY,
+            rgba(ink::SECONDARY, 1.0),
+            &alt,
+        );
+        let by = y + line(text::CAPTION) + 10.0;
+        let notes = crate::game::note_colours();
+        let keys = s
+            .key_presses
+            .map(|n| if self.partial { 0.0 } else { n as f32 });
+        let (left, right) = (keys[0] + keys[1], keys[2] + keys[3]);
+        let lw = if left + right > 0.0 {
+            (w - 4.0) * left / (left + right)
+        } else {
+            (w - 4.0) / 2.0
+        };
+        style::ratio_bar(
+            c,
+            [x, by, lw, 10.0],
+            &[(keys[0], notes.kat()), (keys[1], notes.don())],
+            1.0,
+        );
+        style::ratio_bar(
+            c,
+            [x + lw + 4.0, by, w - 4.0 - lw, 10.0],
+            &[(keys[2], notes.don()), (keys[3], notes.kat())],
+            1.0,
+        );
+        let ly = Canvas::text_y_at(by + 16.0, text::BODY);
+        let label = |name: &str, n: u32| {
             if self.partial {
                 format!("{name} -")
             } else {
-                format!("{name} {count}")
+                format!("{name} {n}")
             }
         };
-        let items = [
-            (0xc8c8d8, alt),
-            (crate::game::KAT, key_label("LK", s.key_presses[0])),
-            (crate::game::DON, key_label("LD", s.key_presses[1])),
-            (crate::game::DON, key_label("RD", s.key_presses[2])),
-            (crate::game::KAT, key_label("RK", s.key_presses[3])),
-        ];
-        let max_w = (c.width - 48.0).min(360.0);
-        let mut size = 9.0_f32;
-        let mut gap = 12.0_f32;
-        let measure = |sz: f32, g: f32| -> f32 {
-            items
-                .iter()
-                .map(|(_, text)| Canvas::text_width(sz, text))
-                .sum::<f32>()
-                + g * (items.len() - 1) as f32
-        };
-        let mut total = measure(size, gap);
-        if total > max_w && total > 0.0 {
-            let scale = max_w / total;
-            size = (size * scale).max(6.0);
-            gap = (gap * scale).max(4.0);
-            total = measure(size, gap);
+        let k = s.key_presses;
+        let mut lx = x;
+        for (name, n, col) in [("LK", k[0], notes.kat()), ("LD", k[1], notes.don())] {
+            lx += c.text(lx, ly, text::BODY, rgba(col, 1.0), &label(name, n)) + 12.0;
         }
-        let mut x = cx - total / 2.0;
-        let y = 356.0 + (9.0 - size) / 2.0;
-        for (col, text) in &items {
-            let w = c.text(x, y, size, rgba(*col, 1.0), text);
-            x += w + gap;
+        let mut rx = x + w;
+        for (name, n, col) in [("RK", k[3], notes.kat()), ("RD", k[2], notes.don())] {
+            let t = label(name, n);
+            rx -= Canvas::text_width(text::BODY, &t);
+            c.text(rx, ly, text::BODY, rgba(col, 1.0), &t);
+            rx -= 12.0;
+        }
+        16.0 + line(text::BODY) + by - y
+    }
+
+    /// The middle card (wide screens): the judgements, the timing and the hands as sections of one
+    /// card, thin lines between them; the histogram takes the room left.
+    fn draw_middle(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4]) {
+        let (ix, iw) = (x + PAD, w - 2.0 * PAD);
+        self.draw_sections(c, [ix, y + PAD, iw, h - 2.0 * PAD], true, true);
+    }
+
+    /// The sections in `[x, y, w, h]`: the judgements (`judgements`), the timing and the hands
+    /// (`hands`), a line between each two, spread over the room with the histogram as tall as is
+    /// left.
+    fn draw_sections(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4], judgements: bool, hands: bool) {
+        let mut fixed = self.timing_h(w);
+        let mut gaps = 0.0;
+        if judgements {
+            fixed += self.judgements_h();
+            gaps += 2.0;
+        }
+        if hands {
+            fixed += self.hands_h();
+            gaps += 2.0;
+        }
+        let free = (h - fixed - gaps * SECTION).max(0.0);
+        let bars = if self.stats.errors.is_empty() {
+            0.0
+        } else {
+            free.clamp(36.0, 160.0)
+        };
+        let gap = if gaps > 0.0 {
+            SECTION + ((free - bars).max(0.0) / gaps).min(SECTION)
+        } else {
+            0.0
+        };
+        let mut cy = y;
+        if judgements {
+            cy += self.draw_judgements(c, [x, cy, w]) + gap;
+            style::rule(c, x, cy, w);
+            cy += gap;
+        }
+        cy += self.draw_timing(c, [x, cy, w], bars) + gap;
+        if hands {
+            style::rule(c, x, cy, w);
+            cy += gap;
+            self.draw_hands(c, [x, cy, w]);
         }
     }
 
-    /// Like and Not for me, right of the stats, in the main menu's look: one panel, the two
-    /// answers on it as rows, each a pixel thumb (outlined and white like the menu's notes, its
-    /// cuff in the answer's colour) and its name. Under the pointer a row lights up faintly; the
-    /// answer given gets the selector over a tint of its colour, its thumb pops and throws pixels
-    /// out, and the other answer goes grey.
-    fn draw_vote(&self, c: &mut Canvas, cx: f32) {
+    /// The right column in `rect` (its panel drawn): a row of the tabs `shown` when there's more
+    /// than one, the tab picked under it, and the vote pinned at the bottom (unless it's a tab).
+    /// `hands`: the timing's tab has the hands too (the left column had no room for them).
+    fn draw_right(
+        &self,
+        c: &mut Canvas,
+        [x, y, w, h]: [f32; 4],
+        shown: &[Tab],
+        count: f32,
+        hands: bool,
+    ) {
+        let phone = crate::mobile::active();
+        let tab = self.tab_in(shown);
+        let (ix, iw) = (x + PAD, w - 2.0 * PAD);
+        let mut top = y + PAD;
+        if shown.len() > 1 {
+            let band = if phone { PHONE_TABS_H } else { TABS_H };
+            let size = if phone { 12.0 } else { 7.0 };
+            let tabs: Vec<(&str, bool, Hit)> = shown
+                .iter()
+                .map(|&t| (t.label(), t == tab, Hit::ResultsTab(t.index())))
+                .collect();
+            let th = if phone { band } else { 18.0 };
+            style::tab_row_in(c, [ix - 10.0, y + 4.0, band], 4.0, size, th, &tabs);
+            top = y + 4.0 + band + 6.0;
+            style::rule(c, ix, top, iw);
+            top += SECTION;
+        }
+        let vote_h = if self.vote_on.is_some() && !shown.contains(&Tab::Rate) {
+            self.vote_h()
+        } else {
+            0.0
+        };
+        let body_end = y + h
+            - PAD
+            - if vote_h > 0.0 {
+                vote_h + 2.0 * SECTION
+            } else {
+                0.0
+            };
+        let body = [ix, top, iw, (body_end - top).max(0.0)];
+        match tab {
+            // Under a row of tabs, the tab's name says what it is.
+            Tab::Performance => self.draw_performance(c, body, count, shown.len() == 1),
+            Tab::Timing => self.draw_sections(c, body, false, hands),
+            Tab::Rate => self.draw_vote(c, body),
+        }
+        if vote_h > 0.0 {
+            let vy = y + h - PAD - vote_h;
+            style::rule(c, ix, vy - SECTION, iw);
+            self.draw_vote(c, [ix, vy, iw, vote_h]);
+        }
+    }
+
+    /// How tall the vote is pinned under the right column's tab.
+    fn vote_h(&self) -> f32 {
+        line(text::CAPTION) + 10.0 + 2.0 * 40.0
+    }
+
+    /// The pp as osu!'s performance breakdown in `[x, y, w, h]`: the pp, how much of an SS's it
+    /// is, the difficulty and accuracy parts against an SS's, what a full combo and an SS would
+    /// give, and what the play did to the player's online total. `count` (0-1) counts it up.
+    fn draw_performance(
+        &self,
+        c: &mut Canvas,
+        [x, y, w, h]: [f32; 4],
+        count: f32,
+        captioned: bool,
+    ) {
+        let count = f64::from(count);
+        let mut cy = y;
+        if captioned {
+            caption(c, x, y, Tab::Performance.label());
+            cy += line(text::CAPTION) + 12.0;
+        }
+        let quiet = rgba(ink::CAPTION, 1.0);
+        let big_pp = |c: &mut Canvas, cy: f32, pp: f64| {
+            let bw = c.text(
+                x,
+                Canvas::text_y_at(cy, PP),
+                PP,
+                rgba(PP_INK, 1.0),
+                &format!("{:.0}", pp * count),
+            );
+            let unit_y = cy + line(PP) - line(text::HEADING);
+            c.text(
+                x + bw + 6.0,
+                Canvas::text_y_at(unit_y, text::HEADING),
+                text::HEADING,
+                rgba(PP_INK, 1.0),
+                "pp",
+            );
+        };
+        let row = |c: &mut Canvas, cy: f32, name: &str, value: &str, col: u32| {
+            let mid = cy + line(text::BODY) / 2.0;
+            c.text(
+                x,
+                Canvas::text_y_mid(mid, text::BODY),
+                text::BODY,
+                rgba(ink::SECONDARY, 1.0),
+                name,
+            );
+            c.text_right(
+                x + w,
+                Canvas::text_y_mid(mid, text::BODY),
+                text::BODY,
+                rgba(col, 1.0),
+                value,
+            );
+        };
+        let step = line(text::BODY) + 11.0;
+        match self.breakdown {
+            Some(b) => {
+                big_pp(c, cy, b.pp);
+                cy += line(PP) + 6.0;
+                let of_ss = if b.if_ss > 0.0 {
+                    b.pp / b.if_ss * 100.0
+                } else {
+                    0.0
+                };
+                let pct = format!("{of_ss:.0}");
+                let of = tr!("{pct}% of an SS", "SSの{pct}%", "{pct}% от SS"; [] [pct]);
+                c.text(
+                    x,
+                    Canvas::text_y_at(cy, text::CAPTION),
+                    text::CAPTION,
+                    quiet,
+                    &of,
+                );
+                cy += line(text::CAPTION) + 16.0;
+                for (name, v, max) in [
+                    (
+                        tr!("Difficulty", "難易度", "Сложность"),
+                        b.difficulty,
+                        b.ss_difficulty,
+                    ),
+                    (
+                        tr!("Accuracy", "精度", "Точность"),
+                        b.accuracy,
+                        b.ss_accuracy,
+                    ),
+                ] {
+                    row(c, cy, name, &format!("{:.0}", v * count), ink::PRIMARY);
+                    cy += line(text::BODY) + 6.0;
+                    let f = if max > 0.0 {
+                        (v / max * count) as f32
+                    } else {
+                        0.0
+                    };
+                    meter(c, [x, cy, w, 5.0], f, crate::render::accent());
+                    cy += 5.0 + 12.0;
+                }
+                cy += 2.0;
+                let rows = [
+                    (
+                        tr!("Full combo", "フルコンボ", "Фулл комбо"),
+                        format!("{:.0} pp", b.if_fc),
+                    ),
+                    ("SS", format!("{:.0} pp", b.if_ss)),
+                    (
+                        tr!("Combo", "コンボ", "Комбо"),
+                        format!("{} / {}", self.stats.max_combo, b.max_combo),
+                    ),
+                ];
+                for (name, value) in rows {
+                    row(c, cy, name, &value, ink::PRIMARY);
+                    cy += step;
+                }
+            }
+            None => {
+                if let Some(pp) = self.pp {
+                    big_pp(c, cy, pp);
+                    cy += line(PP) + 10.0;
+                }
+                // With the pp known and nothing more to come, the pp says it all.
+                let note = if self.job.is_some() {
+                    Some(tr!("working it out...", "計算中...", "считаю..."))
+                } else if self.no_pp.is_some() || self.pp.is_none() {
+                    Some(self.no_pp.unwrap_or(tr!(
+                        "no pp for this play",
+                        "このプレイにppはありません",
+                        "за эту игру pp нет"
+                    )))
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    let note = Canvas::fit(text::BODY, w, note);
+                    c.text(
+                        x,
+                        Canvas::text_y_at(cy, text::BODY),
+                        text::BODY,
+                        rgba(ink::SECONDARY, 1.0),
+                        &note,
+                    );
+                    cy += line(text::BODY) + 14.0;
+                }
+                if self.job.is_some() {
+                    for k in 0..3 {
+                        style::skeleton(
+                            c,
+                            [x, cy, w * (0.9 - 0.2 * k as f32), line(text::BODY)],
+                            2.0,
+                        );
+                        cy += step;
+                    }
+                }
+            }
+        }
+        // What it did to the online total (sent plays only).
+        let total: Vec<(&str, String, u32)> = match self.total {
+            Some(t) => {
+                let (change, col) = match t.before.map(|b| t.after - b) {
+                    Some(g) if g >= 0.05 => (format!("+{g:.1} pp"), OK),
+                    Some(_) if t.settling => ("...".to_string(), ink::CAPTION),
+                    Some(_) => (tr!("none", "なし", "нет").to_string(), ink::CAPTION),
+                    None => ("-".to_string(), ink::CAPTION),
+                };
+                vec![
+                    (
+                        tr!("Total", "合計", "Всего"),
+                        format!("{:.0} pp", t.after),
+                        ink::PRIMARY,
+                    ),
+                    (tr!("Change", "変化", "Изменение"), change, col),
+                    (
+                        tr!("Rank", "順位", "Место"),
+                        t.rank.map_or_else(|| "-".into(), |r| format!("#{r}")),
+                        ink::SECONDARY,
+                    ),
+                ]
+            }
+            None if self.total_due => vec![(
+                tr!("Total", "合計", "Всего"),
+                "...".to_string(),
+                ink::CAPTION,
+            )],
+            None => Vec::new(),
+        };
+        if total.is_empty() {
+            return;
+        }
+        // At the foot of the room, under a line of its own.
+        let need = total.len() as f32 * step - 11.0 + SECTION;
+        let ty = (y + h - need).max(cy);
+        style::rule(c, x, ty - SECTION / 2.0 - 4.0, w);
+        for (k, (name, value, col)) in total.iter().enumerate() {
+            row(c, ty + SECTION / 2.0 + k as f32 * step, name, value, *col);
+        }
+    }
+
+    /// Like and Not for me in `[x, y, w, h]`, under a caption, in the main menu's look: each a row
+    /// with a pixel thumb (outlined and white like the menu's notes, its cuff in the answer's
+    /// colour) and its name. Under the pointer a row lights up faintly; the answer given gets the
+    /// selector over a tint of its colour, its thumb pops and throws pixels out, and the other
+    /// answer goes grey.
+    fn draw_vote(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4]) {
         use crate::online::MapVote::{Dislike, Like};
         if self.vote_on.is_none() {
             return;
         }
-        let a = progress(self.shown + std::time::Duration::from_millis(800), 300.0);
+        let a = progress(self.shown + Duration::from_millis(800), 300.0);
         if a <= 0.0 {
             return;
         }
         let phone = crate::mobile::active();
-        let (full_w, row_h, label): (f32, f32, f32) = if phone {
-            (196.0, 44.0, 13.0)
-        } else {
-            (172.0, 34.0, 10.0)
-        };
-        // Right of the stats, level with them and kept on screen. Where the answers' names
-        // would run into the stats (a narrow window), the thumbs and keys alone.
-        let at = |w: f32| (cx + VOTE_FROM_MIDDLE).min(c.width - 16.0 - w);
-        let named = at(full_w) >= cx + STATS_RIGHT_END;
-        let pw = if named { full_w } else { 84.0 };
-        let (x, y) = (at(pw), 250.0);
-        let ph = 36.0 + 2.0 * row_h + 4.0;
         let start = c.shapes.len();
-        crate::style::cold_panel(c, [x, y, pw, ph]);
-        let title = tr!("Rate this map", "この譜面を評価", "Оценить карту");
-        let size = Canvas::fit_size(8.5, 6.0, pw - 16.0, title);
-        crate::style::title(
+        caption(
             c,
-            x + pw / 2.0 - Canvas::text_width(size, title) / 2.0,
-            y + 10.0 + (8.5 - size) / 2.0,
-            size,
-            0xffffff,
-            title,
+            x,
+            y,
+            tr!("Rate this map", "この譜面を評価", "Оценить карту"),
         );
-        crate::style::rule(c, x + 12.0, y + 27.0, pw - 24.0);
+        let top = y + line(text::CAPTION) + 10.0;
+        // A row's gap (4) under it: a phone's still a thumb's `PHONE_BUTTON_H` tall.
+        let row_h =
+            ((h - (top - y)) / 2.0).clamp(30.0, if phone { PHONE_BUTTON_H + 4.0 } else { 40.0 });
+        let label = if phone { 20.0 } else { 14.0 };
         let since = self.voted_at.map(|v| v.elapsed().as_secs_f32() * 1000.0);
         let rows = [
-            (Like, 0x5ee07a, "Like", "L", KeyCode::KeyL),
-            (Dislike, 0xff5a5a, "Not for me", "N", KeyCode::KeyN),
+            (
+                Like,
+                0x5ee07a,
+                tr!("Like", "いいね", "Нравится"),
+                "L",
+                KeyCode::KeyL,
+            ),
+            (
+                Dislike,
+                0xff5a5a,
+                tr!("Not for me", "好みじゃない", "Не моё"),
+                "N",
+                KeyCode::KeyN,
+            ),
         ];
-        let (rx, rw) = (x + 8.0, pw - 16.0);
         let mut icons = Vec::new();
         for (i, (vote, col, name, key_name, key)) in rows.into_iter().enumerate() {
-            let ry = y + 34.0 + i as f32 * row_h;
-            let rh = row_h - 4.0;
+            let (rx, ry, rw, rh) = (x, top + i as f32 * row_h, w, row_h - 4.0);
             let chosen = self.vote == Some(vote);
             let other = self.vote.is_some() && !chosen;
-            // The page may be scrolled: the pointer is over where the row is drawn.
-            let hover = self.scroll < 1.0 && c.hovered(rx, ry - self.scroll, rw, rh);
+            let hover = c.hovered(rx, ry, rw, rh);
             if chosen {
                 c.round_rect(
                     [rx, ry],
                     [rw, rh],
                     7.0,
-                    rgba(col, 0.14 + 0.05 * crate::style::pulse()),
+                    rgba(col, 0.14 + 0.05 * style::pulse()),
                     rgba(0, 0.0),
                     0.0,
                 );
-                crate::style::selector(c, "vote", [rx - 3.0, ry - 3.0, rw + 6.0, rh + 6.0]);
+                style::selector(c, "vote", [rx - 3.0, ry - 3.0, rw + 6.0, rh + 6.0]);
             } else if hover {
                 c.round_rect(
                     [rx, ry],
@@ -573,7 +1655,8 @@ impl Results {
                 );
             }
             c.hit(rx, ry, rw, rh, Hit::Key(key));
-            let mut unit = if chosen || hover { 1.0 } else { 0.85 };
+            // The thumb's pixels at the screen's 480 units' size, a little bigger on a phone.
+            let mut unit = if chosen || hover { 1.25 } else { 1.1 };
             if phone {
                 unit *= 1.3;
             }
@@ -581,7 +1664,7 @@ impl Results {
                 unit *= 1.0 + 0.35 * (1.0 - ms / 320.0).powi(2);
             }
             let look = if other { Look::Grey } else { Look::Colour(col) };
-            let (ix, iy) = (rx + if phone { 24.0 } else { 18.0 }, ry + rh / 2.0);
+            let (ix, iy) = (rx + if phone { 36.0 } else { 24.0 }, ry + rh / 2.0);
             icons.push((ix, iy, unit, vote == Dislike, look, chosen.then_some(col)));
             let text_col = if other {
                 0x5a5a6a
@@ -590,23 +1673,20 @@ impl Results {
             } else {
                 0xa8a8bc
             };
-            if named {
-                let tx = rx + if phone { 50.0 } else { 38.0 };
-                let room = rw - (tx - rx) - 16.0;
-                c.text(
-                    tx,
-                    ry + (rh - label) / 2.0,
-                    label,
-                    rgba(text_col, 1.0),
-                    &Canvas::fit(label, room, name),
-                );
-            }
+            let tx = rx + if phone { 76.0 } else { 50.0 };
+            let room = rw - (tx - rx) - 28.0;
+            c.text(
+                tx,
+                Canvas::text_y_mid(ry + rh / 2.0, label),
+                label,
+                rgba(text_col, 1.0),
+                &Canvas::fit(label, room, name),
+            );
             if !phone {
-                let kw = Canvas::text_width(7.0, key_name);
-                c.text(
-                    rx + rw - 8.0 - kw,
-                    ry + (rh - 7.0) / 2.0,
-                    7.0,
+                c.text_right(
+                    rx + rw - 10.0,
+                    Canvas::text_y_mid(ry + rh / 2.0, text::BODY),
+                    text::BODY,
                     rgba(0x6a6a80, 1.0),
                     key_name,
                 );
@@ -623,234 +1703,148 @@ impl Results {
         }
     }
 
-    /// The mods (and a speed of the player's own) as badges under the title, each in its mod
-    /// select column's colour: up to two rows centred on `cx` from `y`, the rest counted.
-    fn draw_mods(&self, c: &mut Canvas, cx: f32, y: f32) {
-        let colour = |m: crate::mods::Mod| {
-            crate::mods::GROUPS
-                .iter()
-                .find(|g| g.2.contains(&m))
-                .map_or(0xc8c8d8, |g| g.1)
-        };
-        // A failed play says so first, in red.
-        let failed = self.failed.then(|| ("FAILED".to_string(), 0xEB452C));
-        let mut chips: Vec<(String, u32)> = failed
-            .into_iter()
-            .chain(
-                self.mods
-                    .iter()
-                    .map(|m| (m.acronym().to_string(), colour(m))),
-            )
-            .collect();
-        if let Some(rate) = self.rate {
-            chips.push((format!("{rate:.2}x"), 0xc8c8d8));
-        }
-        if chips.is_empty() {
-            return;
-        }
-        const SIZE: f32 = 8.0;
-        const H: f32 = 14.0;
-        const GAP: f32 = 4.0;
-        // Clear of the friends chip in the top right (and the same on the left, to stay centred).
-        let room = (c.width - 400.0).max(160.0);
-        let width = |label: &str| Canvas::text_width(SIZE, label) + 12.0;
-        // Rows as wide as fit; past two, the last badge says how many more.
-        let mut rows: Vec<Vec<(String, u32)>> = vec![Vec::new()];
-        let mut used = 0.0;
-        for chip in &chips {
-            let w = width(&chip.0);
-            if used > 0.0 && used + GAP + w > room {
-                if rows.len() == 2 {
-                    // Room for the count of the rest (which grows with each badge given up).
-                    loop {
-                        let shown: usize = rows.iter().map(Vec::len).sum();
-                        let more = format!("+{}", chips.len() - shown);
-                        let last = rows.last_mut().unwrap();
-                        if last.is_empty()
-                            || last.iter().map(|(l, _)| width(l) + GAP).sum::<f32>() + width(&more)
-                                <= room
-                        {
-                            last.push((more, 0x8a8aa0));
-                            break;
-                        }
-                        last.pop();
-                    }
-                    break;
-                }
-                rows.push(Vec::new());
-                used = 0.0;
-            }
-            used += if used > 0.0 { GAP } else { 0.0 } + w;
-            rows.last_mut().unwrap().push(chip.clone());
-        }
-        for (r, row) in rows.iter().enumerate() {
-            let total = row.iter().map(|(l, _)| width(l)).sum::<f32>()
-                + GAP * row.len().saturating_sub(1) as f32;
-            let (mut x, ry) = (cx - total / 2.0, y + r as f32 * (H + 3.0));
-            for (label, col) in row {
-                let w = width(label);
-                c.round_rect([x, ry], [w, H], 4.0, rgba(*col, 0.2), rgba(*col, 0.9), 1.0);
-                c.text_centered(
-                    x + w / 2.0,
-                    ry + (H - SIZE) / 2.0,
-                    SIZE,
-                    rgba(*col, 1.0),
-                    label,
-                );
-                x += w + GAP;
-            }
-        }
-    }
-
-    /// The pp, a screen below the results, as osu!'s performance breakdown: the pp, the
-    /// difficulty and accuracy parts measured against an SS's, what a full combo and an SS would
-    /// give, and what the play did to the player's online total. `count` (0-1) counts it up.
-    fn draw_performance(&self, c: &mut Canvas, count: f64) {
-        let w = c.width;
-        let pw = (w - 48.0).min(620.0);
-        // Centred between the friends chip (top right, down to y 54) and the buttons.
-        let h = if self.breakdown.is_some() {
-            200.0
+    /// The row of buttons along `[x, y, w, h]` as song select's lane of actions: the way back at
+    /// the left, the main action at the right where Play is (Retry; Next map in Journey; Watch
+    /// replay for a leaderboard score), the others between. On a crowded row the words give way
+    /// to the keys; on a phone there are no keys to name.
+    fn draw_foot(&self, c: &mut Canvas, [x, y, w, h]: [f32; 4], phone: bool) {
+        let mid = y + h / 2.0;
+        let size = if phone { 14.0 } else { text::BODY };
+        let key = |k: &'static str| (!phone).then_some(k);
+        let enter = Hit::Key(KeyCode::Enter);
+        let main = if self.opened.is_some() {
+            self.replay.is_some().then(|| {
+                (
+                    tr!("Watch replay", "リプレイを見る", "Смотреть повтор"),
+                    enter,
+                )
+            })
+        } else if self.journey {
+            Some((
+                tr!("Next map", "次の譜面", "Следующая карта"),
+                Hit::JourneyNext,
+            ))
+        } else if self.gone {
+            None
         } else {
-            80.0
+            Some((tr!("Retry", "リトライ", "Заново"), enter))
         };
-        let (x, y) = (
-            (w - pw) / 2.0,
-            RESULTS_SCROLL + 64.0 + ((RESULTS_VIEW - 64.0 - h) / 2.0).max(0.0),
-        );
-        let (label, value) = (rgba(0x8a8aa0, 1.0), rgba(0xffffff, 1.0));
-        let Some(b) = self.breakdown else {
-            c.round_rect(
-                [x, y],
-                [pw, h],
-                8.0,
-                rgba(0x15151d, 0.9),
-                rgba(0x2a2a38, 1.0),
-                1.0,
-            );
-            c.text(x + 16.0, y + 12.0, 8.0, label, "PERFORMANCE");
-            let note = if self.job.is_some() {
-                "working it out..."
-            } else {
-                self.no_pp.unwrap_or("no pp for this play")
-            };
-            c.text_centered(
-                x + pw / 2.0,
-                y + 44.0,
-                9.0,
-                label,
-                &Canvas::fit(9.0, pw - 32.0, note),
-            );
-            return;
+        let back = if self.opened.is_some() {
+            tr!("Back", "戻る", "Назад")
+        } else if self.journey {
+            tr!("Journey", "ジャーニー", "Journey")
+        } else {
+            tr!("Song select", "選曲", "Выбор песни")
         };
-        c.round_rect(
-            [x, y],
-            [pw, h],
-            8.0,
-            rgba(0x15151d, 0.9),
-            rgba(0x2a2a38, 1.0),
-            1.0,
-        );
-        c.text(x + 16.0, y + 12.0, 8.0, label, "PERFORMANCE");
-        crate::style::star_pill(c, x + pw - 14.0, y + 9.0, 8.0, Some(b.stars as f32));
-        // Two columns: the pp and its parts, then what could have been and the total.
-        let col_w = (pw - 48.0) / 2.0;
-        let (lx, rx) = (x + 16.0, x + 32.0 + col_w);
-        let big = c.text(
-            lx,
-            y + 34.0,
-            26.0,
-            rgba(0xff8ad8, 1.0),
-            &format!("{:.0}", b.pp * count),
-        );
-        c.text(lx + 6.0 + big, y + 49.0, 10.0, rgba(0xff8ad8, 1.0), "pp");
-        let of_ss = if b.if_ss > 0.0 {
-            b.pp / b.if_ss * 100.0
+        let mut others: Vec<(&'static style::Icon, &str, &'static str, Hit)> = Vec::new();
+        if self.journey && self.journey_save {
+            others.push((
+                crate::menu::Item::Download.icon_art(),
+                tr!("Save", "保存", "Сохранить"),
+                "S",
+                Hit::JourneySave,
+            ));
+        }
+        if self.replay.is_some() {
+            if self.opened.is_none() {
+                others.push((
+                    &style::REPLAY,
+                    tr!("Watch replay", "リプレイを見る", "Смотреть повтор"),
+                    "R",
+                    Hit::Key(KeyCode::KeyR),
+                ));
+            }
+            others.push((
+                &style::FILM,
+                tr!("Export video", "動画を書き出す", "Экспорт видео"),
+                "V",
+                Hit::Key(KeyCode::KeyV),
+            ));
+        }
+        if self.keep_replay {
+            others.push((
+                crate::menu::Item::Download.icon_art(),
+                tr!("Save replay", "リプレイを保存", "Сохранить повтор"),
+                "K",
+                Hit::Key(KeyCode::KeyK),
+            ));
+        }
+        let gap = 8.0;
+        let back_w = style::icon_button_width(back, key("Esc"), size);
+        let mut main_w = if main.is_some() {
+            (w * MAIN_SHARE).clamp(
+                if phone { 160.0 } else { 120.0 },
+                if phone { 280.0 } else { 200.0 },
+            )
         } else {
             0.0
         };
-        c.text(lx, y + 72.0, 7.0, label, &format!("{of_ss:.0}% of an SS"));
-        for (i, (name, v, max)) in [
-            ("Difficulty", b.difficulty, b.ss_difficulty),
-            ("Accuracy", b.accuracy, b.ss_accuracy),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let by = y + 100.0 + i as f32 * 40.0;
-            c.text(lx, by, 8.0, rgba(0xc8c8d8, 1.0), name);
-            c.text_right(lx + col_w, by, 8.0, value, &format!("{:.0}", v * count));
-            c.round_rect(
-                [lx, by + 15.0],
-                [col_w, 6.0],
-                3.0,
-                rgba(0x2a2a38, 1.0),
-                rgba(0, 0.0),
-                0.0,
-            );
-            let f = if max > 0.0 {
-                ((v / max).clamp(0.0, 1.0) * count) as f32
-            } else {
-                0.0
+        let widths = |compact: bool| -> f32 {
+            others
+                .iter()
+                .map(|(_, label, k, _)| match (compact, phone) {
+                    (false, _) => style::icon_button_width(label, key(k), size),
+                    (true, false) => style::icon_button_width(k, None, size),
+                    (true, true) => style::icon_button_width("", None, size),
+                })
+                .sum::<f32>()
+                + gap * others.len().saturating_sub(1) as f32
+        };
+        let room = |main_w: f32| w - back_w - main_w - 4.0 * gap;
+        let compact = widths(false) > room(main_w);
+        if widths(compact) > room(main_w) && main_w > 0.0 {
+            main_w = (w - back_w - widths(compact) - 4.0 * gap).max(MAIN_MIN_W);
+        }
+        style::block_button(
+            c,
+            [x + 6.0, mid],
+            &style::BACK,
+            back,
+            key("Esc"),
+            size,
+            false,
+            Hit::Key(KeyCode::Escape),
+            h,
+        );
+        // Between the way back and the main action, in the middle of the room left.
+        let span = widths(compact);
+        let from = x + back_w + 2.0 * gap;
+        let to = x + w - main_w - 2.0 * gap;
+        let mut bx = (from + ((to - from) - span) / 2.0).max(from);
+        for (icon, label, k, hit) in &others {
+            let (label, cap): (&str, Option<&str>) = match (compact, phone) {
+                (false, _) => (label, key(k)),
+                (true, false) => (k, None),
+                (true, true) => ("", None),
             };
-            if f > 0.0 {
+            bx += style::block_button(c, [bx + 6.0, mid], icon, label, cap, size, false, *hit, h)
+                + gap;
+        }
+        if let Some((label, hit)) = main {
+            let bar = [x + w - main_w, y, main_w, h];
+            style::lane_end_button_keyed(c, "results-main", bar, label, key("Enter"), hit, true);
+            if let Some((f, _)) = self.nonstop {
                 c.round_rect(
-                    [lx, by + 15.0],
-                    [(col_w * f).max(6.0), 6.0],
-                    3.0,
-                    rgba(accent(), 1.0),
+                    [bar[0], bar[1]],
+                    [bar[2] * f.clamp(0.0, 1.0), bar[3]],
+                    style::radius::CONTROL,
+                    rgba(0xffffff, 0.14),
                     rgba(0, 0.0),
                     0.0,
                 );
             }
         }
-        let mut rows = vec![
-            ("Full combo", format!("{:.0} pp", b.if_fc), 0xffffff),
-            ("SS", format!("{:.0} pp", b.if_ss), 0xffffff),
-            (
-                "Combo",
-                format!("{} / {}", self.stats.max_combo, b.max_combo),
-                0xffffff,
-            ),
-        ];
-        // What it did to the online total (sent plays only).
-        match self.total {
-            Some(t) => {
-                let (change, col) = match t.before.map(|b| t.after - b) {
-                    Some(g) if g >= 0.05 => (format!("+{g:.1} pp"), 0x86E05A),
-                    Some(_) if t.settling => ("...".to_string(), 0x8a8aa0),
-                    Some(_) => ("none".to_string(), 0x8a8aa0),
-                    None => ("-".to_string(), 0x8a8aa0),
-                };
-                rows.push(("Total", format!("{:.0} pp", t.after), 0xffffff));
-                rows.push(("Change", change, col));
-                rows.push((
-                    "Rank",
-                    t.rank
-                        .map(|r| format!("#{r}"))
-                        .unwrap_or_else(|| "-".into()),
-                    0xc8c8d8,
-                ));
-            }
-            None if self.total_due => rows.push(("Total", "...".to_string(), 0x8a8aa0)),
-            None => {}
-        }
-        for (i, (name, v, col)) in rows.iter().enumerate() {
-            // The total under a line of its own.
-            let ry = y + 36.0 + i as f32 * 24.0 + if i >= 3 { 12.0 } else { 0.0 };
-            if i == 3 {
-                c.rect(rx, ry - 13.0, col_w, 1.0, rgba(0x2a2a38, 1.0));
-            }
-            c.text(rx, ry, 8.0, label, name);
-            c.text_right(rx + col_w, ry, 8.0, rgba(*col, 1.0), v);
-        }
     }
 }
 
-/// How far right of the screen's middle the vote panel starts, and where the stats' right column
-/// ends (its widest line, "MEAN    +0.0 ms", drawn from 30 right of the middle).
-const VOTE_FROM_MIDDLE: f32 = 205.0;
-const STATS_RIGHT_END: f32 = 195.0;
+/// GREAT, OK and MISS as the results name them.
+fn judgement_names() -> [&'static str; 3] {
+    [
+        tr!("GREAT", "良", "GREAT"),
+        tr!("OK", "可", "OK"),
+        tr!("MISS", "不可", "MISS"),
+    ]
+}
 
 /// A thumbs up in pixels: `O` the outline, `H` light, `Y` the hand, `S` its shade, `D` the
 /// creases between the fingers, `h` / `C` / `c` the cuff lit, plain and shaded (in the vote's
@@ -997,84 +1991,9 @@ fn burst(c: &mut Canvas, x: f32, y: f32, t: f32, col: u32) {
     }
 }
 
-/// A small arrow head at (`x`, `y`), pointing down (`down`) or up.
-fn chevron(c: &mut Canvas, x: f32, y: f32, down: bool, col: [f32; 4]) {
-    let tip = if down { -1.0 } else { 1.0 };
-    for side in [-1.0f32, 1.0] {
-        c.rect(x + side * 2.0 - 3.0, y - 0.9, 6.0, 1.8, col);
-        if let Some(sh) = c.shapes.last_mut() {
-            sh.angle = side * tip * std::f32::consts::FRAC_PI_4;
-        }
-    }
-}
-
 #[cfg(test)]
 mod thumb_tests {
     use super::*;
-
-    /// The vote panel is right of the stats, clear of every line of them, and on screen: on a
-    /// wide screen, a 16:9 one and the narrowest window (where it shows the thumbs alone).
-    #[test]
-    fn the_vote_stays_clear_of_the_stats_on_every_width() {
-        let stats = crate::game::Stats {
-            great: 1234,
-            ok: 567,
-            miss: 89,
-            max_combo: 1890,
-            roll_ticks: 321,
-            strong: 456,
-            ..Default::default()
-        };
-        for width in [1066.0, 853.3, 640.0] {
-            let mut r = Results::new("map".into(), stats.clone(), crate::game::Windows::new(5.0));
-            r.shown = std::time::Instant::now() - std::time::Duration::from_secs(10);
-            r.vote_on = Some(crate::online::PlayedMap {
-                hash: 1,
-                name: "map".into(),
-                set_id: None,
-            });
-            let mut c = Canvas {
-                width,
-                audit: true,
-                ..Default::default()
-            };
-            r.draw(&mut c);
-            let votes: Vec<[f32; 4]> = c
-                .hits
-                .iter()
-                .filter(|h| matches!(h.hit, Hit::Key(KeyCode::KeyL | KeyCode::KeyN)))
-                .map(|h| h.rect)
-                .collect();
-            assert_eq!(votes.len(), 2, "at {width}");
-            let lines = [
-                "GREAT",
-                "OK ",
-                "MISS",
-                "MAX COMBO",
-                "UR ",
-                "MEAN",
-                "DRUMROLL",
-                "BIG x2",
-            ];
-            for (range, text) in &c.texts {
-                if !lines.iter().any(|l| text.starts_with(l)) {
-                    continue;
-                }
-                let right = c.shapes[range.clone()]
-                    .iter()
-                    .map(|s| s.center[0] + s.half[0])
-                    .fold(f32::MIN, f32::max);
-                for v in &votes {
-                    assert!(
-                        right < v[0],
-                        "at {width}: {text:?} runs to {right}, the vote from {}",
-                        v[0]
-                    );
-                    assert!(v[0] + v[2] <= width, "at {width}: the vote off screen");
-                }
-            }
-        }
-    }
 
     /// The vote thumb is drawn row by row from the first row's width: every row has it, and
     /// only the sprite's letters are in it; the glitched rows are in it.

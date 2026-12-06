@@ -7584,8 +7584,8 @@ impl State {
             return;
         }
         let (vx, vy) = self.mouse_virtual();
-        if let Some(r) = self.scene.screen_mut::<ResultsScreen>() {
-            r.results.scroll(notches < 0);
+        // The results fit on one screen: nothing for the wheel to move there.
+        if self.scene.screen_is::<ResultsScreen>() {
             return;
         }
         if self.on_menu() {
@@ -16981,6 +16981,11 @@ impl State {
             Hit::JourneyLevelStep(d) => self.journey_step_level(d),
             Hit::JourneyLevelOpen => self.journey_open_level_picker(),
             Hit::JourneySave => self.journey_save_current(),
+            Hit::ResultsTab(tab) => {
+                if let Some(r) = self.scene.screen_mut::<ResultsScreen>() {
+                    r.results.tab = Some(ui::Tab::from_index(tab));
+                }
+            }
             Hit::JourneyNext => {
                 let failed = self
                     .scene

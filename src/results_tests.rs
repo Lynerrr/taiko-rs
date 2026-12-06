@@ -817,3 +817,224 @@ fn the_results_letter_has_song_selects_colour() {
         );
     }
 }
+
+/// A results screen with every number filled in, as the variants below start from.
+fn full_results() -> ui::Results {
+    let stats = game::Stats {
+        great: 900,
+        ok: 80,
+        miss: 20,
+        max_combo: 400,
+        score: 812_345,
+        roll_ticks: 12,
+        strong: 34,
+        errors: (0..980).map(|k| f64::from(k % 61) - 30.0).collect(),
+        key_presses: [250, 260, 240, 230],
+        ..Default::default()
+    };
+    let mut r = ui::Results::new(
+        "Artist - Title [Oni]".into(),
+        stats,
+        game::Windows::new(5.0),
+    );
+    r.shown = Instant::now() - Duration::from_secs(10);
+    r.replay = Some(PathBuf::from("/nonexistent/replay.json"));
+    r
+}
+
+/// What `r` draws on a window `width` wide: its texts and what can be clicked.
+fn drawn(r: &ui::Results, width: f32) -> (Vec<String>, Vec<crate::hit::Hit>) {
+    let mut c = Canvas {
+        width,
+        audit: true,
+        ..Default::default()
+    };
+    r.draw(&mut c);
+    (
+        c.texts.iter().map(|(_, t)| t.clone()).collect(),
+        c.hits.iter().map(|h| h.hit).collect(),
+    )
+}
+
+/// Every kind of results has its way back and its main action as buttons beside the keys: a
+/// play's (Retry, Watch replay, Export video, the vote), a failed one's (Save replay too),
+/// Journey's (Next map), a leaderboard score's (Watch replay as the main action, until its
+/// replay is in), practice's, and one whose map has left the library (only the way back). And
+/// none of them scrolls.
+#[test]
+fn every_kind_of_results_has_its_buttons() {
+    use crate::hit::Hit;
+    let key = Hit::Key;
+    let vote_on = crate::online::PlayedMap {
+        hash: 1,
+        name: "map".into(),
+        set_id: None,
+    };
+    let mut own = full_results();
+    own.vote_on = Some(vote_on.clone());
+    let mut failed = full_results();
+    (failed.failed, failed.keep_replay) = (true, true);
+    let mut journey = full_results();
+    (journey.journey, journey.journey_save) = (true, true);
+    let mut opened = full_results();
+    opened.partial = true;
+    opened.opened = Some(ui::Opened {
+        player: "someone".into(),
+        date: 0,
+        online: true,
+    });
+    let mut fetching = full_results();
+    fetching.replay = None;
+    fetching.opened = Some(ui::Opened {
+        player: "someone".into(),
+        date: 0,
+        online: true,
+    });
+    let mut practice = full_results();
+    practice.part = Some("1:23 - 2:40".into());
+    practice.no_pp = Some("practice gets no pp");
+    let mut gone = full_results();
+    (gone.gone, gone.replay) = (true, None);
+    let enter = key(KeyCode::Enter);
+    let (r, v, k) = (key(KeyCode::KeyR), key(KeyCode::KeyV), key(KeyCode::KeyK));
+    let (like, not) = (key(KeyCode::KeyL), key(KeyCode::KeyN));
+    let cases: [(&str, &ui::Results, Vec<Hit>, Vec<Hit>); 7] = [
+        ("own", &own, vec![enter, r, v, like, not], vec![k]),
+        ("failed", &failed, vec![enter, r, v, k], vec![like]),
+        (
+            "journey",
+            &journey,
+            vec![Hit::JourneyNext, Hit::JourneySave, r, v],
+            vec![enter],
+        ),
+        ("opened", &opened, vec![enter, v], vec![r, k]),
+        (
+            "opened, replay on its way",
+            &fetching,
+            vec![],
+            vec![enter, r, v],
+        ),
+        ("practice", &practice, vec![enter, r, v], vec![k]),
+        ("gone", &gone, vec![], vec![enter, r, v]),
+    ];
+    for width in [853.3, 640.0] {
+        for (name, results, has, lacks) in &cases {
+            let (_, hits) = drawn(results, width);
+            assert!(
+                hits.contains(&key(KeyCode::Escape)),
+                "{name} @{width}: no way back"
+            );
+            for hit in has {
+                assert!(hits.contains(hit), "{name} @{width}: no {hit:?}");
+            }
+            for hit in lacks {
+                assert!(!hits.contains(hit), "{name} @{width}: {hit:?}");
+            }
+            for scroll in [KeyCode::PageDown, KeyCode::PageUp] {
+                assert!(!hits.contains(&key(scroll)), "{name} @{width}: scrolls");
+            }
+        }
+    }
+}
+
+/// On 4:3 the right column has tabs: a click on one shows it, Tab steps through them and round
+/// again. On 16:9 the timing is in the middle card and there are no tabs to click.
+#[test]
+fn the_results_tabs_show_the_timing_on_narrow_screens() {
+    use crate::hit::Hit;
+    let mut r = full_results();
+    r.pp = Some(123.4);
+    let (texts, hits) = drawn(&r, 853.3);
+    assert!(texts.iter().any(|t| t == "TIMING"), "the timing on 16:9");
+    assert!(!hits.iter().any(|h| matches!(h, Hit::ResultsTab(_))));
+    let (texts, hits) = drawn(&r, 640.0);
+    let timing = Hit::ResultsTab(ui::Tab::Timing.index());
+    assert!(hits.contains(&timing), "a Timing tab on 4:3");
+    assert!(!texts.iter().any(|t| t == "TIMING"), "the breakdown first");
+    r.tab = Some(ui::Tab::Timing);
+    let (texts, _) = drawn(&r, 640.0);
+    assert!(texts.iter().any(|t| t == "TIMING"));
+    r.next_tab();
+    assert_eq!(r.tab, Some(ui::Tab::Performance), "round to the first");
+    r.next_tab();
+    assert_eq!(r.tab, Some(ui::Tab::Timing));
+}
+
+/// The hands' keys are in the note colours the player set (`game::note_colours`): the kats'
+/// colour on the outer keys, the dons' on the inner ones.
+#[test]
+fn the_results_hands_are_in_the_note_colours() {
+    game::set_frame_look(Some(game::Look {
+        note_colours: multiverse::Colours::own(0x123456, 0x654321),
+        ..game::Look::default()
+    }));
+    let notes = game::note_colours();
+    let r = full_results();
+    let mut c = Canvas {
+        width: 853.3,
+        audit: true,
+        ..Default::default()
+    };
+    r.draw(&mut c);
+    game::set_frame_look(None);
+    let colour = |label: &str| {
+        let (range, _) = c
+            .texts
+            .iter()
+            .find(|(_, t)| t.starts_with(label))
+            .unwrap_or_else(|| panic!("no {label}"));
+        let [red, green, blue, _] = c.shapes[range.start]
+            .fill
+            .map(|v| (v * 255.0).round() as u32);
+        red << 16 | green << 8 | blue
+    };
+    for (key, want) in [
+        ("LK ", notes.kat()),
+        ("LD ", notes.don()),
+        ("RD ", notes.don()),
+        ("RK ", notes.kat()),
+    ] {
+        assert_eq!(colour(key), want, "{key}");
+    }
+    assert_eq!(
+        [notes.don(), notes.kat()],
+        [0x123456, 0x654321],
+        "the colours were set"
+    );
+}
+
+/// The hit errors as a histogram, its axis marked at the hit windows' edges; a score without
+/// them (an old one, or a leaderboard score until its replay is played through) says the windows
+/// on a line instead, never an empty chart.
+#[test]
+fn the_timing_shows_the_windows_with_or_without_hit_errors() {
+    let r = full_results();
+    let great = format!("{:+.0}", r.windows.great);
+    let ok = format!("{:+.0} ms", r.windows.ok);
+    for width in [853.3, 640.0] {
+        let mut r = full_results();
+        r.tab = Some(ui::Tab::Timing);
+        let (texts, _) = drawn(&r, width);
+        assert!(
+            texts.contains(&great) && texts.contains(&ok),
+            "@{width}: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "HIT WINDOWS"));
+        r.stats.errors.clear();
+        let (texts, _) = drawn(&r, width);
+        assert!(
+            !texts.contains(&great) && !texts.contains(&ok),
+            "@{width}: a chart"
+        );
+        assert!(
+            texts.iter().any(|t| t == "HIT WINDOWS"),
+            "@{width}: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(&format!("±{:.0} ms", r.windows.great))),
+            "@{width}: the windows"
+        );
+    }
+}

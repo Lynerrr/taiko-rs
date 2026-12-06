@@ -105,10 +105,6 @@ impl Screen for ResultsScreen {
         Some(2)
     }
 
-    fn finger_scrolls(&self) -> bool {
-        true
-    }
-
     fn map_entry(&self) -> Option<usize> {
         (!self.gone).then_some(self.entry)
     }
@@ -132,16 +128,7 @@ impl Screen for ResultsScreen {
             window,
             ..
         } = key;
-        if repeat
-            && !matches!(
-                code,
-                KeyCode::ArrowUp
-                    | KeyCode::ArrowDown
-                    | KeyCode::Backspace
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-            )
-        {
+        if repeat && code != KeyCode::Backspace {
             return;
         }
         if state.handle_global_key(code, window) {
@@ -161,17 +148,7 @@ impl Screen for ResultsScreen {
             self.held = true;
         }
         match code {
-            KeyCode::ArrowDown
-            | KeyCode::ArrowUp
-            | KeyCode::PageDown
-            | KeyCode::PageUp
-            | KeyCode::Home
-            | KeyCode::End => {
-                results.scroll(matches!(
-                    code,
-                    KeyCode::ArrowDown | KeyCode::PageDown | KeyCode::End
-                ));
-            }
+            KeyCode::Tab => results.next_tab(),
             KeyCode::KeyR if state.modifiers_ctrl => {
                 if !self.gone && self.entry < state.library.len() {
                     state.retry_slice(self.entry, self.from, self.to);
@@ -265,7 +242,6 @@ impl Screen for ResultsScreen {
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
         let results = &mut self.results;
         results.poll();
-        results.animate(canvas.dt_ms);
         // Back to the preview point when the song ends, like osu!.
         if let (Some((track, again)), Some(a)) = (&results.music, &state.audio) {
             let end = track.frames() as f64 / a.rate as f64 * 1000.0;
@@ -275,7 +251,34 @@ impl Screen for ResultsScreen {
         }
         results.journey = state.playing_journey();
         results.journey_save = state.journey.playing_cached.is_some();
-        results.draw(canvas);
+        results.gone = self.gone;
+        results.head = (!self.gone)
+            .then(|| state.library.get(self.entry))
+            .flatten()
+            .map(|e| {
+                let rate = results
+                    .mods
+                    .rate_override()
+                    .map_or(results.rate.unwrap_or(1.0), |(r, _)| r);
+                ui::Head {
+                    title: e.title().to_string(),
+                    artist: e.artist().to_string(),
+                    version: e.meta.version.clone(),
+                    creator: e.meta.creator.clone(),
+                    level: e.meta.level,
+                    // The played mods' and speed's, once the breakdown has them.
+                    stars: results
+                        .breakdown
+                        .map(|b| b.stars as f32)
+                        .or_else(|| state.stars.get(self.entry, rate)),
+                    status: state.map_status(self.entry),
+                    liked: state.select.is_liked(e),
+                    picture: preview::background_path(e),
+                }
+            });
+        results.part = results_part(self.from, self.to);
+        results.nonstop = None;
+        let mut next = false;
         if results.journey
             && state.cfg.journey_flow == crate::config::JourneyFlow::Nonstop
             && !self.held
@@ -287,27 +290,17 @@ impl Screen for ResultsScreen {
                 self.count_from = Some(frame.now);
             }
             let from = self.count_from.unwrap_or(results.shown);
-            let left = NONSTOP_RESULTS.saturating_sub(frame.now.saturating_duration_since(from));
-            if left.is_zero() {
-                let failed = results.failed;
-                state.journey_next_from_results(failed);
-                state.journey.autostart = true;
-                return None;
-            }
-            let secs = left.as_secs_f32().ceil() as u32;
-            let line = tr!(
-                "Next map in {secs}...   Enter: now   Esc: stop",
-                "{secs}秒後に次の譜面...   Enter: 今すぐ   Esc: 止める",
-                "Следующая карта через {secs}...   Enter: сейчас   Esc: стоп";
-                [] [secs]
-            );
-            canvas.text_centered(
-                canvas.width / 2.0,
-                canvas.height - 16.0,
-                8.0,
-                crate::render::rgba(0x22d4c0, 1.0),
-                &line,
-            );
+            let waited = frame.now.saturating_duration_since(from);
+            let left = NONSTOP_RESULTS.saturating_sub(waited);
+            next = left.is_zero();
+            let done = waited.as_secs_f32() / NONSTOP_RESULTS.as_secs_f32();
+            results.nonstop = Some((done.min(1.0), left.as_secs_f32().ceil() as u32));
+        }
+        results.draw(canvas);
+        if next {
+            let failed = results.failed;
+            state.journey_next_from_results(failed);
+            state.journey.autostart = true;
         }
         None
     }
@@ -423,12 +416,7 @@ fn send_play(unsent: score_outbox::Unsent, token: String) -> Receiver<Sent> {
 }
 
 pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64>) -> String {
-    let part = match (from, to) {
-        (Some(f), Some(t)) => format!("  {} - {}", fmt_time(f), fmt_time(t)),
-        (Some(f), None) => format!("  from {}", fmt_time(f)),
-        (None, Some(t)) => format!("  to {}", fmt_time(t)),
-        (None, None) => String::new(),
-    };
+    let part = results_part(from, to).map_or_else(String::new, |p| format!("  {p}"));
     // A TJA chart says so: its scores stay on this computer.
     let tja = if matches!(m.windows, beatmap::WindowSource::Arcade { .. }) {
         "  · TJA"
@@ -436,6 +424,16 @@ pub(crate) fn results_title(m: &beatmap::Meta, from: Option<f64>, to: Option<f64
         ""
     };
     format!("{} - {} [{}]{part}{tja}", m.artist, m.title, m.version)
+}
+
+/// The part of a map practised, from `from` to `to` (None: all of it).
+pub(crate) fn results_part(from: Option<f64>, to: Option<f64>) -> Option<String> {
+    match (from, to) {
+        (Some(f), Some(t)) => Some(format!("{} - {}", fmt_time(f), fmt_time(t))),
+        (Some(f), None) => Some(format!("from {}", fmt_time(f))),
+        (None, Some(t)) => Some(format!("to {}", fmt_time(t))),
+        (None, None) => None,
+    }
 }
 
 /// Whether plays on library map `e` give pp (only ranked, approved and loved ones do, as on

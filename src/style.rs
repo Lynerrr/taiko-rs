@@ -750,6 +750,46 @@ pub const BACK: Icon = [
     "................",
     "................",
 ];
+/// Watch the replay: the play button in a ring.
+pub const REPLAY: Icon = [
+    "................",
+    ".....######.....",
+    "...##......##...",
+    "..#..........#..",
+    ".#....#.......#.",
+    ".#....##......#.",
+    "#.....###......#",
+    "#.....####.....#",
+    "#.....####.....#",
+    "#.....###......#",
+    ".#....##......#.",
+    ".#....#.......#.",
+    "..#..........#..",
+    "...##......##...",
+    ".....######.....",
+    "................",
+];
+
+/// Export a video: a frame of film between its perforated edges.
+pub const FILM: Icon = [
+    "................",
+    "................",
+    "################",
+    "#.##.##.##.##.##",
+    "################",
+    "##............##",
+    "##............##",
+    "##............##",
+    "##............##",
+    "##............##",
+    "##............##",
+    "################",
+    "#.##.##.##.##.##",
+    "################",
+    "................",
+    "................",
+];
+
 /// Search: a magnifying glass.
 pub const SEARCH: Icon = [
     "................",
@@ -1234,15 +1274,39 @@ pub fn lane_end_button(
     hit: crate::hit::Hit,
     disc_shown: bool,
 ) {
-    lane_end_button_in(c, key, rect, label, hit, disc_shown, role::primary());
+    lane_end_button_in(c, key, rect, label, None, hit, disc_shown, role::primary());
 }
 
-/// `lane_end_button` in `col` instead of the accent.
+/// `lane_end_button` with the key that does the same (`caption`) small at its right end.
+pub fn lane_end_button_keyed(
+    c: &mut Canvas,
+    key: &'static str,
+    rect: [f32; 4],
+    label: &str,
+    caption: Option<&str>,
+    hit: crate::hit::Hit,
+    disc_shown: bool,
+) {
+    lane_end_button_in(
+        c,
+        key,
+        rect,
+        label,
+        caption,
+        hit,
+        disc_shown,
+        role::primary(),
+    );
+}
+
+/// `lane_end_button_keyed` in `col` instead of the accent.
+#[allow(clippy::too_many_arguments)]
 pub fn lane_end_button_in(
     c: &mut Canvas,
     key: &'static str,
     [x, y, w, h]: [f32; 4],
     label: &str,
+    caption: Option<&str>,
     hit: crate::hit::Hit,
     disc_shown: bool,
     col: u32,
@@ -1267,7 +1331,21 @@ pub fn lane_end_button_in(
         crate::menu::note(c, crate::menu::Item::Play, at[0], at[1], r * grow);
     }
     let lx = at[0] + r + 10.0;
-    let room = w - (lx - x) - 8.0;
+    let mut room = w - (lx - x) - 8.0;
+    if let Some(cap) = caption {
+        let cw = Canvas::text_width(text::CAPTION, cap);
+        if room - cw - 8.0 >= Canvas::text_width(size, label).min(room * 0.6) {
+            let ink = rgba(tint(col, 0xffffff, 0.6), 0.8);
+            c.text_right(
+                x + w - 8.0,
+                Canvas::text_y_mid(y + h / 2.0, text::CAPTION),
+                text::CAPTION,
+                ink,
+                cap,
+            );
+            room -= cw + 8.0;
+        }
+    }
     glitch_text(
         c,
         lx,
@@ -1324,7 +1402,19 @@ pub fn badge_row(
     room: f32,
     most: usize,
 ) -> f32 {
-    let size = text::CAPTION;
+    badge_row_in(c, [x, y], chips, room, most, [text::CAPTION, BADGE_ROW_H])
+}
+
+/// `badge_row` with its labels `size` on badges `h` tall (a phone's header, its half
+/// resolution drawing small text at the font's own size).
+pub fn badge_row_in(
+    c: &mut Canvas,
+    [x, y]: [f32; 2],
+    chips: &[(&str, u32)],
+    room: f32,
+    most: usize,
+    [size, h]: [f32; 2],
+) -> f32 {
     let width = |label: &str| Canvas::text_width(size, label) + 10.0;
     // As many as fit with the chip for the rest (none needed when all of them show).
     let fits = |n: usize| {
@@ -1346,8 +1436,8 @@ pub fn badge_row(
     let mut at = x;
     let mut badge_at = |c: &mut Canvas, label: &str, col: u32| {
         let w = width(label);
-        badge(c, [at, y, w, BADGE_ROW_H], col);
-        let ty = Canvas::text_y_mid(y + BADGE_ROW_H / 2.0, size);
+        badge(c, [at, y, w, h], col);
+        let ty = Canvas::text_y_mid(y + h / 2.0, size);
         let ink = rgba(badge_ink(col), 1.0);
         c.text_centered(at + w / 2.0, ty, size, ink, label);
         at += w + BADGE_ROW_GAP;
@@ -1366,19 +1456,32 @@ pub fn badge_row(
 /// Hands back where the next would start.
 pub fn tab_row(
     c: &mut Canvas,
-    [x, y, h]: [f32; 3],
+    at: [f32; 3],
     gap: f32,
     tabs: &[(&str, bool, crate::hit::Hit)],
 ) -> f32 {
-    let (ty, th) = (y + (h - 18.0) / 2.0, 18.0);
+    tab_row_in(c, at, gap, 7.0, 18.0, tabs)
+}
+
+/// `tab_row` with its words `size` and each tab `th` tall (a finger's on a phone).
+pub fn tab_row_in(
+    c: &mut Canvas,
+    [x, y, h]: [f32; 3],
+    gap: f32,
+    size: f32,
+    th: f32,
+    tabs: &[(&str, bool, crate::hit::Hit)],
+) -> f32 {
+    let ty = y + (h - th) / 2.0;
     let mut tx = x;
     for &(label, lit, hit) in tabs {
-        let tw = Canvas::text_width(7.0, label) + 20.0;
+        let tw = Canvas::text_width(size, label) + 20.0;
         let hover = c.hovered(tx, ty, tw, th);
         if lit {
+            // Under the word as far as on song select's 18 tall tabs, however tall the tab.
             c.rect(
                 tx + radius::SMALL,
-                ty + th - 3.0,
+                ty + th / 2.0 + size * 6.0 / 7.0,
                 tw - 2.0 * radius::SMALL,
                 2.0,
                 rgba(render::accent(), 1.0),
@@ -1393,8 +1496,8 @@ pub fn tab_row(
         };
         c.text_centered(
             tx + tw / 2.0,
-            Canvas::text_y_mid(ty + th / 2.0, 7.0),
-            7.0,
+            Canvas::text_y_mid(ty + th / 2.0, size),
+            size,
             rgba(col, 1.0),
             label,
         );

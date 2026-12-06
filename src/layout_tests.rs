@@ -1257,20 +1257,29 @@ fn assert_every_screen_fits() {
     opened.replay_error = Some("that replay isn't on the server".into());
     s.scene = crate::screens::results::ResultsScreen::scene(Box::new(opened), 0, None);
     check(&mut s, "results of an online score", &mut out);
-    // Scrolled down to the pp.
-    for failed in [false, true] {
-        let mut r = results(failed);
-        (r.scroll, r.scroll_to) = (ui::RESULTS_SCROLL, ui::RESULTS_SCROLL);
-        s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
-        check(
-            &mut s,
-            if failed {
-                "results failed, performance"
+    // The right column's other tabs (narrow screens and phones show them; a wide one shows
+    // the timing in the middle whatever is picked), with the vote under them or as a tab.
+    for (tab, name) in [
+        (ui::Tab::Timing, "results, timing"),
+        (ui::Tab::Rate, "results, rate"),
+    ] {
+        for failed in [false, true] {
+            let mut r = results(failed);
+            r.tab = Some(tab);
+            r.vote_on = Some(crate::online::PlayedMap {
+                hash: 1,
+                name: LONG_NAME.to_string(),
+                set_id: None,
+            });
+            r.stats.errors = (0..400).map(|k| f64::from(k % 41) - 20.0).collect();
+            s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
+            let name = if failed {
+                format!("{name}, failed")
             } else {
-                "results, performance"
-            },
-            &mut out,
-        );
+                name.to_string()
+            };
+            check(&mut s, &name, &mut out);
+        }
     }
     s.mp_menu.account = None;
     s.me = None;
@@ -2700,4 +2709,108 @@ fn deleting_a_mod_preset_asks_first() {
     assert!(s.cfg.mod_presets.is_empty());
     assert_eq!(s.preset_deleting, None);
     assert!(s.mod_select.is_some());
+}
+
+/// The results with a long map in the header (all its badges, a part practised), each tab
+/// open, Non-stop counting down and a map that has left the library: all of it on one screen,
+/// nothing overlapping, at every width, and laid out for a thumb on a phone at its half
+/// resolution.
+#[test]
+fn the_results_fit_on_one_screen_at_every_width_and_on_a_phone() {
+    let results = |failed: bool, tab: ui::Tab| {
+        let stats = game::Stats {
+            great: 12_345,
+            ok: 678,
+            miss: 90,
+            max_combo: 9_999,
+            score: 98_765_432,
+            roll_ticks: 4_321,
+            strong: 1_234,
+            errors: (0..2000).map(|k| f64::from(k % 81) - 40.0).collect(),
+            key_presses: [3_456, 4_567, 5_678, 6_789],
+            ..Default::default()
+        };
+        let mut r = ui::Results::new(LONG_NAME.into(), stats, game::Windows::new(5.0));
+        r.shown = Instant::now() - Duration::from_secs(10);
+        r.failed = failed;
+        r.keep_replay = failed;
+        r.replay = Some(PathBuf::from("/nonexistent/replay.json"));
+        r.rank = Some((12, 345));
+        r.seed = Some(u64::MAX);
+        r.set_mods(Mods::parse("HD,HR,FL,RD,SU,MR"), 1.25);
+        r.tab = Some(tab);
+        r.part = Some("12:34 - 56:07".into());
+        r.vote_on = Some(crate::online::PlayedMap {
+            hash: 1,
+            name: LONG_NAME.into(),
+            set_id: None,
+        });
+        r.no_pp = failed.then_some("failed plays get no pp");
+        r.pp = (!failed).then_some(1234.5);
+        r.total = (!failed).then_some(ui::Total {
+            before: Some(12_333.3),
+            after: 12_345.6,
+            rank: Some(99_999),
+            settling: false,
+        });
+        r.breakdown = (!failed).then_some(pp::Breakdown {
+            pp: 1234.5,
+            difficulty: 1234.5,
+            accuracy: 345.6,
+            if_fc: 1500.2,
+            if_ss: 1888.8,
+            ss_difficulty: 1500.0,
+            ss_accuracy: 500.0,
+            stars: 12.34,
+            max_combo: 12_345,
+        });
+        r.head = Some(ui::Head {
+            title: "Extremely Long Song Title That Goes On And On (Extended Mix Ver.)".into(),
+            artist: "Camellia feat. Hatsune Miku & Some Other Very Long Artist Name".into(),
+            version: "Hyperdimensional Inner Oni Collab Difficulty".into(),
+            creator: LONG_NAME.into(),
+            level: None,
+            stars: Some(12.34),
+            status: Some(("LOVED", 0xff66aa)),
+            liked: true,
+            picture: None,
+        });
+        r
+    };
+    let mut out = Vec::new();
+    for phone in [false, true] {
+        PHONE.with(|p| p.set(phone));
+        crate::mobile::phone_for_tests::set(phone);
+        render::set_text_grid(phone.then_some(540.0 / render::VIRTUAL_HEIGHT));
+        for failed in [false, true] {
+            for tab in [ui::Tab::Performance, ui::Tab::Timing, ui::Tab::Rate] {
+                let r = results(failed, tab);
+                let what = format!("results {tab:?} failed {failed} phone {phone}");
+                check_draw(&what, &mut out, |c| r.draw(c));
+            }
+        }
+        let mut r = results(false, ui::Tab::Performance);
+        (r.journey, r.journey_save, r.nonstop) = (true, true, Some((0.4, 3)));
+        check_draw(&format!("results nonstop phone {phone}"), &mut out, |c| {
+            r.draw(c)
+        });
+        let mut r = results(false, ui::Tab::Timing);
+        (r.gone, r.head, r.partial) = (true, None, true);
+        r.stats.errors.clear();
+        r.opened = Some(ui::Opened {
+            player: LONG_NAME.into(),
+            date: 0,
+            online: true,
+        });
+        check_draw(&format!("results gone phone {phone}"), &mut out, |c| {
+            r.draw(c)
+        });
+    }
+    PHONE.with(|p| p.set(false));
+    crate::mobile::phone_for_tests::set(false);
+    render::set_text_grid(None);
+    for p in &out {
+        eprintln!("{p}");
+    }
+    assert!(out.is_empty(), "{} layout problems", out.len());
 }

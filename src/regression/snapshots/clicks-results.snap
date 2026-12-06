@@ -1,5 +1,4 @@
-screen results: Results, 4 areas
-Key(Enter) @347,434 -> Play +"00000000" +"0pp" +"100.00%" +"1920x1080 (full screen)" -"00912345" -"123 pp" -"96.09%" -"A" -"ALT -" -"BIG x2  0" -19 more
-Key(Escape) @493,434 -> Select +"." +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +43 more -"00912345" -"123 pp" -"96.09%" -"A" -"ALT -" -"BIG x2  0" -18 more
-Key(PageDown) @427,459 -> Results +"scroll up: results" -"scroll down: 123 pp breakdown"
+screen results: Results, 3 areas
+Key(Escape) @67,449 -> Select +"." +"0:00 / 0:10" +"0:09" +"1 diff" +"1 songs, 1 maps  |  taiko only" +"200" +42 more -"+0.0 ms" -"0" -"0.0" -"00912345" -"1" -"123" -31 more
+Key(Enter) @764,449 -> Play +"00000000" +"0pp" +"100.00%" +"1920x1080 (full screen)" -"+0.0 ms" -"0" -"0.0" -"00912345" -"1" -"123" -36 more
 Account @820,9 -> Results

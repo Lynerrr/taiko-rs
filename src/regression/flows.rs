@@ -2830,9 +2830,12 @@ fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
     assert_eq!(s.scores.len(), scores_before, "a failed play is no score");
     now += Duration::from_millis(16);
     let c = frame(&mut s, now);
-    assert!(shows(&c, "Watch replay  (R)"));
-    assert!(shows(&c, "Export video  (V)"));
-    assert!(shows(&c, "Save replay  (K)"));
+    let button = |s: &State, c: &Canvas, label: &str, key: KeyCode| {
+        shows(c, label) && s.hits.iter().any(|h| h.hit == hit::Hit::Key(key))
+    };
+    assert!(button(&s, &c, "Watch replay", KeyCode::KeyR));
+    assert!(button(&s, &c, "Export video", KeyCode::KeyV));
+    assert!(button(&s, &c, "Save replay", KeyCode::KeyK));
 
     press(&mut s, KeyCode::KeyK, now);
     let (_, kept, keep) = results(&s).unwrap();
@@ -2849,7 +2852,8 @@ fn a_failed_plays_replay_is_kept_only_when_the_player_saves_it() {
     );
     now += Duration::from_millis(16);
     let c = frame(&mut s, now);
-    assert!(!shows(&c, "Save replay  (K)"));
+    assert!(!shows(&c, "Save replay"));
+    assert!(!s.hits.iter().any(|h| h.hit == hit::Hit::Key(KeyCode::KeyK)));
 
     // Watched, it fails where the play did.
     press(&mut s, KeyCode::KeyR, now);

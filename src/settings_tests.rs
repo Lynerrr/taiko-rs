@@ -2252,8 +2252,10 @@ fn the_leaderboard_scrolls_with_the_wheel() {
     assert_eq!(s.board_scroll, 0);
 }
 
+/// Everything on the results is on one screen: the wheel, the arrows and the page keys move
+/// nothing, and no button scrolls; the way back and Retry are on screen.
 #[test]
-fn the_results_scroll_down_to_the_pp_and_back() {
+fn the_results_fit_on_one_screen_with_nothing_to_scroll() {
     let mut s = select_with_scores();
     let mut r = ui::Results::new(
         "map".into(),
@@ -2264,36 +2266,47 @@ fn the_results_scroll_down_to_the_pp_and_back() {
         game::Windows::new(5.0),
     );
     r.no_pp = Some("no pp here");
+    r.shown = Instant::now() - Duration::from_secs(10);
     s.scene = crate::screens::results::ResultsScreen::scene(Box::new(r), 0, None);
-    let scroll = |s: &State| match s
-        .scene
-        .screen_as::<crate::screens::results::ResultsScreen>()
-    {
-        Some(r) => r.results.scroll_to,
-        _ => panic!("left the results"),
+    let hits = |s: &mut State| {
+        let mut c = Canvas::default();
+        s.build_frame(&mut c, Instant::now(), 853.3);
+        assert!(
+            s.scene
+                .screen_is::<crate::screens::results::ResultsScreen>(),
+            "left the results"
+        );
+        s.hits.iter().map(|h| (h.hit, h.rect)).collect::<Vec<_>>()
     };
-    // One notch takes it all the way, either way.
-    s.wheel(-1);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL);
-    s.wheel(-5);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL, "no further than the pp");
-    s.wheel(1);
-    assert_eq!(scroll(&s), 0.0);
-    s.key(KeyCode::ArrowDown, false, None, Instant::now(), None);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL);
-    s.key(KeyCode::Home, false, None, Instant::now(), None);
-    assert_eq!(scroll(&s), 0.0);
-    // The hint under the buttons goes there too.
-    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    s.click(crate::hit::Hit::Key(KeyCode::PageDown), None);
-    assert_eq!(scroll(&s), ui::RESULTS_SCROLL);
-    s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
-    assert!(
-        s.hits
+    let before = hits(&mut s);
+    for key in [KeyCode::Escape, KeyCode::Enter] {
+        let (_, [x, y, w, h]) = *before
             .iter()
-            .any(|h| h.hit == crate::hit::Hit::Key(KeyCode::PageUp)),
-        "and back up"
-    );
+            .find(|h| h.0 == crate::hit::Hit::Key(key))
+            .unwrap_or_else(|| panic!("no {key:?} button"));
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 853.3 && y + h <= 480.0,
+            "{key:?} off screen"
+        );
+    }
+    for scroll in [KeyCode::PageDown, KeyCode::PageUp] {
+        assert!(
+            !before.iter().any(|h| h.0 == crate::hit::Hit::Key(scroll)),
+            "a {scroll:?} button"
+        );
+    }
+    s.wheel(-1);
+    assert_eq!(hits(&mut s), before, "the wheel moved something");
+    s.wheel(3);
+    for key in [
+        KeyCode::ArrowDown,
+        KeyCode::PageDown,
+        KeyCode::End,
+        KeyCode::Home,
+    ] {
+        s.key(key, false, None, Instant::now(), None);
+    }
+    assert_eq!(hits(&mut s), before, "a key moved something");
 }
 
 #[test]
