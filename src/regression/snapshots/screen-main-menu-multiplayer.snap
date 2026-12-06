@@ -8,25 +8,26 @@ text  109,29   o
 text  136,29   r
 text  150,29   s
 text  125,35   .
-text  175,239  PLAY
-text  284,239  JOURNEY
-text  406,239  EDITOR
-text  509,239  MULTIPLAYER
-text  636,239  DOWNLOAD
-text  754,239  SETTINGS
+text  167,239  PLAY
+text  259,239  JOURNEY
+text  363,239  EDITOR
+text  450,239  MULTIPLAYER
+text  560,239  DOWNLOAD
+text  661,239  SETTINGS
+text  775,239  EXIT
 text  266,286  MULTIPLAYER
 text  277,330  Play with friends and everyone else
 text   25,437  NOW PLAYING
 text   25,452  Regression - basics [basics]
-hit   128,140   118x124  MenuItem(0)
-hit   246,140   118x124  MenuItem(1)
-hit   364,140   118x124  MenuItem(2)
-hit   483,140   118x124  MenuItem(3)
-hit   601,140   118x124  MenuItem(4)
-hit   719,140   118x124  MenuItem(5)
-hit   803,440    36x28   MenuExit
-hit   763,440    36x28   DiscordServer
-hit   723,440    36x28   Support
+hit   128,140   101x124  MenuItem(0)
+hit   229,140   101x124  MenuItem(1)
+hit   331,140   101x124  MenuItem(2)
+hit   432,140   101x124  MenuItem(3)
+hit   533,140   101x124  MenuItem(4)
+hit   635,140   101x124  MenuItem(5)
+hit   736,140   101x124  MenuItem(6)
+hit   803,440    36x28   DiscordServer
+hit   763,440    36x28   Support
 hit   260,437    26x24   Music(Prev)
 hit   290,437    26x24   Music(Toggle)
 hit   320,437    26x24   Music(Next)

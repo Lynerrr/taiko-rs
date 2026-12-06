@@ -14,15 +14,17 @@ pub enum Item {
     Download,
     Editor,
     Settings,
+    Exit,
 }
 
-pub const ITEMS: [Item; 6] = [
+pub const ITEMS: [Item; 7] = [
     Item::Play,
     Item::Journey,
     Item::Editor,
     Item::Multiplayer,
     Item::Download,
     Item::Settings,
+    Item::Exit,
 ];
 
 /// The editor's "NEW!" sticker and glow stay until this Unix time (2026-12-31 00:00 UTC).
@@ -145,22 +147,6 @@ const DISCORD_FACE: [&str; 12] = [
     "...#........#...",
 ];
 
-const EXIT_FACE: [&str; 12] = [
-    "................",
-    "................",
-    "...##......##...",
-    "....##....##....",
-    ".....##..##.....",
-    "......####......",
-    "......####......",
-    ".....##..##.....",
-    "....##....##....",
-    "...##......##...",
-    "................",
-    "................",
-];
-const EXIT_GREY: u32 = 0x4a4a60;
-
 const HEART: [&str; 12] = [
     "..####....####..",
     ".######..######.",
@@ -268,6 +254,24 @@ const PENCIL: Icon = [
     "..#.............",
     "................",
 ];
+const CROSS: Icon = [
+    "................",
+    ".##..........##.",
+    ".###........###.",
+    "..###......###..",
+    "...###....###...",
+    "....###..###....",
+    ".....######.....",
+    "......####......",
+    "......####......",
+    ".....######.....",
+    "....###..###....",
+    "...###....###...",
+    "..###......###..",
+    ".###........###.",
+    ".##..........##.",
+    "................",
+];
 
 impl Item {
     fn name(self) -> &'static str {
@@ -278,6 +282,7 @@ impl Item {
             Item::Download => tr!("DOWNLOAD", "ダウンロード", "ЗАГРУЗКА"),
             Item::Editor => tr!("EDITOR", "エディタ", "РЕДАКТОР"),
             Item::Settings => tr!("SETTINGS", "設定", "НАСТРОЙКИ"),
+            Item::Exit => tr!("EXIT", "終了", "ВЫХОД"),
         }
     }
 
@@ -316,6 +321,7 @@ impl Item {
                 "Звук, клавиши, скин, оффсет"
             )
             .into(),
+            Item::Exit => tr!("Close taiko.rs", "taiko.rsを閉じる", "Закрыть taiko.rs").into(),
         }
     }
 
@@ -325,6 +331,7 @@ impl Item {
             Item::Journey => 0x22c8b8,
             Item::Multiplayer | Item::Settings => KAT,
             Item::Editor => 0x9b6cff,
+            Item::Exit => 0x6f6f86,
         }
     }
 
@@ -341,6 +348,7 @@ impl Item {
             Item::Download => &ARROW,
             Item::Editor => &PENCIL,
             Item::Settings => &crate::style::GEAR,
+            Item::Exit => &CROSS,
         }
     }
 
@@ -663,7 +671,9 @@ impl Menu {
         self.draw_title(c, f.maps);
         draw_footer(c, f);
         // The whole screen glitches with a hit note, over as its turn is.
-        let spin = self.spin.filter(|_| self.glitch);
+        let spin = self
+            .spin
+            .filter(|(_, i)| self.glitch && ITEMS[*i] != Item::Exit);
         if let Some(k) = spin.and_then(|(_, i)| self.spinning(i)) {
             c.glitch = Some([1.0 - k, (self.clock / GLITCH_MS) as u32 as f32 % 4096.0]);
         }
@@ -1103,7 +1113,8 @@ impl Menu {
                     grown,
                     k,
                     pressed,
-                    self.glitch.then_some((self.clock / GLITCH_MS) as u32),
+                    // Exit asks a calm question: it turns, but stays whole.
+                    (self.glitch && *item != Item::Exit).then_some((self.clock / GLITCH_MS) as u32),
                 ),
                 None => draw_note(c, &self.arts[i], x, note_y() - hop, grown, 1.0),
             }
@@ -1621,14 +1632,13 @@ fn pixel_button(
     ([x, y, w, h], hover)
 }
 
-/// Leaving the game, the way to our Discord server and supporting the game, side by side in
-/// the corner: how much width they take.
+/// The ways to our Discord server and to supporting the game, side by side in the corner:
+/// how much width they take.
 fn draw_corner_buttons(c: &mut Canvas, right: f32, bottom: f32) -> f32 {
     let gap = 4.0;
-    let (exit, on_exit) = pixel_button(c, right, bottom, &EXIT_FACE, EXIT_GREY, Hit::MenuExit);
     let (discord, on_discord) = pixel_button(
         c,
-        exit[0] - gap,
+        right,
         bottom,
         &DISCORD_FACE,
         DISCORD_BLURPLE,
@@ -1642,9 +1652,7 @@ fn draw_corner_buttons(c: &mut Canvas, right: f32, bottom: f32) -> f32 {
         SUPPORT_RED,
         Hit::Support,
     );
-    let label = if on_exit {
-        Some(tr!("Exit (Esc)", "終了 (Esc)", "Выход (Esc)"))
-    } else if on_discord {
+    let label = if on_discord {
         Some("Discord")
     } else if on_support {
         Some(tr!(
@@ -1835,8 +1843,8 @@ mod tests {
     fn the_short_way_round_and_back_to_the_same_note() {
         let mut m = Menu::new();
         m.pick(ITEMS.len() - 1);
-        assert_eq!(m.selected, -1, "Settings is one step back from Play");
-        assert_eq!(m.current(), Item::Settings);
+        assert_eq!(m.selected, -1, "Exit is one step back from Play");
+        assert_eq!(m.current(), Item::Exit);
         m.step(2);
         assert_eq!(m.current(), Item::Journey);
         m.pick(1);
@@ -1892,6 +1900,14 @@ mod tests {
             assert_eq!(m.spinning(5), Some(0.5));
         }
         assert_eq!(frame(&mut m, 16.0).glitch, None);
+    }
+
+    #[test]
+    fn exit_turns_without_glitching_the_screen() {
+        let mut m = Menu::new();
+        m.pick(ITEMS.iter().position(|i| *i == Item::Exit).unwrap());
+        m.hit();
+        assert_eq!(frame(&mut m, SPIN_MS / 2.0).glitch, None);
     }
 
     #[test]
@@ -2157,7 +2173,7 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0][0] + w[0][2] <= w[1][0] + 0.01)
         );
-        assert!(first[0][0] > drum_w() && first[5][0] + first[5][2] <= 853.3 - panel_x());
+        assert!(first[0][0] > drum_w() && first[6][0] + first[6][2] <= 853.3 - panel_x());
         m.step(3);
         let c = frame(&mut m, 16.0);
         assert_eq!(note_spots(&c), first, "choosing doesn't move the notes");
@@ -2271,7 +2287,6 @@ mod tests {
     fn the_corner_faces_are_16_by_12() {
         assert!(DISCORD_FACE.iter().all(|row| row.len() == 16));
         assert!(HEART.iter().all(|row| row.len() == 16));
-        assert!(EXIT_FACE.iter().all(|row| row.len() == 16));
         assert!(DISCORD_INVITE.starts_with("https://discord.gg/"));
     }
 }

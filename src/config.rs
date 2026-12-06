@@ -1134,7 +1134,7 @@ impl Default for Config {
             epilepsy_warning: true,
             main_menu: true,
             legacy_menu: false,
-            menu_notes: false,
+            menu_notes: true,
             menu_notes_dim: 0.0,
             guide_seen: false,
             check_updates: true,
@@ -2976,15 +2976,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn main_menu_defaults_to_calm_effects_and_respects_saved_preferences() {
+    fn main_menu_defaults_keep_notes_on_and_glitch_off_and_respect_saved_preferences() {
         let flags = "send_crash_reports = false\ndiscord_presence = false\n";
         let defaults = Config::parse_text(flags);
-        assert!(!defaults.menu_notes);
+        assert!(defaults.menu_notes);
         assert!(!defaults.menu_glitch);
-        let enabled =
-            Config::parse_text(&format!("{flags}menu_notes = true\nmenu_glitch = true\n"));
-        assert!(enabled.menu_notes);
-        assert!(enabled.menu_glitch);
+        let toggled =
+            Config::parse_text(&format!("{flags}menu_notes = false\nmenu_glitch = true\n"));
+        assert!(!toggled.menu_notes);
+        assert!(toggled.menu_glitch);
     }
 
     #[test]
