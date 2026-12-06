@@ -31,6 +31,22 @@ A release published before that line existed is called by its short commit.
 3. Right after, on dev: bump `version` to the next minor (`X.(Y+1).0`) in `Cargo.toml` and
    `Cargo.lock`, so dev's builds are the next version's test builds.
 
+### Writing the release changelog
+
+Both the in-game "What's new" window and the Discord bot publish the squash commit's `Changelog:`
+lines (the Discord bot posts them once the `latest` GitHub release finishes publishing, attaches
+the version automatically, and splits long posts across multiple embeds). To keep release notes
+readable:
+
+- Make the first `Changelog:` line a short headline with the version and 2-4 main highlights:
+  `Changelog: taiko.rs X.Y.Z: <highlight 1>, <highlight 2> and fixes`.
+- List only the net difference stable players see: skip fixes for bugs that first appeared on `dev`
+  in the same release cycle.
+- Group related changes into roughly 8-18 concise one-sentence bullets (major features first, then
+  UI/UX improvements, then fixes) instead of pasting every raw `dev` commit line.
+- Omit `Changelog: Builds are now version X.Y.Z` filler lines; the version is already in the title
+  and release metadata.
+
 ## A fix straight to stable
 
 A `release/*` cherry-pick pull request into stable bumps the patch (`X.Y.1`) in the same pull
