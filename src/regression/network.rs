@@ -4012,6 +4012,7 @@ fn failing_mirror_switches_search_permanently_to_nekoha_fallback() {
                 query_key: "query",
                 amount_key: "amount",
                 server_sort: true,
+                server_genre_lang: false,
             },
             set: "",
             download: "",
@@ -4032,6 +4033,7 @@ fn failing_mirror_switches_search_permanently_to_nekoha_fallback() {
                 query_key: "q",
                 amount_key: "limit",
                 server_sort: false,
+                server_genre_lang: false,
             },
             set: "",
             download: "",
@@ -4063,6 +4065,7 @@ fn failing_mirror_switches_search_permanently_to_nekoha_fallback() {
         "hubris",
         Some(1),
         (crate::download::SortKey::Ranked, true),
+        crate::download::SearchFilter::default(),
         0,
     )
     .unwrap();
@@ -4089,6 +4092,7 @@ fn failing_mirror_switches_search_permanently_to_nekoha_fallback() {
         "hubris",
         Some(1),
         (crate::download::SortKey::Ranked, true),
+        crate::download::SearchFilter::default(),
         0,
     )
     .unwrap();
@@ -4109,6 +4113,7 @@ fn failing_mirror_switches_search_permanently_to_nekoha_fallback() {
         "hubris",
         Some(1),
         (crate::download::SortKey::Ranked, true),
+        crate::download::SearchFilter::default(),
         0,
     )
     .unwrap();
@@ -4164,6 +4169,7 @@ fn blocked_mirror_is_skipped_on_subsequent_set_status_lookups() {
                 query_key: "q",
                 amount_key: "limit",
                 server_sort: false,
+                server_genre_lang: false,
             },
             set: blocked_set,
             download: "",

@@ -215,6 +215,8 @@ pub enum Hit {
     DlDismiss(usize),
     DlCategory(usize),
     DlSort(usize),
+    DlGenre(usize),
+    DlLanguage(usize),
     /// A row of the song select leaderboard (opens its results) / its video button, and a row
     /// of the online leaderboard.
     ScoreRow(usize),

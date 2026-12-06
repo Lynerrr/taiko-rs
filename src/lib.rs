@@ -1956,6 +1956,8 @@ impl State {
                     favourite_count: 0,
                     rating: 0.0,
                     ranked_date: String::new(),
+                    genre_id: None,
+                    language_id: None,
                     custom: None,
                 });
                 if let Some(l) = &mut self.score_link {
@@ -11618,6 +11620,8 @@ impl State {
                     favourite_count: 0,
                     rating: 0.0,
                     ranked_date: String::new(),
+                    genre_id: None,
+                    language_id: None,
                     custom: None,
                 });
                 // The chat may be closed by the time it's done: say it's coming right away.
@@ -15477,6 +15481,8 @@ impl State {
                 favourite_count: 0,
                 rating: 0.0,
                 ranked_date: String::new(),
+                genre_id: None,
+                language_id: None,
                 custom: None,
             }),
             None => {
@@ -15486,6 +15492,7 @@ impl State {
                         download::Category::Any,
                         download::SortKey::Relevance,
                         true,
+                        download::SearchFilter::default(),
                         0,
                     )
                     .and_then(|(sets, _)| {
@@ -15668,6 +15675,8 @@ impl State {
                 favourite_count: 0,
                 rating: 0.0,
                 ranked_date: String::new(),
+                genre_id: None,
+                language_id: None,
                 custom: None,
             };
             // A transfer that's still going is given up before starting the new one.
@@ -16378,6 +16387,8 @@ impl State {
             favourite_count: 0,
             rating: 0.0,
             ranked_date: String::new(),
+            genre_id: None,
+            language_id: None,
             custom: None,
         };
         self.toast(format!("updating {} - {}...", set.artist, set.title));
@@ -17069,7 +17080,9 @@ impl State {
             }
             Hit::DlSource(i) => self.browse.set_source(browse::Source::ALL[i]),
             Hit::DlMenu(0) => self.browse.toggle_menu(browse::Menu::Status),
-            Hit::DlMenu(_) => self.browse.toggle_menu(browse::Menu::Sort),
+            Hit::DlMenu(1) => self.browse.toggle_menu(browse::Menu::Sort),
+            Hit::DlMenu(2) => self.browse.toggle_menu(browse::Menu::Genre),
+            Hit::DlMenu(_) => self.browse.toggle_menu(browse::Menu::Language),
             Hit::DlMenuClose => self.browse.menu = None,
             Hit::DlSortDir => self.browse.flip_sort(),
             Hit::DlHideInstalled => {
@@ -17108,6 +17121,16 @@ impl State {
             Hit::DlSort(i) => {
                 if let Some(&s) = self.browse.sorts().get(i) {
                     self.browse.set_sort(s);
+                }
+            }
+            Hit::DlGenre(i) => {
+                if let Some(&g) = download::OsuGenre::ALL.get(i) {
+                    self.browse.set_genre(g);
+                }
+            }
+            Hit::DlLanguage(i) => {
+                if let Some(&l) = download::OsuLanguage::ALL.get(i) {
+                    self.browse.set_language(l);
                 }
             }
             Hit::SettingsSection(i) => {
