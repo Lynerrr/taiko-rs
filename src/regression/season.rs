@@ -243,8 +243,15 @@ fn pressing_play_detaches_santa_hat_and_drops_it_downward() {
     c0.dt_ms = 16.0;
     menu.draw(&mut c0, &f, &mut eggs);
 
-    // Hit Play: detaches the hat.
+    // Hit Play with FRAME_THEME cleared (as on the real input thread): must still detach the hat.
+    render::set_frame_theme(None);
     menu.hit();
+
+    render::set_frame_theme(Some(Theme {
+        animations: true,
+        season: Season::NewYear,
+        ..Theme::default()
+    }));
 
     let mut f_away = f;
     f_away.away = Some(crate::menu::Item::Play);
@@ -254,15 +261,18 @@ fn pressing_play_detaches_santa_hat_and_drops_it_downward() {
     c_early.clear(853.3);
     c_early.dt_ms = 50.0;
     menu.draw(&mut c_early, &f_away, &mut eggs);
+    menu.draw_hat_fall(&mut c_early);
 
     let mut c_late = Canvas::default();
     c_late.clear(853.3);
     c_late.dt_ms = 450.0;
     menu.draw(&mut c_late, &f_away, &mut eggs);
+    menu.draw_hat_fall(&mut c_late);
 
     render::set_frame_theme(None);
 
-    // Both frames render the falling hat; the later frame has rotated shapes further down.
+    // Both frames render the falling hat (in screen space via draw_hat_fall); the later frame has
+    // rotated shapes further down.
     let max_y_early = c_early
         .shapes
         .iter()

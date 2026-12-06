@@ -343,12 +343,15 @@ pub fn draw(
     for (k, route) in ROUTES.iter().enumerate() {
         let universe = universes[(k + shift) % universes.len()];
         if garland {
-            // Festive garland wire along the route curve.
-            const SEGS: usize = 36;
+            // Festive garland wire running edge-to-edge across the screen (`route_point` starts at
+            // `0.06 * width` when `along = 0`, so start slightly negative to reach the left edge).
+            const SEGS: usize = 38;
+            const START_ALONG: f32 = -0.08;
             let wire_alpha = (0.34 * bright).min(0.6);
-            let mut prev = route_point(route, 0.0, secs, width, swell);
+            let mut prev = route_point(route, START_ALONG, secs, width, swell);
             for s in 1..=SEGS {
-                let next = route_point(route, s as f32 / SEGS as f32, secs, width, swell);
+                let along = START_ALONG + (1.0 - START_ALONG) * (s as f32 / SEGS as f32);
+                let next = route_point(route, along, secs, width, swell);
                 crate::season::draw_garland_wire_segment(c, prev, next, wire_alpha);
                 prev = next;
             }
@@ -527,12 +530,14 @@ pub fn draw_more(c: &mut Canvas, view: &View, clock: f32, shift: usize, crowd: C
         let bright = view.fade * shown * left * (1.0 + crowd.kiai * 0.6);
         let garland = crate::season::is_new_year();
         if garland {
-            const SEGS: usize = 36;
+            const SEGS: usize = 38;
+            const START_ALONG: f32 = -0.08;
             let wire_alpha = (0.18 * bright).min(0.35);
-            let [px, py] = route_point(route, 0.0, secs, width, swell);
+            let [px, py] = route_point(route, START_ALONG, secs, width, swell);
             let mut prev = [px + dx, py];
             for s in 1..=SEGS {
-                let [nx, ny] = route_point(route, s as f32 / SEGS as f32, secs, width, swell);
+                let along = START_ALONG + (1.0 - START_ALONG) * (s as f32 / SEGS as f32);
+                let [nx, ny] = route_point(route, along, secs, width, swell);
                 let next = [nx + dx, ny];
                 crate::season::draw_garland_wire_segment(c, prev, next, wire_alpha);
                 prev = next;

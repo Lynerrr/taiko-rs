@@ -608,10 +608,9 @@ impl Menu {
         let item = self.current();
         self.burst = Some((self.clock, item));
         self.spin = Some((self.clock, self.index()));
-        if crate::season::is_new_year()
-            && render::animations()
-            && let Some(([x, y], width)) = self.last_hat
-        {
+        // `hit()` runs on the input thread where the render thread-local `FRAME_THEME` is unset;
+        // `last_hat` is only populated during `draw()` when `season::is_new_year()` is active.
+        if let Some(([x, y], width)) = self.last_hat {
             self.hat_fall = Some(HatFall {
                 at: self.clock,
                 x,
@@ -684,6 +683,12 @@ impl Menu {
             self.draw_flashes(c);
             self.draw_panel(c);
         }
+        if crate::season::is_new_year() {
+            let w = c.width - 2.0 * panel_x();
+            crate::season::draw_panel_frost(c, panel_x(), lane_top(), w, lane_h());
+        } else {
+            self.last_hat = None;
+        }
         self.play_song(
             c,
             f.ghosts.map(|g| g.dimmed(f.lane_dim)).as_ref(),
@@ -692,7 +697,9 @@ impl Menu {
         self.draw_lane(c, f.away);
         self.draw_drum(c);
         self.draw_burst(c);
-        self.draw_hat_fall(c);
+        if !f.shifting {
+            self.draw_hat_fall(c);
+        }
         self.draw_kiai(c, !f.shifting);
         // Over the panel's edge and the kiai's frame, which would cut through it.
         if let Some((x, y)) = self.chip.take() {
@@ -973,11 +980,13 @@ impl Menu {
     /// corner brackets that slide to the selected one. Choosing moves only the selector; in a
     /// kiai the notes hop on the beat.
     fn draw_panel(&self, c: &mut Canvas) {
-        let w = c.width - 2.0 * panel_x();
-        crate::style::panel(c, panel_x(), lane_top(), w, lane_h());
-        if crate::season::is_new_year() {
-            crate::season::draw_panel_frost(c, panel_x(), lane_top(), w, lane_h());
-        }
+        crate::style::panel(
+            c,
+            panel_x(),
+            lane_top(),
+            c.width - 2.0 * panel_x(),
+            lane_h(),
+        );
     }
 
     /// The song playing, as autoplay would play it: its notes cross the panel behind the menu's
@@ -1358,7 +1367,7 @@ impl Menu {
     }
 
     /// Draws the Santa hat tumbling downward off the screen after a menu note is hit.
-    fn draw_hat_fall(&self, c: &mut Canvas) {
+    pub fn draw_hat_fall(&self, c: &mut Canvas) {
         let Some(fall) = self.hat_fall else { return };
         if !crate::season::is_new_year() || !render::animations() {
             return;
@@ -1369,9 +1378,9 @@ impl Menu {
         }
         let t = elapsed_ms / HAT_FALL_MS;
         let secs = elapsed_ms / 1000.0;
-        let x = fall.x + 52.0 * secs;
-        let y = fall.y - 140.0 * secs + 0.5 * 960.0 * secs * secs;
-        let angle = -0.16 + secs * 4.8;
+        let x = fall.x + 64.0 * secs;
+        let y = fall.y - 165.0 * secs + 0.5 * 900.0 * secs * secs;
+        let angle = -0.16 + secs * 5.0;
         let alpha = (1.0 - ((t - 0.65) / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         crate::season::draw_santa_hat(c, x, y, fall.width, angle, alpha, self.kiai);
     }
