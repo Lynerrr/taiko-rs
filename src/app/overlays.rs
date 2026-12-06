@@ -6,8 +6,12 @@ use crate::*;
 /// keys (volume, Ctrl+O) and the clipboard's sit between them, where they always have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layer {
+    /// Smooth fade-out right before relaunching the binary.
+    Restarting,
     /// A screenshot being shown: any key closes it.
     Shot,
+    /// The launch-time update check / download gate (runs before the splash).
+    StartupUpdate,
     /// The exit question.
     Quit,
     /// The crash report from the last run.
@@ -49,8 +53,10 @@ pub(crate) enum Layer {
     ModSelect,
 }
 
-const LAYERS: [Layer; 20] = [
+const LAYERS: [Layer; 22] = [
+    Layer::Restarting,
     Layer::Shot,
+    Layer::StartupUpdate,
     Layer::Splash,
     Layer::Quit,
     Layer::Crash,
@@ -82,7 +88,9 @@ pub(crate) enum DrawPass {
 impl Layer {
     fn draw_pass(self) -> DrawPass {
         match self {
-            Self::Shot
+            Self::Restarting
+            | Self::Shot
+            | Self::StartupUpdate
             | Self::Splash
             | Self::Quit
             | Self::Crash
@@ -245,8 +253,14 @@ impl State {
 
     fn draw_layer(&mut self, layer: Layer, canvas: &mut Canvas, now: Instant) {
         match layer {
+            Layer::Restarting => self.draw_restarting(canvas, now),
             Layer::Shot => self.draw_shot_view(canvas),
-            Layer::Splash if self.splash.is_some() => {
+            Layer::StartupUpdate => self.draw_startup_update(canvas, now),
+            Layer::Splash
+                if self.splash.is_some()
+                    && self.startup_update.is_none()
+                    && self.restarting.is_none() =>
+            {
                 let boot = self.boot_log();
                 // Some window managers never report focus.
                 let ready = self.focus_seen || self.started.elapsed() > Duration::from_secs(5);
@@ -267,7 +281,7 @@ impl State {
                 }
             }
             Layer::Social => {
-                if self.overlay_allowed() && self.splash.is_none() {
+                if self.overlay_allowed() && !self.startup_blocking() {
                     let logged_in = self.mp_menu.account.is_some();
                     let (lobby, lobby_unread) = match &self.mp {
                         Some(s) => (Some(&s.chat[..]), s.chat_unread),
@@ -316,7 +330,7 @@ impl State {
                 }
             }
             Layer::Guide => {
-                if let Some(page) = self.guide.page.filter(|_| self.splash.is_none()) {
+                if let Some(page) = self.guide.page.filter(|_| !self.startup_blocking()) {
                     guide::draw(canvas, page, self.guide.binding, &self.cfg);
                 }
             }
@@ -404,12 +418,24 @@ impl State {
     /// Gives the left button to `layer`; true when it took it.
     fn layer_button(&mut self, layer: Layer, pressed: bool, window: Option<&Window>) -> bool {
         match layer {
+            Layer::Restarting => return self.restarting.is_some(),
             Layer::Shot => {
                 if self.shot_view.is_none() {
                     return false;
                 }
                 if pressed {
                     self.close_shot();
+                }
+            }
+            Layer::StartupUpdate => {
+                if self.startup_update.is_none() {
+                    return false;
+                }
+                if pressed {
+                    let (vx, vy) = self.mouse_virtual();
+                    if matches!(self.hit_at(vx, vy), Some(hit::Hit::Key(KeyCode::Escape))) {
+                        self.skip_startup_update();
+                    }
                 }
             }
             Layer::Quit | Layer::Crash | Layer::Support | Layer::Terms | Layer::Changelog => {
@@ -452,7 +478,7 @@ impl State {
                 }
             }
             Layer::Social => {
-                if !pressed || self.splash.is_some() {
+                if !pressed || self.startup_blocking() {
                     return false;
                 }
                 let (vx, vy) = self.mouse_virtual();
@@ -479,6 +505,9 @@ impl State {
                 self.social.close();
             }
             Layer::Splash => {
+                if self.startup_update.is_some() || self.restarting.is_some() {
+                    return false;
+                }
                 let Some(s) = &mut self.splash else {
                     return false;
                 };
@@ -583,7 +612,9 @@ impl State {
     /// Gives the wheel to `layer`; true when it took it.
     fn layer_wheel(&mut self, layer: Layer, notches: i32) -> bool {
         match layer {
+            Layer::Restarting => return self.restarting.is_some(),
             Layer::Shot => return self.shot_view.is_some(),
+            Layer::StartupUpdate => return self.startup_update.is_some(),
             Layer::Splash => return self.splash.is_some(),
             Layer::Quit => return self.quit_asked,
             Layer::Crash => return self.crash_shown(),
@@ -730,7 +761,19 @@ impl State {
                     self.confirm_key(code);
                 }
             }
+            Layer::Restarting => return self.restarting.is_some(),
+            Layer::StartupUpdate => {
+                if self.startup_update.is_none() {
+                    return false;
+                }
+                if !repeat && code == KeyCode::Escape {
+                    self.skip_startup_update();
+                }
+            }
             Layer::Splash => {
+                if self.startup_update.is_some() || self.restarting.is_some() {
+                    return false;
+                }
                 let Some(s) = &mut self.splash else {
                     return false;
                 };
@@ -1069,7 +1112,7 @@ impl State {
 
     /// A page counts as read once it is on screen, the splash out of the way.
     pub(crate) fn tick_guide(&mut self) {
-        if let Some(p) = self.guide.page.filter(|_| self.splash.is_none()) {
+        if let Some(p) = self.guide.page.filter(|_| !self.startup_blocking()) {
             self.guide.read[p] = true;
         }
     }
@@ -1079,7 +1122,7 @@ impl State {
 impl State {
     /// The crash question is up: after the splash, over everything but the exit question.
     pub(crate) fn crash_shown(&self) -> bool {
-        self.crash.is_some() && self.splash.is_none() && !self.quit_asked
+        self.crash.is_some() && !self.startup_blocking() && !self.quit_asked
     }
     /// A key while "taiko.rs crashed last time" is up: copy the report, or not.
     pub(crate) fn crash_key(&mut self, code: KeyCode) {
@@ -1421,6 +1464,200 @@ impl State {
             _ => {}
         }
     }
+
+    /// Launch-time update screen (before the splash and main menu).
+    pub(crate) fn draw_startup_update(&self, c: &mut Canvas, now: Instant) {
+        let Some(up) = &self.startup_update else {
+            return;
+        };
+        let w = c.width;
+        let h = render::VIRTUAL_HEIGHT;
+        c.hits.clear();
+        c.hit(0.0, 0.0, w, h, hit::Hit::Overlay);
+        // Same dark ground as the splash, so handing off to it never flashes.
+        c.rect(0.0, 0.0, w, h, rgba(0x0b0b10, 1.0));
+        match &up.phase {
+            StartupUpdatePhase::Checking { started } => {
+                if now.saturating_duration_since(*started) < STARTUP_CHECK_LABEL_DELAY {
+                    return;
+                }
+                let bw = 280.0f32.min(w - 32.0);
+                let bh = 88.0;
+                let (x, y) = ((w - bw) / 2.0, (h - bh) / 2.0);
+                style::panel(c, x, y, bw, bh);
+                let label = tr!(
+                    "Checking for updates...",
+                    "アップデートを確認中...",
+                    "Проверка обновлений..."
+                );
+                let size = Canvas::fit_size(12.0, 8.0, bw - 28.0, label);
+                style::title(
+                    c,
+                    w / 2.0 - Canvas::text_width(size, label) / 2.0,
+                    y + 22.0,
+                    size,
+                    style::ink::PRIMARY,
+                    label,
+                );
+                let hint = tr!("Esc to skip", "Escでスキップ", "Esc — пропустить");
+                c.text_centered(
+                    w / 2.0,
+                    y + bh - 22.0,
+                    7.0,
+                    rgba(style::ink::CAPTION, 1.0),
+                    hint,
+                );
+            }
+            StartupUpdatePhase::Downloading { version } => {
+                let bw = 360.0f32.min(w - 32.0);
+                let bh = 152.0;
+                let (x, y) = ((w - bw) / 2.0, (h - bh) / 2.0);
+                style::panel(c, x, y, bw, bh);
+
+                let heading = tr!(
+                    "Updating taiko.rs",
+                    "taiko.rsを更新中",
+                    "Обновление taiko.rs"
+                );
+                let size = Canvas::fit_size(14.0, 10.0, bw - 28.0, heading);
+                style::title(
+                    c,
+                    w / 2.0 - Canvas::text_width(size, heading) / 2.0,
+                    y + 18.0,
+                    size,
+                    style::ink::PRIMARY,
+                    heading,
+                );
+
+                let sub = match (update::this_build(), version.is_empty()) {
+                    (Some(cur), false) => format!("{cur} -> {version}"),
+                    (None, false) => version.clone(),
+                    _ => String::new(),
+                };
+                if !sub.is_empty() {
+                    let sub_fit = Canvas::fit(8.0, bw - 32.0, &sub);
+                    c.text_centered(
+                        w / 2.0,
+                        y + 44.0,
+                        8.0,
+                        rgba(style::ink::SECONDARY, 1.0),
+                        &sub_fit,
+                    );
+                }
+
+                // Progress bar.
+                let p = self.updater.progress().clamp(0.0, 1.0);
+                let (done, total) = self.updater.bytes();
+                let bar_x = x + 22.0;
+                let bar_w = bw - 44.0;
+                let bar_y = y + 66.0;
+                let bar_h = 12.0;
+                c.round_rect(
+                    [bar_x, bar_y],
+                    [bar_w, bar_h],
+                    4.0,
+                    rgba(style::tone::CONTROL, 1.0),
+                    rgba(style::tone::EDGE, 1.0),
+                    1.0,
+                );
+                let fill_w = (bar_w - 4.0) * p;
+                if fill_w > 0.5 {
+                    let accent = render::accent();
+                    c.round_rect(
+                        [bar_x + 2.0, bar_y + 2.0],
+                        [fill_w, bar_h - 4.0],
+                        2.5,
+                        rgba(accent, 1.0),
+                        rgba(accent, 1.0),
+                        0.0,
+                    );
+                }
+
+                // Percentage and MB readout.
+                let pct = format!("{:.0}%", p * 100.0);
+                c.text(
+                    bar_x,
+                    bar_y + 18.0,
+                    8.0,
+                    rgba(style::ink::PRIMARY, 1.0),
+                    &pct,
+                );
+                let size_text = if total > 0 {
+                    let done_mb = done as f64 / (1024.0 * 1024.0);
+                    let total_mb = total as f64 / (1024.0 * 1024.0);
+                    format!("{done_mb:.1} / {total_mb:.1} MB")
+                } else {
+                    tr!("downloading...", "ダウンロード中...", "загрузка...").into()
+                };
+                let sw = Canvas::text_width(8.0, &size_text);
+                c.text(
+                    bar_x + bar_w - sw,
+                    bar_y + 18.0,
+                    8.0,
+                    rgba(style::ink::SECONDARY, 1.0),
+                    &size_text,
+                );
+
+                // Skip button: drops back into the game while the download finishes in the background.
+                let skip = tr!("Skip (Esc)", "スキップ (Esc)", "Пропустить (Esc)");
+                let skip_w = (Canvas::text_width(8.0, skip) + 28.0).max(110.0);
+                c.button(
+                    w / 2.0 - skip_w / 2.0,
+                    y + bh - 34.0,
+                    skip_w,
+                    22.0,
+                    skip,
+                    8.0,
+                    hit::Hit::Key(KeyCode::Escape),
+                    false,
+                );
+            }
+        }
+    }
+
+    /// Smooth fade-out overlay shown right before relaunching the binary.
+    pub(crate) fn draw_restarting(&self, c: &mut Canvas, now: Instant) {
+        let Some(r) = &self.restarting else {
+            return;
+        };
+        let w = c.width;
+        let h = render::VIRTUAL_HEIGHT;
+        c.hits.clear();
+        c.hit(0.0, 0.0, w, h, hit::Hit::Overlay);
+        let p = if self.cfg.animations {
+            (now.saturating_duration_since(r.started).as_secs_f32() / RESTART_FADE.as_secs_f32())
+                .clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha = if r.from_startup {
+            1.0
+        } else {
+            1.0 - (1.0 - p).powi(3)
+        };
+        c.rect(0.0, 0.0, w, h, rgba(0x0b0b10, alpha));
+        let label = tr!(
+            "Restarting taiko.rs...",
+            "taiko.rsを再起動中...",
+            "Перезапуск taiko.rs..."
+        );
+        let size = Canvas::fit_size(14.0, 10.0, w - 48.0, label);
+        let text_alpha = if r.from_startup {
+            1.0
+        } else {
+            (p * 2.5).min(1.0)
+        };
+        if text_alpha > 0.02 {
+            style::title(
+                c,
+                w / 2.0 - Canvas::text_width(size, label) / 2.0,
+                h / 2.0 - size / 2.0,
+                size,
+                style::ink::PRIMARY,
+                label,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1437,7 +1674,9 @@ mod tests {
         }
         // A new layer makes this match fail to compile until it's counted (and placed above).
         let counted = |l: Layer| match l {
-            Layer::Shot
+            Layer::Restarting
+            | Layer::Shot
+            | Layer::StartupUpdate
             | Layer::Quit
             | Layer::Crash
             | Layer::Support
@@ -1458,7 +1697,7 @@ mod tests {
             | Layer::PresetNaming
             | Layer::ModSelect => 1,
         };
-        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 20);
+        assert_eq!(all.iter().map(|&l| counted(l)).sum::<usize>(), 22);
     }
 
     /// The overlays don't know which screen is under them: what differs by screen is asked of

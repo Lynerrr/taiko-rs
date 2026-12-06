@@ -157,8 +157,9 @@ impl Updater {
             last_check: Mutex::new(std::time::Instant::now()),
             at_launch: AtomicBool::new(false),
         };
-        // An APK can't replace itself; Android installs updates.
-        if check && !cfg!(target_os = "android") {
+        // An APK can't replace itself; Android installs updates. Local builds have no commit and
+        // never update themselves.
+        if check && BUILD.is_some() && !cfg!(target_os = "android") {
             u.at_launch.store(true, Ordering::Relaxed);
             u.check();
         }
@@ -173,6 +174,25 @@ impl Updater {
     pub fn progress(&self) -> f32 {
         let total = self.total.load(Ordering::Relaxed).max(1);
         (self.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0)
+    }
+
+    /// Bytes downloaded so far and total archive size (0 when unknown).
+    pub fn bytes(&self) -> (u64, u64) {
+        (
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+
+    /// True while the launch-time update check can still auto-install before entering the game.
+    pub fn is_at_launch(&self) -> bool {
+        self.at_launch.load(Ordering::Relaxed)
+    }
+
+    /// Drops the launch-time auto-install (e.g. player skipped or the startup check timed out).
+    /// Any update found later stays on the corner badge until the player chooses to restart.
+    pub fn cancel_launch_install(&self) {
+        self.at_launch.store(false, Ordering::Relaxed);
     }
 
     pub fn channel(&self) -> Channel {
@@ -285,6 +305,14 @@ impl Updater {
             };
         });
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_state(&self, status: Status, at_launch: bool, done: u64, total: u64) {
+        *self.status.lock().unwrap() = status;
+        self.at_launch.store(at_launch, Ordering::Relaxed);
+        self.done.store(done, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
 }
 
 /// The running binary's path, looked up once at startup: after the swap, Linux reports the
@@ -314,11 +342,25 @@ pub fn cleanup() {
     }
 }
 
-/// Starts the (new) binary with the same arguments. The caller then quits.
-pub fn restart() -> Result<(), String> {
+/// Builds the command-line arguments for a relaunch, deduplicating `--skip-splash`.
+fn restart_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    skip_splash: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> =
+        args.into_iter().filter(|a| a != "--skip-splash").collect();
+    if skip_splash {
+        out.push("--skip-splash".into());
+    }
+    out
+}
+
+/// Starts the (new) binary with the same arguments (plus `--skip-splash` when restarting from
+/// inside an already-running session). The caller then quits.
+pub fn restart(skip_splash: bool) -> Result<(), String> {
     let exe = exe_path()?;
     crate::offline::command(&exe)
-        .args(std::env::args_os().skip(1))
+        .args(restart_args(std::env::args_os().skip(1), skip_splash))
         .spawn()
         .map_err(|e| format!("restart: {e}"))?;
     Ok(())
@@ -836,5 +878,35 @@ mod tests {
             Some(&b"\x7fELF!"[..])
         );
         assert_eq!(super::tar_file(&tar, "taiko-rs/missing"), None);
+    }
+
+    #[test]
+    fn restart_args_adds_and_deduplicates_skip_splash() {
+        let base: Vec<std::ffi::OsString> = vec!["--auto".into(), "songs".into()];
+        assert_eq!(
+            super::restart_args(base.clone(), false),
+            vec![
+                std::ffi::OsString::from("--auto"),
+                std::ffi::OsString::from("songs")
+            ]
+        );
+        let with = super::restart_args(base, true);
+        assert_eq!(
+            with,
+            vec![
+                std::ffi::OsString::from("--auto"),
+                std::ffi::OsString::from("songs"),
+                std::ffi::OsString::from("--skip-splash"),
+            ]
+        );
+        // Relaunching again doesn't stack duplicate --skip-splash flags, and false strips it.
+        assert_eq!(super::restart_args(with.clone(), true), with);
+        assert_eq!(
+            super::restart_args(with, false),
+            vec![
+                std::ffi::OsString::from("--auto"),
+                std::ffi::OsString::from("songs")
+            ]
+        );
     }
 }
