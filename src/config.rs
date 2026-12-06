@@ -698,6 +698,8 @@ pub struct Config {
     pub touch_layout: TouchLayout,
     /// Where F12 screenshots go.
     pub screenshot_to: ScreenshotTo,
+    /// Seasonal visual decorations (Auto = Dec 15 - Jan 15, On, or Off).
+    pub seasonal_theme: crate::season::SeasonalTheme,
     /// Where maps saved from Journey go: taiko.rs's own Songs folder (default) or osu!'s.
     pub journey_save_to: JourneySaveTo,
     /// Liking a map in Journey automatically saves it from the temporary cache to the library.
@@ -1053,6 +1055,7 @@ impl Default for Config {
             } else {
                 ScreenshotTo::Clipboard
             },
+            seasonal_theme: crate::season::SeasonalTheme::Auto,
             journey_save_to: JourneySaveTo::Own,
             journey_save_on_like: true,
             journey_focus: JourneyFocus::Any,
@@ -2038,6 +2041,10 @@ impl Config {
                 "screenshot_to" => {
                     cfg.screenshot_to = ScreenshotTo::parse(v).unwrap_or(cfg.screenshot_to)
                 }
+                "seasonal_theme" => {
+                    cfg.seasonal_theme =
+                        crate::season::SeasonalTheme::parse(v).unwrap_or(cfg.seasonal_theme)
+                }
                 "journey_save_to" => {
                     cfg.journey_save_to = JourneySaveTo::parse(v).unwrap_or(cfg.journey_save_to)
                 }
@@ -2346,6 +2353,8 @@ impl Config {
              touch_layout = {}\n\
              # where F12 screenshots go: clipboard, folder (Screenshots) or both\n\
              screenshot_to = {}\n\
+             # seasonal decorations (New Year / Winter): auto (Dec 15 - Jan 15), on or off\n\
+             seasonal_theme = {}\n\
              # the interface's language: en, ja or ru\n\
              language = {}\n\
              # installed font family; empty uses the built-in pixel font\n\
@@ -2444,6 +2453,7 @@ impl Config {
                 .join(", "),
             self.touch_layout.name(),
             self.screenshot_to.key(),
+            self.seasonal_theme.key(),
             self.language.code(),
             self.ui_font.replace(['\r', '\n'], ""),
             self.show_playfield_size,

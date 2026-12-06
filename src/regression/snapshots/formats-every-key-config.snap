@@ -10,6 +10,8 @@ preset_keys = F7, F8
 touch_layout = DKKD
 # where F12 screenshots go: clipboard, folder (Screenshots) or both
 screenshot_to = both
+# seasonal decorations (New Year / Winter): auto (Dec 15 - Jan 15), on or off
+seasonal_theme = on
 # the interface's language: en, ja or ru
 language = ru
 # installed font family; empty uses the built-in pixel font

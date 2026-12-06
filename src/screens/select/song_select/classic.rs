@@ -5,6 +5,14 @@ use super::*;
 
 /// Song select itself, the main menu not over it: `draw_songs` as it was in 1.0.
 pub(super) fn draw_songs_classic(state: &mut State, canvas: &mut Canvas, frame: &Frame) {
+    if crate::season::is_new_year() {
+        crate::season::draw_snow(
+            canvas,
+            state.song_routes.clock,
+            state.song_routes.kiai,
+            0.72,
+        );
+    }
     // DT / HT show on the Mods button instead.
     state.select.rate_label =
         if (state.cfg.rate - 1.0).abs() > 1e-6 && state.cfg.mods.rate_override().is_none() {

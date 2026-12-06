@@ -698,6 +698,9 @@ impl Menu {
     /// The song's notes on their routes behind the menu (drawn first by `draw`; by itself while
     /// the camera moves, so the routes stay where they are).
     pub fn draw_routes(&self, c: &mut Canvas, f: &Frame, eggs: &mut crate::eggs::MenuEggs) {
+        if crate::season::is_new_year() {
+            crate::season::draw_snow(c, self.clock, self.kiai, 1.0);
+        }
         if let Some(ghosts) = &f.ghosts {
             crate::menu_notes::draw(
                 c,
@@ -1118,6 +1121,19 @@ impl Menu {
                 ),
                 None => draw_note(c, &self.arts[i], x, note_y() - hop, grown, 1.0),
             }
+            if crate::season::is_new_year() && away != Some(*item) && spin.is_none() && near > 0.05
+            {
+                let tilt = -0.16 + self.kick() * 0.12;
+                crate::season::draw_santa_hat(
+                    c,
+                    x - grown * 0.06,
+                    note_y() - hop - grown * 0.78,
+                    grown * 1.48,
+                    tilt,
+                    near,
+                    self.kiai,
+                );
+            }
             if near < 0.99 {
                 c.fade_since(start, 1.0, 0.55 + 0.45 * near);
             }
@@ -1303,6 +1319,9 @@ impl Menu {
         let ring = rgba(item.colour(), (1.0 - k) * 0.9);
         let text_y = lane_top() - 22.0 - k * 18.0;
         burst_at(c, self.spot, 34.0 + k * 50.0, ring, (text_y, 12.0), k);
+        if crate::season::is_new_year() {
+            crate::season::draw_festive_burst(c, self.spot[0], self.spot[1], k, 58.0, 0.95);
+        }
     }
 
     fn draw_title(&self, c: &mut Canvas, maps: usize) {
@@ -1338,6 +1357,9 @@ impl Menu {
         if item == Item::Editor && self.fresh {
             let x = mid + Canvas::text_width(title_size, item.name()) / 2.0 + 30.0;
             self.new_chip(c, x, title_y() + 4.0, 12.0);
+        }
+        if crate::season::show_greeting() {
+            crate::season::draw_greeting(c, mid, lane_top() - 22.0, 0.95);
         }
     }
 }

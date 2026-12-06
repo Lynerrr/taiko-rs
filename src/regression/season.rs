@@ -1,0 +1,210 @@
+//! Regression coverage for the New Year / Winter seasonal theme:
+//! date window activation, `seasonal_theme` (`Auto` / `On` / `Off`), menu note fairy-light
+//! garlands, Santa hat, falling pixel snow, New Year greeting, `animations = false` stability,
+//! and zero playfield interference during active gameplay.
+
+use std::time::{Duration, Instant};
+
+use winit::keyboard::KeyCode;
+
+use crate::regression::harness::{
+    self, Songs, frame, press, ready, scene_name, settle, state_with, wait_for,
+};
+use crate::regression::maps;
+use crate::season::SeasonalTheme;
+
+#[test]
+fn auto_activates_inside_dec15_to_jan15_and_off_matches_summer() {
+    let songs = Songs::new("season-window", &maps::all());
+    let mut now = Instant::now();
+
+    let mut cfg = harness::config();
+    cfg.seasonal_theme = SeasonalTheme::Auto;
+    cfg.main_menu = true;
+    let mut s = state_with(cfg, songs.entries());
+    ready(&mut s, &mut now);
+    s.toast = None;
+
+    let at = now + Duration::from_millis(16);
+
+    // Dec 14 (outside window) -> no seasonal decorations.
+    s.season_date = Some((12, 14));
+    let dec14 = frame(&mut s, at);
+
+    // Dec 15 (start of window) -> Santa hat + snow + garland add shapes.
+    s.season_date = Some((12, 15));
+    let dec15 = frame(&mut s, at);
+    assert!(
+        dec15.shapes.len() > dec14.shapes.len() + 50,
+        "expected New Year theme shapes on Dec 15 (dec14={}, dec15={})",
+        dec14.shapes.len(),
+        dec15.shapes.len()
+    );
+
+    // Jan 15 (last day of window) -> still active.
+    s.season_date = Some((1, 15));
+    let jan15 = frame(&mut s, at);
+    assert_eq!(jan15.shapes.len(), dec15.shapes.len());
+
+    // Jan 16 (after window) -> back to normal.
+    s.season_date = Some((1, 16));
+    let jan16 = frame(&mut s, at);
+    assert_eq!(jan16.shapes.len(), dec14.shapes.len());
+
+    // Explicit Off on Dec 31 matches Dec 14 exactly.
+    s.cfg.seasonal_theme = SeasonalTheme::Off;
+    s.season_date = Some((12, 31));
+    let dec31_off = frame(&mut s, at);
+    assert_eq!(dec31_off.shapes.len(), dec14.shapes.len());
+}
+
+#[test]
+fn greeting_only_shows_on_dec31_to_jan2() {
+    let songs = Songs::new("season-greeting", &maps::all());
+    let mut now = Instant::now();
+    let mut cfg = harness::config();
+    cfg.seasonal_theme = SeasonalTheme::Auto;
+    cfg.main_menu = true;
+    let mut s = state_with(cfg, songs.entries());
+    ready(&mut s, &mut now);
+    // Open the main menu (Esc from song select).
+    press(&mut s, KeyCode::Escape, now);
+    settle(&mut s, &mut now);
+    assert!(s.on_menu(), "expected main menu to be open");
+
+    let at = now + Duration::from_millis(16);
+    s.season_date = Some((12, 20));
+    let c20 = frame(&mut s, at);
+    assert!(!c20.texts.iter().any(|(_, t)| t.contains("HAPPY NEW YEAR")));
+
+    s.season_date = Some((12, 31));
+    let c31 = frame(&mut s, at);
+    assert!(c31.texts.iter().any(|(_, t)| t.contains("HAPPY NEW YEAR")));
+
+    s.season_date = Some((1, 3));
+    let c3 = frame(&mut s, at);
+    assert!(!c3.texts.iter().any(|(_, t)| t.contains("HAPPY NEW YEAR")));
+}
+
+#[test]
+fn animations_off_keeps_snow_and_hat_static() {
+    use crate::hit::Canvas;
+    use crate::render::{self, Theme};
+    use crate::season::{self, Season};
+
+    render::set_frame_theme(Some(Theme {
+        animations: false,
+        season: Season::NewYear,
+        kiai: 0.9,
+        ..Theme::default()
+    }));
+
+    let draw_at = |clock_ms: f32| {
+        let mut c = Canvas::default();
+        c.clear(853.3);
+        season::draw_snow(&mut c, clock_ms, 0.9, 1.0);
+        season::draw_santa_hat(&mut c, 100.0, 60.0, 28.0, -0.18, 1.0, 0.9);
+        c.shapes
+    };
+
+    let a = draw_at(100.0);
+    let b = draw_at(9500.0);
+    render::set_frame_theme(None);
+
+    assert!(!a.is_empty());
+    assert_eq!(a.len(), b.len());
+    for (sa, sb) in a.iter().zip(b.iter()) {
+        assert_eq!(sa.center, sb.center);
+        assert_eq!(sa.half, sb.half);
+        assert_eq!(sa.fill, sb.fill);
+    }
+}
+
+#[test]
+fn gameplay_playfield_is_untouched_by_seasonal_theme() {
+    let songs = Songs::new("season-play", &maps::all());
+    let mut now = Instant::now();
+    let mut cfg = harness::config();
+    cfg.seasonal_theme = SeasonalTheme::Off;
+    cfg.show_fps = crate::config::FpsOverlay::Off;
+    let mut s = state_with(cfg, songs.entries());
+    ready(&mut s, &mut now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
+    s.toast = None;
+
+    // Warm up one frame so the play screen is settled, then compare Off vs On at identical time.
+    let at = now + Duration::from_millis(16);
+    frame(&mut s, at);
+    s.cfg.seasonal_theme = SeasonalTheme::Off;
+    let off = frame(&mut s, at);
+    s.cfg.seasonal_theme = SeasonalTheme::On;
+    let on = frame(&mut s, at);
+    assert_eq!(
+        on.shapes.len(),
+        off.shapes.len(),
+        "seasonal theme must not draw shapes on the gameplay screen"
+    );
+}
+
+#[test]
+fn menu_notes_turn_into_garland_and_preserve_stray_gold_note() {
+    use crate::hit::Canvas;
+    use crate::menu_notes::{self, Ghost, Gold, View};
+    use crate::render::{self, Theme};
+    use crate::season::Season;
+
+    let notes = [
+        Ghost {
+            time: 500.0,
+            kat: false,
+            big: false,
+        },
+        Ghost {
+            time: 1000.0,
+            kat: true,
+            big: true,
+        },
+        Ghost {
+            time: 1500.0,
+            kat: false,
+            big: false,
+        },
+    ];
+    let view = View::of(&notes, 200.0);
+
+    let mut plain = Canvas::default();
+    plain.clear(853.3);
+    render::set_frame_theme(Some(Theme {
+        season: Season::None,
+        ..Theme::default()
+    }));
+    let mut gold_plain = Gold {
+        want: None,
+        note: Some((0, 500.0)),
+        shown: true,
+        at: None,
+    };
+    menu_notes::draw(&mut plain, &view, 1200.0, 0.5, 0.2, 0, &mut gold_plain);
+
+    let mut garland = Canvas::default();
+    garland.clear(853.3);
+    render::set_frame_theme(Some(Theme {
+        season: Season::NewYear,
+        ..Theme::default()
+    }));
+    let mut gold_garland = Gold {
+        want: None,
+        note: Some((0, 500.0)),
+        shown: true,
+        at: None,
+    };
+    menu_notes::draw(&mut garland, &view, 1200.0, 0.5, 0.2, 0, &mut gold_garland);
+    render::set_frame_theme(None);
+
+    // Garland draws wire segments + bulb halo/socket/body/specular (distinct from plain dots/notes).
+    assert_ne!(garland.shapes.len(), plain.shapes.len());
+    // Stray gold note easter egg stays tracked in the same position.
+    assert!(gold_plain.at.is_some());
+    assert_eq!(gold_garland.at, gold_plain.at);
+}
