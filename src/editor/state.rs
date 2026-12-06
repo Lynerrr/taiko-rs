@@ -38,7 +38,6 @@ pub struct Editor {
     pub kat: bool,
     /// Bookmarked moments (map ms, sorted), kept in the file's `[Editor]` section like stable's.
     pub bookmarks: Vec<f64>,
-    bookmarks_changed: bool,
     /// The background picture changed since the last save (it isn't an undo step: the picture
     /// is copied into the folder at once).
     background_changed: bool,
@@ -124,17 +123,7 @@ impl Editor {
             .objects
             .first()
             .map_or(0.0, |o| (o.time - 2000.0).max(0.0));
-        let mut bookmarks: Vec<f64> = chart
-            .get_key("Editor", "Bookmarks")
-            .map(|v| {
-                v.split(',')
-                    .filter_map(|n| n.trim().parse::<f64>().ok())
-                    .filter(|t| t.is_finite() && *t >= 0.0)
-                    .collect()
-            })
-            .unwrap_or_default();
-        bookmarks.sort_by(f64::total_cmp);
-        bookmarks.dedup();
+        let bookmarks = parse_bookmarks(&chart);
         Editor {
             chart,
             history: History::new(),
@@ -146,7 +135,6 @@ impl Editor {
             big: false,
             kat: false,
             bookmarks,
-            bookmarks_changed: false,
             background_changed: false,
             clipboard: Vec::new(),
             line_clipboard: Vec::new(),
@@ -163,24 +151,15 @@ impl Editor {
     }
 
     pub fn modified(&self) -> bool {
-        self.history.modified() || self.bookmarks_changed || self.background_changed
+        self.history.modified() || self.background_changed
     }
 
     /// Writes the chart to its file. When the artist, title, mapper or difficulty name changed
     /// since the file was opened, the file then takes the name they give (`path` follows).
     /// `Ok(Some(why))`: saved, but the file kept its old name.
     pub fn save(&mut self) -> Result<Option<String>, String> {
-        if self.bookmarks_changed {
-            let list: Vec<String> = self
-                .bookmarks
-                .iter()
-                .map(|t| (*t as i64).to_string())
-                .collect();
-            self.chart.set_key("Editor", "Bookmarks", &list.join(","));
-        }
         self.chart.save(&self.path, true)?;
         self.history.mark_saved();
-        self.bookmarks_changed = false;
         self.background_changed = false;
         Ok(self.follow_name().err())
     }
@@ -305,15 +284,37 @@ impl Editor {
 
     // ---- bookmarks ----
 
+    /// Re-reads `self.bookmarks` from `[Editor] Bookmarks` on `self.chart`.
+    pub fn sync_bookmarks(&mut self) {
+        self.bookmarks = parse_bookmarks(&self.chart);
+    }
+
+    fn set_bookmarks(&mut self, next: &[f64]) {
+        let before = self.chart.get_key("Editor", "Bookmarks");
+        let list: Vec<String> = next.iter().map(|t| (*t as i64).to_string()).collect();
+        let after = Some(list.join(","));
+        self.history.run(
+            &mut self.chart,
+            Command::SetKey {
+                section: "Editor",
+                key: "Bookmarks",
+                before,
+                after,
+            },
+        );
+        self.sync_bookmarks();
+    }
+
     /// Bookmarks the moment `t`; false when it already is.
     pub fn add_bookmark(&mut self, t: f64) -> bool {
         let t = t.round();
         if self.bookmarks.contains(&t) {
             return false;
         }
-        self.bookmarks.push(t);
-        self.bookmarks.sort_by(f64::total_cmp);
-        self.bookmarks_changed = true;
+        let mut next = self.bookmarks.clone();
+        next.push(t);
+        next.sort_by(f64::total_cmp);
+        self.set_bookmarks(&next);
         true
     }
 
@@ -327,8 +328,9 @@ impl Editor {
             .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
             .map(|(i, _)| i);
         let Some(i) = near else { return false };
-        self.bookmarks.remove(i);
-        self.bookmarks_changed = true;
+        let mut next = self.bookmarks.clone();
+        next.remove(i);
+        self.set_bookmarks(&next);
         true
     }
 
@@ -1074,6 +1076,9 @@ impl Editor {
         let done = self.history.undo(&mut self.chart);
         self.selection
             .retain(|id| self.chart.objects.iter().any(|o| o.id == *id));
+        if done {
+            self.sync_bookmarks();
+        }
         done
     }
 
@@ -1081,8 +1086,26 @@ impl Editor {
         let done = self.history.redo(&mut self.chart);
         self.selection
             .retain(|id| self.chart.objects.iter().any(|o| o.id == *id));
+        if done {
+            self.sync_bookmarks();
+        }
         done
     }
+}
+
+fn parse_bookmarks(chart: &Chart) -> Vec<f64> {
+    let mut bookmarks: Vec<f64> = chart
+        .get_key("Editor", "Bookmarks")
+        .map(|v| {
+            v.split(',')
+                .filter_map(|n| n.trim().parse::<f64>().ok())
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    bookmarks.sort_by(f64::total_cmp);
+    bookmarks.dedup();
+    bookmarks
 }
 
 #[cfg(test)]
@@ -1420,6 +1443,28 @@ mod tests {
         assert!(e.remove_bookmark(3200.0, 500.0));
         assert!(!e.remove_bookmark(9000.0, 500.0));
         assert!(e.modified());
+    }
+
+    #[test]
+    fn bookmark_add_and_remove_undo_and_redo() {
+        let mut e = editor();
+        assert!(!e.modified());
+        assert!(e.add_bookmark(2000.0));
+        assert_eq!(e.bookmarks, [2000.0]);
+        assert!(e.modified());
+
+        assert!(e.undo());
+        assert!(e.bookmarks.is_empty());
+        assert!(!e.modified());
+
+        assert!(e.redo());
+        assert_eq!(e.bookmarks, [2000.0]);
+
+        assert!(e.remove_bookmark(2000.0, 500.0));
+        assert!(e.bookmarks.is_empty());
+
+        assert!(e.undo());
+        assert_eq!(e.bookmarks, [2000.0]);
     }
 
     #[test]
