@@ -2927,7 +2927,7 @@ fn hit_fly_pose_distinguishes_all_styles_and_durations() {
     );
     assert_eq!(
         super::field::hit_fly_duration_ms(HitFlyStyle::Linear),
-        160.0
+        360.0
     );
     assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Drop), 600.0);
     assert_eq!(super::field::hit_fly_duration_ms(HitFlyStyle::Pop), 180.0);
@@ -3073,9 +3073,9 @@ fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
         })
     };
 
-    // 80 ms after hit: halfway through 160 ms Arc/Linear, 4/9 through 180 ms Pop.
+    // 80 ms after hit: halfway through 160 ms Arc, 4/9 through 180 ms Pop, 2/9 through 360 ms Linear.
     let arc = draw_at(&mut play, 1080.0, HitFlyStyle::Arc, 853.3);
-    let linear = draw_at(&mut play, 1080.0, HitFlyStyle::Linear, 853.3);
+    let linear = draw_at(&mut play, 1180.0, HitFlyStyle::Linear, 853.3);
     let pop = draw_at(&mut play, 1080.0, HitFlyStyle::Pop, 853.3);
     let off = draw_at(&mut play, 1080.0, HitFlyStyle::Off, 853.3);
 
@@ -3085,7 +3085,7 @@ fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
     );
     assert!(
         has_circle_at(&linear, HIT_X * 0.5, LANE_Y * 0.5, NOTE_R),
-        "Linear should draw a flying note heading toward the top-left corner"
+        "Linear should draw a flying note halfway to the top-left corner at 180 ms"
     );
     let pop_r = NOTE_R * (1.0 + 0.55 * (80.0 / 180.0));
     assert!(
@@ -3099,17 +3099,20 @@ fn hit_fly_style_controls_drawn_flying_notes_in_playfield() {
         off.shapes.len() < arc.shapes.len()
             && off.shapes.len() < linear.shapes.len()
             && off.shapes.len() < pop.shapes.len(),
-        "Off should emit fewer shapes than active styles at 80 ms"
+        "Off should emit fewer shapes than active styles"
     );
 
-    // 230 ms after hit: Arc/Linear/Pop have finished, while RightArc (460 ms) is halfway across.
+    // 230 ms after hit: Arc/Pop have finished, Linear (360 ms) and RightArc (460 ms) are still active.
     let off_late = draw_at(&mut play, 1230.0, HitFlyStyle::Off, 853.3);
     let arc_late = draw_at(&mut play, 1230.0, HitFlyStyle::Arc, 853.3);
     let linear_late = draw_at(&mut play, 1230.0, HitFlyStyle::Linear, 853.3);
     let pop_late = draw_at(&mut play, 1230.0, HitFlyStyle::Pop, 853.3);
     assert_eq!(arc_late.shapes.len(), off_late.shapes.len());
-    assert_eq!(linear_late.shapes.len(), off_late.shapes.len());
+    assert!(linear_late.shapes.len() > off_late.shapes.len());
     assert_eq!(pop_late.shapes.len(), off_late.shapes.len());
+    let linear_done = draw_at(&mut play, 1380.0, HitFlyStyle::Linear, 853.3);
+    let off_done = draw_at(&mut play, 1380.0, HitFlyStyle::Off, 853.3);
+    assert_eq!(linear_done.shapes.len(), off_done.shapes.len());
 
     let right_16_9 = draw_at(&mut play, 1230.0, HitFlyStyle::RightArc, 853.3);
     let right_21_9 = draw_at(&mut play, 1230.0, HitFlyStyle::RightArc, 1120.0);
