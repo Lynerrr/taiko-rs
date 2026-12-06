@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or updates taiko.rs for the current user on Linux or macOS (no root needed).
 #
-#   curl -fsSL https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.sh | sh
 #
 # Options (after `sh -s --` when piped): --no-launch (don't start it afterwards), --uninstall.
 # TAIKO_RS_CHANNEL=dev installs the latest test build instead (`| TAIKO_RS_CHANNEL=dev sh`).
@@ -17,7 +17,7 @@ case "$system" in
     Darwin) asset=taiko-rs-macos.tar.gz ;;
     *) asset=taiko-rs-linux-x64.tar.gz ;;
 esac
-url="${TAIKO_RS_URL:-https://github.com/Lynerrr/taiko-rs/releases/download/$tag/$asset}"
+url="${TAIKO_RS_URL:-https://github.com/taiko-rs/taiko-rs/releases/download/$tag/$asset}"
 bin_dir="$HOME/.local/bin"
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
 exe="$bin_dir/taiko-rs"
@@ -52,7 +52,7 @@ done
 
 # The macOS build is universal.
 if [ "$system" != Darwin ] && [ "$(uname -m)" != "x86_64" ]; then
-    echo "There is only an x86_64 build. Build from source instead: https://github.com/Lynerrr/taiko-rs" >&2
+    echo "There is only an x86_64 build. Build from source instead: https://github.com/taiko-rs/taiko-rs" >&2
     exit 1
 fi
 
@@ -75,7 +75,7 @@ get() {
 # The API's link to the same archive: it goes through a different GitHub front end, which
 # still works when the release download link answers 504.
 api_url() {
-    get "https://api.github.com/repos/Lynerrr/taiko-rs/releases/tags/$tag" "$tmp/release.json" \
+    get "https://api.github.com/repos/taiko-rs/taiko-rs/releases/tags/$tag" "$tmp/release.json" \
         2>/dev/null || return 1
     # Each asset's "url" comes before its "name", one field per line.
     awk -v want="\"$asset\"" '

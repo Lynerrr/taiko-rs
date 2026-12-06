@@ -8,12 +8,12 @@
 
 Linux (Wayland) · Windows · macOS · Android
 
-[![Download](https://img.shields.io/badge/download-latest-EB452C?style=flat-square)](https://github.com/Lynerrr/taiko-rs/releases/tag/latest)
+[![Download](https://img.shields.io/badge/download-latest-EB452C?style=flat-square)](https://github.com/taiko-rs/taiko-rs/releases/tag/latest)
 [![Website](https://img.shields.io/badge/website-rstaiko.auneu.space-2B2D42?style=flat-square)](https://rstaiko.auneu.space)
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?style=flat-square)](https://discord.gg/6JUm46p9Zz)
 [![Boosty](https://img.shields.io/badge/boosty-support-F15F2C?style=flat-square)](https://boosty.to/taiko.rs)
-[![Build](https://img.shields.io/github/actions/workflow/status/Lynerrr/taiko-rs/release.yml?branch=worktree-taiko-client&style=flat-square&label=build)](https://github.com/Lynerrr/taiko-rs/actions/workflows/release.yml)
-[![Downloads](https://img.shields.io/github/downloads/Lynerrr/taiko-rs/total?style=flat-square&color=438EAD)](https://github.com/Lynerrr/taiko-rs/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/taiko-rs/taiko-rs/release.yml?branch=worktree-taiko-client&style=flat-square&label=build)](https://github.com/taiko-rs/taiko-rs/actions/workflows/release.yml)
+[![Downloads](https://img.shields.io/github/downloads/taiko-rs/taiko-rs/total?style=flat-square&color=438EAD)](https://github.com/taiko-rs/taiko-rs/releases)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-FCB806?style=flat-square)
 
 <img src="assets/readme/rails.png" alt="The Spiral, U-Turn and Mania mods" width="100%">
@@ -24,10 +24,10 @@ Linux (Wayland) · Windows · macOS · Android
 
 | Platform | |
 | --- | --- |
-| 🐧 **Linux** | `curl -fsSL https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.sh \| sh` |
-| 🪟 **Windows** | run [`taiko-rs-windows-x64-setup.exe`](https://github.com/Lynerrr/taiko-rs/releases/download/latest/taiko-rs-windows-x64-setup.exe), or in PowerShell: `irm https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.ps1 \| iex` |
-| 🍎 **macOS** | `curl -fsSL https://raw.githubusercontent.com/Lynerrr/taiko-rs/worktree-taiko-client/install.sh \| sh` (11+, Apple silicon or Intel) |
-| 🤖 **Android** | grab `taiko-rs-android.apk` from the [latest release](https://github.com/Lynerrr/taiko-rs/releases/tag/latest) (8.0+, arm64) |
+| 🐧 **Linux** | `curl -fsSL https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.sh \| sh` |
+| 🪟 **Windows** | run [`taiko-rs-windows-x64-setup.exe`](https://github.com/taiko-rs/taiko-rs/releases/download/latest/taiko-rs-windows-x64-setup.exe), or in PowerShell: `irm https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.ps1 \| iex` |
+| 🍎 **macOS** | `curl -fsSL https://raw.githubusercontent.com/taiko-rs/taiko-rs/worktree-taiko-client/install.sh \| sh` (11+, Apple silicon or Intel) |
+| 🤖 **Android** | grab `taiko-rs-android.apk` from the [latest release](https://github.com/taiko-rs/taiko-rs/releases/tag/latest) (8.0+, arm64) |
 
 No root or admin needed. It finds your osu! Songs folder (osu-winello and Wine too); if yours is
 somewhere else, point it there in Settings → Library. You can also drop `.osz` files in. The game updates itself (**Ctrl+U**) and shows what's new. Dev builds are one switch away in
