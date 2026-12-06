@@ -37,6 +37,12 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 #[cfg(not(windows))]
 const MAX_TAR_BYTES: u64 = 512 << 20;
 const USER_AGENT: &str = concat!("taiko-rs/", env!("CARGO_PKG_VERSION"), " (updater)");
+/// Self-hosted release mirrors tried before GitHub API/Releases, so players whose ISP blocks
+/// GitHub (or who hit GitHub's unauthenticated API rate limit) still update reliably:
+/// 1. `dl.auneu.space` — PL VPS behind Cloudflare CDN.
+/// 2. `dl-kz.auneu.space:8444` — KZ mirror directly (bypasses Cloudflare blocks too).
+const MIRRORS: &[&str] = &["https://dl.auneu.space", "https://dl-kz.auneu.space:8444"];
+const MIRROR_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const ASSET: &str = "taiko-rs-windows-x64.zip";
 #[cfg(target_os = "macos")]
@@ -368,7 +374,7 @@ pub fn restart(skip_splash: bool) -> Result<(), String> {
 
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(Some(timeout))
         .build()
         .into()
@@ -393,14 +399,84 @@ pub fn api_get(path: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The channel's release: its commit, what it's called (`release_name`) and this platform's
-/// archive (URLs, size).
-///
-/// The archive has two URLs: the usual download link, and the API's link to the same file,
-/// which goes through a different GitHub front end and still works when the first one answers
-/// 504 (as it did for hours on 2026-11-08).
-fn release(channel: Channel) -> Result<(String, String, Vec<String>, u64), String> {
-    crate::offline::internet()?;
+#[derive(serde::Deserialize)]
+struct MirrorAsset {
+    path: String,
+    size: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct MirrorManifest {
+    commit: String,
+    name: String,
+    assets: std::collections::HashMap<String, MirrorAsset>,
+}
+
+/// Parses a mirror's `<tag>.json` manifest and builds the ordered download URL list:
+/// responding mirror first, remaining mirrors next, GitHub release download URL last.
+fn parse_mirror_manifest(
+    text: &str,
+    primary_mirror: &str,
+    mirrors: &[&str],
+    channel: Channel,
+) -> Result<(String, String, Vec<String>, u64), String> {
+    let manifest: MirrorManifest =
+        serde_json::from_str(text).map_err(|e| format!("mirror manifest: {e}"))?;
+    if manifest.commit.is_empty() {
+        return Err("mirror manifest: empty commit".into());
+    }
+    let asset = manifest
+        .assets
+        .get(ASSET)
+        .ok_or_else(|| format!("no {ASSET} in mirror {} manifest", channel.name()))?;
+    let rel_path = asset.path.trim_start_matches('/');
+    if rel_path.is_empty() || rel_path.contains("..") || rel_path.contains("://") {
+        return Err(format!(
+            "mirror manifest: invalid asset path {:?}",
+            asset.path
+        ));
+    }
+    let mut urls = Vec::with_capacity(mirrors.len() + 1);
+    let push_mirror = |urls: &mut Vec<String>, base: &str| {
+        let u = format!("{}/{}", base.trim_end_matches('/'), rel_path);
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+    };
+    push_mirror(&mut urls, primary_mirror);
+    for &m in mirrors {
+        push_mirror(&mut urls, m);
+    }
+    urls.push(format!(
+        "https://github.com/{REPO}/releases/download/{}/{ASSET}",
+        channel.tag()
+    ));
+    let name = if manifest.name.trim().is_empty() {
+        short(&manifest.commit).to_string()
+    } else {
+        manifest.name
+    };
+    Ok((manifest.commit, name, urls, asset.size))
+}
+
+fn release_from_mirror(
+    mirror: &str,
+    channel: Channel,
+) -> Result<(String, String, Vec<String>, u64), String> {
+    let url = format!("{}/{}.json", mirror.trim_end_matches('/'), channel.tag());
+    let text = agent(MIRROR_CHECK_TIMEOUT)
+        .get(&url)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    parse_mirror_manifest(&text, mirror, MIRRORS, channel)
+}
+
+fn release_from_github(channel: Channel) -> Result<(String, String, Vec<String>, u64), String> {
     #[derive(serde::Deserialize)]
     struct Asset {
         name: String,
@@ -419,11 +495,7 @@ fn release(channel: Channel) -> Result<(String, String, Vec<String>, u64), Strin
         "https://api.github.com/repos/{REPO}/releases/tags/{}",
         channel.tag()
     );
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .into();
-    let text = agent
+    let text = agent(Duration::from_secs(15))
         .get(&url)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
@@ -448,6 +520,22 @@ fn release(channel: Channel) -> Result<(String, String, Vec<String>, u64), Strin
         vec![asset.browser_download_url, asset.url],
         asset.size,
     ))
+}
+
+/// The channel's release: its commit, what it's called (`release_name`) and this platform's
+/// archive (URLs, size).
+///
+/// Tries self-hosted mirrors (`MIRRORS`) first so players without GitHub API access still receive
+/// updates, then falls back to the GitHub Releases API.
+fn release(channel: Channel) -> Result<(String, String, Vec<String>, u64), String> {
+    crate::offline::internet()?;
+    for &mirror in MIRRORS {
+        match release_from_mirror(mirror, channel) {
+            Ok(found) => return Ok(found),
+            Err(e) => eprintln!("update mirror {mirror}: {e}"),
+        }
+    }
+    release_from_github(channel)
 }
 
 /// Tries `attempt` on each URL in turn, twice round, until one works: the first error that
@@ -907,6 +995,67 @@ mod tests {
                 std::ffi::OsString::from("--auto"),
                 std::ffi::OsString::from("songs")
             ]
+        );
+    }
+
+    #[test]
+    fn parses_real_mirror_manifest_and_orders_download_urls() {
+        // Real response shape from https://dl.auneu.space/latest.json.
+        let manifest = r#"{
+          "commit": "365ea36e7962b896457fa1b98bbe31b5bd4b6731",
+          "name": "1.5.2",
+          "assets": {
+            "taiko-rs-windows-x64.zip": {
+              "path": "builds/365ea36e7962b896457fa1b98bbe31b5bd4b6731/taiko-rs-windows-x64.zip",
+              "size": 12079523,
+              "sha256": "b588e426472ea5089e3de5bd00bf0798f6abcb4d75d7200b4ddb87a1bc36f1ea"
+            },
+            "taiko-rs-linux-x64.tar.gz": {
+              "path": "builds/365ea36e7962b896457fa1b98bbe31b5bd4b6731/taiko-rs-linux-x64.tar.gz",
+              "size": 13979584,
+              "sha256": "ab1a8d04f9670c81900514309501bb989623badcea145f5ed55473d7596dbeac"
+            },
+            "taiko-rs-macos.tar.gz": {
+              "path": "builds/365ea36e7962b896457fa1b98bbe31b5bd4b6731/taiko-rs-macos.tar.gz",
+              "size": 21855774,
+              "sha256": "ac4f4bedb65d9dc5f0e4f7eb9fa716940be67f4a5641b45052024fe0ad3cb667"
+            }
+          }
+        }"#;
+        let mirrors = &["https://dl.auneu.space", "https://dl-kz.auneu.space:8444"];
+        let (commit, name, urls, size) = super::parse_mirror_manifest(
+            manifest,
+            "https://dl-kz.auneu.space:8444",
+            mirrors,
+            Channel::Stable,
+        )
+        .unwrap();
+        assert_eq!(commit, "365ea36e7962b896457fa1b98bbe31b5bd4b6731");
+        assert_eq!(name, "1.5.2");
+        assert!(size > 10_000_000);
+        // The responding mirror is first, followed by the other mirror, then GitHub fallback.
+        assert_eq!(urls.len(), 3);
+        assert!(urls[0].starts_with("https://dl-kz.auneu.space:8444/builds/365ea36"));
+        assert!(urls[1].starts_with("https://dl.auneu.space/builds/365ea36"));
+        assert!(
+            urls[2].starts_with("https://github.com/taiko-rs/taiko-rs/releases/download/latest/")
+        );
+    }
+
+    #[test]
+    fn mirror_manifest_rejects_unsafe_asset_paths() {
+        let bad = format!(
+            r#"{{"commit":"abc1234","name":"1.0","assets":{{"{}":{{"path":"../evil","size":1}}}}}}"#,
+            super::ASSET
+        );
+        assert!(
+            super::parse_mirror_manifest(
+                &bad,
+                "https://dl.auneu.space",
+                super::MIRRORS,
+                Channel::Stable
+            )
+            .is_err()
         );
     }
 }
