@@ -163,6 +163,20 @@ impl Screen for Lobby {
             state.scene = MpMenu::scene();
             return;
         };
+        if let Some(event) = &s.last_man {
+            match code {
+                KeyCode::Enter | KeyCode::NumpadEnter
+                    if (s.is_host() || state.admin) && !event.snapshot.started =>
+                {
+                    s.client.send(net::ClientMsg::StartMatch);
+                }
+                KeyCode::KeyT => state.focus_lobby_chat(),
+                KeyCode::KeyD if s.me().is_some_and(|p| !p.spectator) => state.download_lobby_map(),
+                KeyCode::Escape => state.leave_room("left the room"),
+                _ => {}
+            }
+            return;
+        }
         if s.mapguessr {
             state.guessr_key(code);
             return;
@@ -466,6 +480,18 @@ impl Screen for Lobby {
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
         match &state.mp {
+            Some(s) if s.last_man.is_some() => {
+                if let Some(event) = &s.last_man {
+                    last_man::draw_lobby(
+                        canvas,
+                        s,
+                        event,
+                        state.admin,
+                        frame.lobby_download.clone(),
+                        frame.now,
+                    );
+                }
+            }
             Some(s) if s.mapguessr => {
                 if let Some(g) = &mut state.guessr {
                     mapguessr::draw_lobby(canvas, s, g, state.cfg.scroll_speed, Instant::now());
