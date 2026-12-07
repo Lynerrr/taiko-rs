@@ -5,28 +5,36 @@ use std::path::Path;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-fn add_source_keys(dir: &Path, keys: &mut BTreeSet<(String, String)>) {
+fn add_source_keys(
+    dir: &Path,
+    keys: &mut BTreeSet<(String, String)>,
+    single_lang: &mut BTreeSet<(String, String)>,
+) {
     for entry in dir.read_dir().expect("source directory") {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
             if path.file_name().is_some_and(|name| name != "regression") {
-                add_source_keys(&path, keys);
+                add_source_keys(&path, keys, single_lang);
             }
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             let source = std::fs::read_to_string(&path).expect("Rust source");
             let tokens = source
                 .parse()
                 .unwrap_or_else(|e| panic!("cannot tokenize {}: {e}", path.display()));
-            add_keys(tokens, keys);
+            add_keys(tokens, keys, single_lang);
         }
     }
 }
 
-fn add_keys(tokens: TokenStream, keys: &mut BTreeSet<(String, String)>) {
+fn add_keys(
+    tokens: TokenStream,
+    keys: &mut BTreeSet<(String, String)>,
+    single_lang: &mut BTreeSet<(String, String)>,
+) {
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         match token {
-            TokenTree::Group(group) => add_keys(group.stream(), keys),
+            TokenTree::Group(group) => add_keys(group.stream(), keys, single_lang),
             TokenTree::Ident(name)
                 if name == "tr"
                     && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
@@ -34,10 +42,13 @@ fn add_keys(tokens: TokenStream, keys: &mut BTreeSet<(String, String)>) {
                 tokens.next();
                 if let Some(TokenTree::Group(group)) = tokens.next() {
                     let args = group.stream();
-                    if let Some(key) = catalog_key(args.clone()) {
-                        keys.insert(key);
+                    if let Some((context, english, is_single_lang)) = catalog_key(args.clone()) {
+                        if is_single_lang {
+                            single_lang.insert((context.clone(), english.clone()));
+                        }
+                        keys.insert((context, english));
                     }
-                    add_keys(args, keys);
+                    add_keys(args, keys, single_lang);
                 }
             }
             _ => {}
@@ -45,7 +56,7 @@ fn add_keys(tokens: TokenStream, keys: &mut BTreeSet<(String, String)>) {
     }
 }
 
-fn catalog_key(args: TokenStream) -> Option<(String, String)> {
+fn catalog_key(args: TokenStream) -> Option<(String, String, bool)> {
     let mut args = args.into_iter();
     let (context, literal) = match args.next()? {
         TokenTree::Literal(literal) => (String::new(), literal),
@@ -66,38 +77,55 @@ fn catalog_key(args: TokenStream) -> Option<(String, String)> {
     let english = syn::parse_str::<syn::LitStr>(&literal.to_string())
         .ok()?
         .value();
-    Some((context, english))
+    // 3-language inline calls have `, "<ja>", "<ru>"` right after the English literal.
+    let is_three_lang = match args.next() {
+        Some(TokenTree::Punct(p)) if p.as_char() == ',' => match args.next() {
+            Some(TokenTree::Literal(second)) => {
+                syn::parse_str::<syn::LitStr>(&second.to_string()).is_ok()
+                    && matches!(args.next(), Some(TokenTree::Punct(p)) if p.as_char() == ',')
+                    && matches!(args.next(), Some(TokenTree::Literal(third)) if syn::parse_str::<syn::LitStr>(&third.to_string()).is_ok())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    Some((context, english, !is_three_lang))
 }
 
 #[test]
 fn each_catalog_key_matches_a_client_translation_call() {
     let mut keys = BTreeSet::new();
+    let mut single_lang = BTreeSet::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for source in ["src", "crates/taiko-proto/src"] {
-        add_source_keys(&root.join(source), &mut keys);
+        add_source_keys(&root.join(source), &mut keys, &mut single_lang);
     }
-    let missing: Vec<_> = crate::lang::entries(crate::lang::Lang::ZhCn)
-        .iter()
-        .filter(|&&(context, english, _)| {
-            !keys.contains(&(context.to_string(), english.to_string()))
-        })
-        .map(|&(context, english, _)| format!("{context}\t{english:?}"))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "unused catalog keys:\n{}",
-        missing.join("\n")
-    );
+    for lang in crate::lang::Lang::ALL {
+        let missing: Vec<_> = crate::lang::entries(lang)
+            .iter()
+            .filter(|&&(context, english, _)| {
+                !keys.contains(&(context.to_string(), english.to_string()))
+            })
+            .map(|&(context, english, _)| format!("{} [{context}]\t{english:?}", lang.code()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "unused catalog keys for {}:\n{}",
+            lang.code(),
+            missing.join("\n")
+        );
+    }
 }
 
 #[test]
 fn every_settings_translation_has_a_simplified_chinese_entry() {
     let mut keys = BTreeSet::new();
+    let mut single_lang = BTreeSet::new();
     for source in [
         include_str!("../settings.rs"),
         include_str!("../screens/settings.rs"),
     ] {
-        add_keys(source.parse().unwrap(), &mut keys);
+        add_keys(source.parse().unwrap(), &mut keys, &mut single_lang);
     }
     let missing = crate::lang::with(crate::lang::Lang::ZhCn, || {
         keys.iter()
@@ -108,6 +136,65 @@ fn every_settings_translation_has_a_simplified_chinese_entry() {
         missing.is_empty(),
         "missing Settings translations: {missing:#?}"
     );
+}
+
+#[test]
+fn every_client_translation_has_a_simplified_chinese_entry() {
+    let mut keys = BTreeSet::new();
+    let mut single_lang = BTreeSet::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    add_source_keys(&root.join("src"), &mut keys, &mut single_lang);
+    let missing = crate::lang::with(crate::lang::Lang::ZhCn, || {
+        keys.iter()
+            .filter(|(context, english)| crate::lang::translation(context, english).is_none())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        missing.is_empty(),
+        "missing zh-CN client translations ({}): {missing:#?}",
+        missing.len()
+    );
+}
+
+#[test]
+fn every_single_language_translation_has_russian_and_japanese_entries() {
+    let mut keys = BTreeSet::new();
+    let mut single_lang = BTreeSet::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    add_source_keys(&root.join("src"), &mut keys, &mut single_lang);
+    for lang in [crate::lang::Lang::Ru, crate::lang::Lang::Ja] {
+        let missing = crate::lang::with(lang, || {
+            single_lang
+                .iter()
+                .filter(|(context, english)| crate::lang::translation(context, english).is_none())
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            missing.is_empty(),
+            "missing {} catalog translations ({}): {missing:#?}",
+            lang.code(),
+            missing.len()
+        );
+    }
+}
+
+#[test]
+fn catalogs_translate_single_language_calls() {
+    let file = "chart.osu";
+    for (lang, expected_file, expected_saved) in [
+        (crate::lang::Lang::Ru, "Файл", "сохранено как chart.osu"),
+        (
+            crate::lang::Lang::Ja,
+            "ファイル",
+            "chart.osu として保存しました",
+        ),
+        (crate::lang::Lang::ZhCn, "文件", "已另存为 chart.osu"),
+    ] {
+        crate::lang::with(lang, || {
+            assert_eq!(tr!("File"), expected_file);
+            assert_eq!(tr!("saved as {file}"; file), expected_saved);
+        });
+    }
 }
 
 #[test]

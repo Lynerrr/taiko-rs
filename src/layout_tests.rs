@@ -2868,3 +2868,102 @@ fn the_results_fit_on_one_screen_at_every_width_and_on_a_phone() {
     }
     assert!(out.is_empty(), "{} layout problems", out.len());
 }
+
+#[test]
+fn audit_client_screens_translations_layout() {
+    use crate::lang::{self, Lang};
+    let build = |s: &mut State, lang: Lang, w: f32| -> Canvas {
+        s.play_when_scanned = false;
+        s.cfg.language = lang;
+        lang::set(lang);
+        let mut c = Canvas {
+            audit: true,
+            ..Default::default()
+        };
+        s.scene_since = Instant::now() - Duration::from_secs(5);
+        s.toast = None;
+        s.build_frame(&mut c, Instant::now(), w);
+        s.select.set_cursor(0);
+        s.build_frame(&mut c, Instant::now() + Duration::from_millis(16), w);
+        c
+    };
+
+    type Case = (&'static str, fn() -> State);
+    let cases: &[Case] = &[
+        ("song-select", state),
+        ("settings", || {
+            let mut s = state();
+            s.open_settings();
+            s
+        }),
+        ("download", || {
+            let mut s = state();
+            s.scene = crate::screens::download::Download::scene();
+            s
+        }),
+        ("lobby", || {
+            let mut s = state();
+            s.mp = Some(session(false));
+            s.scene = crate::screens::lobby::Lobby::scene();
+            s
+        }),
+        ("random-seed", || {
+            let mut s = state();
+            s.random_setup = Some("123456".into());
+            s
+        }),
+        ("editor-home", || {
+            let mut s = state();
+            s.open_editor_home();
+            s
+        }),
+        ("journey", || {
+            let mut s = state();
+            s.open_journey();
+            s
+        }),
+    ];
+
+    let mut report = Vec::new();
+    for (name, make) in cases {
+        let mut s_en = make();
+        let en_c = build(&mut s_en, Lang::En, 853.0);
+        let en_probs = debug::layout_problems(&en_c).len();
+        let en_trunc = en_c
+            .texts
+            .iter()
+            .filter(|(_, t)| t.ends_with("...") && !t.starts_with("..."))
+            .count();
+        for lang in [Lang::Ru, Lang::Ja, Lang::ZhCn] {
+            let mut s = make();
+            let c = build(&mut s, lang, 853.0);
+            let probs = debug::layout_problems(&c);
+            if probs.len() > en_probs {
+                for p in &probs {
+                    report.push(format!("[{name} {} @853] LAYOUT: {p}", lang.code()));
+                }
+            }
+            let truncs: Vec<&str> = c
+                .texts
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .filter(|t| t.ends_with("...") && !t.starts_with("..."))
+                .collect();
+            if truncs.len() > en_trunc {
+                report.push(format!(
+                    "[{name} {} @853] EXTRA TRUNC ({} vs en {}): {:?}",
+                    lang.code(),
+                    truncs.len(),
+                    en_trunc,
+                    truncs
+                ));
+            }
+        }
+    }
+    lang::set(Lang::En);
+    assert!(
+        report.is_empty(),
+        "client translation layout/truncation issues:\n{}",
+        report.join("\n")
+    );
+}

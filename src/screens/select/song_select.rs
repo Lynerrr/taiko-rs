@@ -1738,11 +1738,11 @@ impl State {
             (((self.cfg.rate + step) * 100.0).round() / 100.0).clamp(RATE_RANGE.0, RATE_RANGE.1);
         self.cfg.save();
         let pitch = if self.cfg.rate_keep_pitch {
-            "keeps pitch"
+            tr!("keeps pitch")
         } else {
-            "pitch shifts"
+            tr!("pitch shifts")
         };
-        self.toast(format!("speed {:.2}x ({pitch})", self.cfg.rate));
+        self.toast(tr!("speed {:.2}x ({pitch})", self.cfg.rate; pitch));
     }
 }
 

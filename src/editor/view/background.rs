@@ -27,9 +27,9 @@ impl View {
     /// Why the background can't change now, if it can't: in a mapping session the others
     /// wouldn't get the picture.
     fn background_locked(&self) -> Option<&'static str> {
-        self.collab.is_some().then_some(
-            "the background can't change in a mapping session: the others wouldn't get the picture",
-        )
+        self.collab.is_some().then_some(tr!(
+            "the background can't change in a mapping session: the others wouldn't get the picture"
+        ))
     }
 
     /// File > Background picture: a file dialog for the picture.
@@ -54,14 +54,14 @@ impl View {
             std::thread::spawn(move || {
                 let _ = tx.send(crate::library::pick_file(
                     FileKind::Image,
-                    "Choose the background",
+                    tr!("Choose the background"),
                     &start,
                 ));
             });
             rx
         };
         self.bg_pick = Some(rx);
-        self.status = "choose the background picture".into();
+        self.status = tr!("choose the background picture").into();
     }
 
     /// The file dialog's answer, once it comes.
@@ -70,7 +70,7 @@ impl View {
         let result = match rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("file selection stopped".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(tr!("file selection stopped").into()),
         };
         self.bg_pick = None;
         match result {
@@ -83,11 +83,11 @@ impl View {
                 if fits(path) {
                     self.use_background(path);
                 } else {
-                    self.status = "the background must be a .png or .jpg picture".into();
+                    self.status = tr!("the background must be a .png or .jpg picture").into();
                 }
             }
-            Ok(None) => self.status = "no picture chosen".into(),
-            Err(e) => self.status = format!("couldn't choose a picture: {e}"),
+            Ok(None) => self.status = tr!("no picture chosen").into(),
+            Err(e) => self.status = tr!("couldn't choose a picture: {e}"; e),
         }
     }
 
@@ -100,7 +100,7 @@ impl View {
         match self.ed.set_background_from(from) {
             Ok(name) => {
                 self.mark_stale();
-                self.status = format!("background: {name} (Ctrl+S saves it with the map)");
+                self.status = tr!("background: {name} (Ctrl+S saves it with the map)"; name);
             }
             Err(e) => self.status = e,
         }
@@ -114,9 +114,9 @@ impl View {
         }
         self.status = if self.ed.clear_background() {
             self.mark_stale();
-            "no background picture now (Ctrl+S saves it with the map)".into()
+            tr!("no background picture now (Ctrl+S saves it with the map)").into()
         } else {
-            "this difficulty has no background picture".into()
+            tr!("this difficulty has no background picture").into()
         };
     }
 
@@ -126,8 +126,9 @@ impl View {
     pub(super) fn dropped_loose_picture(&mut self, from: &Path) {
         if self.background_locked().is_some() || !fits(from) {
             if let Some(name) = self.copy_picture_in(from) {
-                self.status = format!(
-                    "{name} is in the map's folder: put a Picture from the Text & pictures tab to show it"
+                self.status = tr!(
+                    "{name} is in the map's folder: put a Picture from the Text & pictures tab to show it";
+                    name
                 );
             }
             return;
@@ -149,8 +150,9 @@ impl View {
         if use_it {
             self.use_background(&from);
         } else if let Some(name) = self.copy_picture_in(&from) {
-            self.status = format!(
-                "{name} is in the map's folder: put a Picture from the Text & pictures tab to show it"
+            self.status = tr!(
+                "{name} is in the map's folder: put a Picture from the Text & pictures tab to show it";
+                name
             );
         }
     }
@@ -166,7 +168,7 @@ impl View {
         let choices = [
             (Cmd::BackgroundUse.name(), Cmd::BackgroundUse, true),
             (Cmd::BackgroundCopy.name(), Cmd::BackgroundCopy, false),
-            ("Cancel", Cmd::Stay, false),
+            (tr!("Cancel"), Cmd::Stay, false),
         ];
         let widths = choices.map(|(label, _, _)| Canvas::text_width(7.0, label) + 14.0);
         let row: f32 = widths.iter().sum::<f32>() + 6.0 * (widths.len() - 1) as f32;
@@ -187,7 +189,7 @@ impl View {
             y + 12.0,
             9.0,
             rgba(0xffffff, 1.0),
-            "Make it the background?",
+            tr!("Make it the background?"),
         );
         c.text(
             x + 14.0,
@@ -197,12 +199,15 @@ impl View {
             &Canvas::fit(
                 7.0,
                 room,
-                &format!("{name} becomes this difficulty's background picture."),
+                &tr!("{name} becomes this difficulty's background picture."; name),
             ),
         );
         let now = match self.ed.background() {
-            Some(old) => format!("Now: {old}. Enter sets it, Esc keeps things as they are."),
-            None => "It has none now. Enter sets it, Esc keeps things as they are.".into(),
+            Some(old) => tr!(
+                "Now: {old}. Enter sets it, Esc keeps things as they are.";
+                old
+            ),
+            None => tr!("It has none now. Enter sets it, Esc keeps things as they are.").into(),
         };
         c.text(
             x + 14.0,
@@ -226,12 +231,12 @@ impl View {
             y,
             small,
             rgba(DIM, 1.0),
-            "Background picture (this difficulty)",
+            tr!("Background picture (this difficulty)"),
         );
         let by = y + 9.0;
         let locked = self.background_locked().is_some();
         let bg = self.ed.background();
-        let choose = "Choose...";
+        let choose = tr!("Choose...");
         let remove = Cmd::NoBackground.name();
         let cw = Canvas::text_width(7.0, choose) + 14.0;
         let rw = Canvas::text_width(7.0, remove) + 14.0;
@@ -255,17 +260,17 @@ impl View {
             .as_ref()
             .is_some_and(|b| self.ed.path.parent().is_some_and(|d| !d.join(b).is_file()));
         let (text, colour) = match (&bg, locked) {
-            (_, true) => (
-                format!(
-                    "{}: can't change in a mapping session",
-                    bg.as_deref().unwrap_or("none")
-                ),
-                DIM,
-            ),
-            (Some(b), _) if missing => (format!("{b} (not in the map's folder)"), WARN),
+            (_, true) => {
+                let shown = bg.as_deref().unwrap_or_else(|| tr!("none"));
+                (
+                    tr!("{shown}: can't change in a mapping session"; shown),
+                    DIM,
+                )
+            }
+            (Some(b), _) if missing => (tr!("{b} (not in the map's folder)"; b), WARN),
             (Some(b), _) => (b.clone(), 0xe0e0ec),
             (None, _) => (
-                "none: drop a picture on the editor or choose one".into(),
+                tr!("none: drop a picture on the editor or choose one").into(),
                 0x60607a,
             ),
         };

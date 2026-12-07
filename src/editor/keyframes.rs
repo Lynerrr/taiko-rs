@@ -39,7 +39,7 @@ impl Subject {
         match self {
             Subject::Field(p) => p.name(),
             Subject::Group(_, p) => p.name(),
-            Subject::Scroll => "scroll",
+            Subject::Scroll => tr!("scroll"),
         }
     }
 
@@ -405,11 +405,11 @@ impl Editor {
     /// `<name>.tko`, with the difficulty named "<version> (tko)". Editing goes on in the new file.
     pub fn make_tko(&mut self) -> Result<PathBuf, String> {
         if self.is_tko() {
-            return Err("already a .tko".into());
+            return Err(tr!("already a .tko").into());
         }
         let path = self.path.with_extension("tko");
         if path.exists() {
-            return Err(format!("{} already exists", path.display()));
+            return Err(tr!("{} already exists", path.display()));
         }
         let version = self
             .chart
@@ -437,7 +437,7 @@ impl Editor {
     /// stays as it was.
     pub fn make_tko_shared(&mut self) -> Result<PathBuf, String> {
         if self.is_tko() {
-            return Err("already a .tko".into());
+            return Err(tr!("already a .tko").into());
         }
         let empty = Box::new(Gimmick::default());
         self.history.run(

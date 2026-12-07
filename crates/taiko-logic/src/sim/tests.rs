@@ -2089,3 +2089,116 @@ fn active_health_starts_full_recovers_on_hits_and_fails_at_zero() {
     assert_eq!(g.hp(), 1.0);
     assert!(!g.failed_early());
 }
+
+#[test]
+fn first_audio_callback_does_not_jump_clock_backwards() {
+    use std::cell::Cell;
+
+    /// Simulates `audio::Engine`: `position_ms` is `None` until the first audio callback after a
+    /// `play` or `seek`, then returns `target_ms + (now - callback_at) - latency_ms`.
+    struct LatencyAudio {
+        latency_ms: f64,
+        target_ms: Cell<f64>,
+        callback_at: Cell<Option<Instant>>,
+    }
+
+    impl LatencyAudio {
+        fn new(latency_ms: f64) -> Self {
+            Self {
+                latency_ms,
+                target_ms: Cell::new(0.0),
+                callback_at: Cell::new(None),
+            }
+        }
+
+        fn fire_callback(&self, at: Instant) {
+            self.callback_at.set(Some(at));
+        }
+    }
+
+    impl Audio for LatencyAudio {
+        fn rate(&self) -> u32 {
+            48_000
+        }
+        fn play(&self, _: Arc<dyn Song>, start_ms: f64) {
+            self.target_ms.set(start_ms);
+            self.callback_at.set(None);
+        }
+        fn seek(&self, ms: f64) {
+            self.target_ms.set(ms);
+            self.callback_at.set(None);
+        }
+        fn set_paused(&self, _: bool) {}
+        fn sfx_at(&self, _: Sound, _: f32) {}
+        fn sfx_at_song(&self, _: Sound, _: f32, _: f64) {}
+        fn latencies_ms(&self) -> (f64, f64) {
+            (self.latency_ms, self.latency_ms)
+        }
+        fn position_ms(&self, now: Instant) -> Option<f64> {
+            let cb = self.callback_at.get()?;
+            let since = now.saturating_duration_since(cb).as_secs_f64() * 1000.0 - self.latency_ms;
+            Some(self.target_ms.get() + since)
+        }
+    }
+
+    let ms = |x: u64| std::time::Duration::from_millis(x);
+    let check_no_backwards_jump =
+        |g: &mut Game, audio: &LatencyAudio, base: Instant, label: &str| {
+            // Two frames before the first audio callback arrives (`position_ms` == None).
+            g.update(base + ms(1), Some(audio), 0.0);
+            let t1 = g.raw_time();
+            g.update(base + ms(5), Some(audio), 0.0);
+            let t2 = g.raw_time();
+            assert!(
+                t2 >= t1,
+                "{label}: jumped backwards before callback: {t1} -> {t2}"
+            );
+
+            // First audio callback fires at +8 ms, next frame reads it at +9 ms.
+            audio.fire_callback(base + ms(8));
+            g.update(base + ms(9), Some(audio), 0.0);
+            let t3 = g.raw_time();
+            assert!(
+                t3 >= t2,
+                "{label}: jumped backwards on first audio callback: {t2} -> {t3}"
+            );
+            assert!(
+                (t3 - t2 - 1.0).abs() < 0.01,
+                "{label}: expected smooth +1 ms step, got {} ms ({t2} -> {t3})",
+                t3 - t2
+            );
+
+            g.update(base + ms(19), Some(audio), 0.0);
+            let t4 = g.raw_time();
+            assert!(
+                t4 >= t3,
+                "{label}: jumped backwards after sync: {t3} -> {t4}"
+            );
+        };
+
+    let map = beatmap::parse_raw(
+        "osu file format v14\n[General]\nMode: 1\n[Difficulty]\nHPDrainRate:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n256,192,20000,1,0,0:0:0:0:\n",
+    );
+    let audio = LatencyAudio::new(32.0);
+    let t0 = Instant::now();
+
+    // 1. Initial map start (`Game::new`).
+    let mut g = Game::new(map, Arc::new(Silence), Some(&audio));
+    check_no_backwards_jump(&mut g, &audio, t0, "Game::new");
+
+    // 2. Intro skip (`Game::skip`).
+    assert!(g.skip(Some(&audio), 0.0));
+    check_no_backwards_jump(&mut g, &audio, t0 + ms(100), "Game::skip");
+
+    // 3. Seek (`Game::seek`).
+    g.seek(12_000.0, Some(&audio), 0.0);
+    check_no_backwards_jump(&mut g, &audio, t0 + ms(200), "Game::seek");
+
+    // 4. Practice slice (`Game::start_from`).
+    g.start_from(15_000.0, Some(&audio), 0.0);
+    check_no_backwards_jump(&mut g, &audio, t0 + ms(300), "Game::start_from");
+
+    // 5. Replay speed change (`Game::change_speed`).
+    g.change_speed(Arc::new(Silence), 1.5, Some(&audio), 0.0);
+    check_no_backwards_jump(&mut g, &audio, t0 + ms(400), "Game::change_speed");
+}

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::chrome::{DIM, WARN, wrap};
-use super::cmd::{BINDS, Cmd, MOUSE, Mode};
+use super::cmd::{BINDS, Cmd, Mode};
 use super::{Btn, Layout, Modal, View, inside};
 use crate::hit::Canvas;
 use crate::render::{accent, rgba};
@@ -55,92 +55,122 @@ struct Step {
     mode: Mode,
 }
 
-const STEPS: &[Step] = &[
-    Step {
-        title: "Welcome to the map editor",
-        text: "It edits osu!stable-compatible taiko maps: what you save plays the same in osu!stable. A map saved as .tko adds this client's own animations on top and never changes the .osu it came from.\nThis tour takes a minute. Esc skips it; Help > Take the tour shows it again.",
-        at: At::All,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "The menus",
-        text: "Every command is in these menus with its key beside it. If you can't find something, look here first.",
-        at: At::Menu,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "Four modes",
-        text: "F1 Compose is for notes. F2 Gimmicks builds stable-compatible tricks. F3 Timing edits BPM and slider velocity. F4 Effects animates the playfield of a .tko. A mode changes the panel and the graph; the timeline stays.",
-        at: At::Modes,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "The timeline",
-        text: "Time runs left to right. Click or drag the ruler on top to move the playhead (the white line); drag past an edge to scroll on. Grid lines follow your red line and the snap; red and green ticks are timing lines, blue marks are bookmarks, green is the preview point. Alt+wheel zooms and the middle button pans.",
-        at: At::Timeline,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "Tools",
-        text: "1 Select, 2 Note, 3 Drumroll, 4 Denden. With the Note tool a click on the lane places a note on the grid.",
-        at: At::Palette,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "Placing notes",
-        text: "Click to place. Right click deletes. W makes kats (and dons again), E makes big notes: they apply to the selection, or to the notes you place next. Drag a note to move it; hold Shift to ignore the grid.",
-        at: At::Timeline,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "Snap and speed",
-        text: "Snap sets how finely the grid divides a beat (Ctrl+wheel, or Shift+1 to 9). Speed slows the music down (Ctrl+Up and Down) so you can place by ear. Left and Right step the playhead by one snap.",
-        at: At::Modes,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "The panel and the preview",
-        text: "The panel is for the current mode: in Compose it shows what is selected and the hitsound toggles. The preview is the real game drawn at the playhead, with timing, gimmicks and animations applied.",
-        at: At::Panel,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "The whole song",
-        text: "The bar under the graph is the whole song: brown for notes, orange for kiai, blue for bookmarks. Click or drag it to jump. The line below it shows where you are and a tip for the tool in hand.",
-        at: At::Overview,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "Timing mode",
-        text: "The graph is slider velocity. Double click empty space to add a green line, drag a dot to change it, drag the box to select several, right click a dot to delete it. Red lines (BPM) are added with Ctrl+P at the playhead. Click a curve (or its dots) to pick it: its round ends can be dragged and the SV tool edits it. F6 opens the window with every line.",
-        at: At::Graph,
-        mode: Mode::Timing,
-    },
-    Step {
-        title: "Gimmicks and Effects",
-        text: "Gimmicks builds the structures mappers use in stable (fake sliders, anti-barline walls, generated SV). Effects is the client's own: keyframes and a node graph that move the playfield, only for .tko maps.",
-        at: At::Panel,
-        mode: Mode::Effects,
-    },
-    Step {
-        title: "Nodes",
-        text: "On the Nodes tab of Effects you wire an event (Every beat, a miss, kiai) to an action (Pulse the zoom, Shake). Click + Every beat, click + Pulse, drag from one dot to the other, pick the Pulse's target and press Space. A red ! on a node means it can't do anything yet. The Recipe menu drops ready-made groups.",
-        at: At::Panel,
-        mode: Mode::Effects,
-    },
-    Step {
-        title: "Manual and uploading",
-        text: "Help > Manual explains timing a song, the SV tool, nodes and more, step by step. File > Upload sends your map to taiko.rs: it is public as CUSTOM and gives pp once an admin approves it.",
-        at: At::Menu,
-        mode: Mode::Compose,
-    },
-    Step {
-        title: "Saving",
-        text: "Ctrl+S saves and keeps a .bak (original for .osu, previous version for .tko). Esc leaves; with unsaved changes you are asked first. Press ? at any time for every shortcut.",
-        at: At::Modes,
-        mode: Mode::Compose,
-    },
-];
+fn steps() -> [Step; 14] {
+    [
+        Step {
+            title: tr!("Welcome to the map editor"),
+            text: tr!(
+                "It edits osu!stable-compatible taiko maps: what you save plays the same in osu!stable. A map saved as .tko adds this client's own animations on top and never changes the .osu it came from.\nThis tour takes a minute. Esc skips it; Help > Take the tour shows it again."
+            ),
+            at: At::All,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("The menus"),
+            text: tr!(
+                "Every command is in these menus with its key beside it. If you can't find something, look here first."
+            ),
+            at: At::Menu,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("Four modes"),
+            text: tr!(
+                "F1 Compose is for notes. F2 Gimmicks builds stable-compatible tricks. F3 Timing edits BPM and slider velocity. F4 Effects animates the playfield of a .tko. A mode changes the panel and the graph; the timeline stays."
+            ),
+            at: At::Modes,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("The timeline"),
+            text: tr!(
+                "Time runs left to right. Click or drag the ruler on top to move the playhead (the white line); drag past an edge to scroll on. Grid lines follow your red line and the snap; red and green ticks are timing lines, blue marks are bookmarks, green is the preview point. Alt+wheel zooms and the middle button pans."
+            ),
+            at: At::Timeline,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("Tools"),
+            text: tr!(
+                "1 Select, 2 Note, 3 Drumroll, 4 Denden. With the Note tool a click on the lane places a note on the grid."
+            ),
+            at: At::Palette,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("Placing notes"),
+            text: tr!(
+                "Click to place. Right click deletes. W makes kats (and dons again), E makes big notes: they apply to the selection, or to the notes you place next. Drag a note to move it; hold Shift to ignore the grid."
+            ),
+            at: At::Timeline,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("Snap and speed"),
+            text: tr!(
+                "Snap sets how finely the grid divides a beat (Ctrl+wheel, or Shift+1 to 9). Speed slows the music down (Ctrl+Up and Down) so you can place by ear. Left and Right step the playhead by one snap."
+            ),
+            at: At::Modes,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("The panel and the preview"),
+            text: tr!(
+                "The panel is for the current mode: in Compose it shows what is selected and the hitsound toggles. The preview is the real game drawn at the playhead, with timing, gimmicks and animations applied."
+            ),
+            at: At::Panel,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("The whole song"),
+            text: tr!(
+                "The bar under the graph is the whole song: brown for notes, orange for kiai, blue for bookmarks. Click or drag it to jump. The line below it shows where you are and a tip for the tool in hand."
+            ),
+            at: At::Overview,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("Timing mode"),
+            text: tr!(
+                "The graph is slider velocity. Double click empty space to add a green line, drag a dot to change it, drag the box to select several, right click a dot to delete it. Red lines (BPM) are added with Ctrl+P at the playhead. Click a curve (or its dots) to pick it: its round ends can be dragged and the SV tool edits it. F6 opens the window with every line."
+            ),
+            at: At::Graph,
+            mode: Mode::Timing,
+        },
+        Step {
+            title: tr!("Gimmicks and Effects"),
+            text: tr!(
+                "Gimmicks builds the structures mappers use in stable (fake sliders, anti-barline walls, generated SV). Effects is the client's own: keyframes and a node graph that move the playfield, only for .tko maps."
+            ),
+            at: At::Panel,
+            mode: Mode::Effects,
+        },
+        Step {
+            title: tr!("Nodes"),
+            text: tr!(
+                "On the Nodes tab of Effects you wire an event (Every beat, a miss, kiai) to an action (Pulse the zoom, Shake). Click + Every beat, click + Pulse, drag from one dot to the other, pick the Pulse's target and press Space. A red ! on a node means it can't do anything yet. The Recipe menu drops ready-made groups."
+            ),
+            at: At::Panel,
+            mode: Mode::Effects,
+        },
+        Step {
+            title: tr!("Manual and uploading"),
+            text: tr!(
+                "Help > Manual explains timing a song, the SV tool, nodes and more, step by step. File > Upload sends your map to taiko.rs: it is public as CUSTOM and gives pp once an admin approves it."
+            ),
+            at: At::Menu,
+            mode: Mode::Compose,
+        },
+        Step {
+            title: tr!("Saving"),
+            text: tr!(
+                "Ctrl+S saves and keeps a .bak (original for .osu, previous version for .tko). Esc leaves; with unsaved changes you are asked first. Press ? at any time for every shortcut."
+            ),
+            at: At::Modes,
+            mode: Mode::Compose,
+        },
+    ]
+}
 
 impl View {
     /// True once, when the tour has been finished or skipped (the screen then remembers that).
@@ -156,11 +186,12 @@ impl View {
     }
 
     pub(super) fn tour_goto(&mut self, i: usize) {
-        if i >= STEPS.len() {
+        let steps = steps();
+        if i >= steps.len() {
             return self.tour_end();
         }
         self.tour = Some(i);
-        let mode = STEPS[i].mode;
+        let mode = steps[i].mode;
         if self.mode != mode {
             self.set_mode(mode);
         }
@@ -288,9 +319,9 @@ impl View {
     fn draw_question(&mut self, c: &mut Canvas) {
         self.scrim(c);
         let choices = [
-            ("Save and exit", Cmd::LeaveSave, true),
-            ("Exit without saving", Cmd::LeaveDiscard, false),
-            ("Keep editing", Cmd::Stay, false),
+            (tr!("Save and exit"), Cmd::LeaveSave, true),
+            (tr!("Exit without saving"), Cmd::LeaveDiscard, false),
+            (tr!("Keep editing"), Cmd::Stay, false),
         ];
         let widths = choices.map(|(label, _, _)| Canvas::text_width(7.0, label) + 14.0);
         // As wide as its buttons need: a fixed width let the last one stick out of the box.
@@ -310,14 +341,18 @@ impl View {
             y + 12.0,
             9.0,
             rgba(0xffffff, 1.0),
-            "Save your changes?",
+            tr!("Save your changes?"),
         );
         c.text(
             x + 14.0,
             y + 30.0,
             7.0,
             rgba(DIM, 1.0),
-            &Canvas::fit(7.0, w - 28.0, "This map has changes that aren't saved yet."),
+            &Canvas::fit(
+                7.0,
+                w - 28.0,
+                tr!("This map has changes that aren't saved yet."),
+            ),
         );
         let mut bx = x + 14.0;
         for ((label, cmd, on), bw) in choices.into_iter().zip(widths) {
@@ -346,16 +381,16 @@ impl View {
             y + 10.0,
             10.0,
             rgba(0xffffff, 1.0),
-            "Keyboard and mouse",
+            tr!("Keyboard and mouse"),
         );
         c.text(
             x + 14.0,
             y + 26.0,
             6.5,
             rgba(DIM, 1.0),
-            "Laid out like osu!stable's editor. Esc closes this sheet.",
+            tr!("Laid out like osu!stable's editor. Esc closes this sheet."),
         );
-        let close = "Close";
+        let close = tr!("Close");
         let cw = Canvas::text_width(7.0, close) + 16.0;
         self.button(
             c,
@@ -374,12 +409,12 @@ impl View {
         for b in BINDS.iter().filter(|b| !b.label.is_empty()) {
             if b.group != group {
                 group = b.group;
-                rows.push(Row::Head(group));
+                rows.push(Row::Head(super::cmd::group_label(group)));
             }
             rows.push(Row::Key(b.label, b.cmd.name()));
         }
-        rows.push(Row::Head("Mouse"));
-        for (k, t) in MOUSE {
+        rows.push(Row::Head(tr!("Mouse")));
+        for (k, t) in super::cmd::mouse() {
             rows.push(Row::Key(k, t));
         }
         let cols = if w > 600.0 { 3 } else { 2 };
@@ -460,7 +495,8 @@ impl View {
 
     fn draw_tour(&mut self, c: &mut Canvas) {
         let Some(i) = self.tour else { return };
-        let step = &STEPS[i.min(STEPS.len() - 1)];
+        let steps = steps();
+        let step = &steps[i.min(steps.len() - 1)];
         let target = step.at.rect(&self.layout, c.width);
         match target {
             None => self.scrim(c),
@@ -534,22 +570,24 @@ impl View {
             by + 6.0,
             6.5,
             rgba(WARN, 1.0),
-            &format!("{} / {}", i + 1, STEPS.len()),
+            &format!("{} / {}", i + 1, steps.len()),
         );
-        let last = i + 1 == STEPS.len();
-        let next = if last { "Done" } else { "Next" };
+        let last = i + 1 == steps.len();
+        let next = if last { tr!("Done") } else { tr!("Next") };
         let nw = Canvas::text_width(7.0, next) + 18.0;
         let mut x = cx + cw - 14.0 - nw;
         self.button(c, [x, by, nw, 18.0], next, Btn::TourNext, true);
         if i > 0 {
-            let bw = Canvas::text_width(7.0, "Back") + 14.0;
+            let back = tr!("Back");
+            let bw = Canvas::text_width(7.0, back) + 14.0;
             x -= bw + 4.0;
-            self.button(c, [x, by, bw, 18.0], "Back", Btn::TourBack, false);
+            self.button(c, [x, by, bw, 18.0], back, Btn::TourBack, false);
         }
         if !last {
-            let bw = Canvas::text_width(7.0, "Skip tour") + 14.0;
+            let skip = tr!("Skip tour");
+            let bw = Canvas::text_width(7.0, skip) + 14.0;
             x -= bw + 8.0;
-            self.button(c, [x, by, bw, 18.0], "Skip tour", Btn::TourSkip, false);
+            self.button(c, [x, by, bw, 18.0], skip, Btn::TourSkip, false);
         }
     }
 }

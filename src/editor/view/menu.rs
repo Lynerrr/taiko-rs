@@ -18,6 +18,19 @@ pub struct Menu {
     pub items: &'static [Item],
 }
 
+impl Menu {
+    pub fn label(&self) -> &'static str {
+        match self.name {
+            "File" => tr!("File"),
+            "Edit" => tr!("Edit"),
+            "View" => tr!("View"),
+            "Timing" => tr!("Timing"),
+            "Help" => tr!("Help"),
+            other => other,
+        }
+    }
+}
+
 use Item::{Do, Sep};
 
 pub const MENUS: &[Menu] = &[
@@ -136,7 +149,7 @@ impl View {
         let Some(menu) = MENUS.get(open) else { return };
         let mut x = 4.0;
         for m in &MENUS[..open] {
-            x += Canvas::text_width(7.0, m.name) + 14.0;
+            x += Canvas::text_width(7.0, m.label()) + 14.0;
         }
         let width = menu
             .items

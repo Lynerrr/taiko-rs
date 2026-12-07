@@ -143,15 +143,15 @@ impl View {
         let groups = self.group_count();
         let mut items = vec![
             (
-                "Playfield".to_string(),
+                tr!("Playfield").to_string(),
                 Btn::K(KAct::Target(true)),
                 self.k_field,
             ),
             (
                 if groups == 0 {
-                    "Notes".to_string()
+                    tr!("Notes").to_string()
                 } else {
-                    format!("Group {}/{}", self.k_group + 1, groups)
+                    tr!("Group {}/{}", self.k_group + 1, groups)
                 },
                 Btn::K(KAct::Target(false)),
                 !self.k_field,
@@ -160,11 +160,11 @@ impl View {
         if !self.k_field && groups > 0 {
             items.push(("<".to_string(), Btn::K(KAct::Group(-1)), false));
             items.push((">".to_string(), Btn::K(KAct::Group(1)), false));
-            items.push(("Select".to_string(), Btn::K(KAct::SelectGroup), false));
-            items.push(("Delete".to_string(), Btn::K(KAct::DeleteGroup), false));
+            items.push((tr!("Select").to_string(), Btn::K(KAct::SelectGroup), false));
+            items.push((tr!("Delete").to_string(), Btn::K(KAct::DeleteGroup), false));
         }
         items.push((
-            "+ Group from selection".to_string(),
+            tr!("+ Group from selection").to_string(),
             Btn::K(KAct::NewGroup),
             false,
         ));
@@ -179,7 +179,7 @@ impl View {
                 &Canvas::fit(
                     6.5,
                     inner,
-                    "Select notes on the timeline, then add them as a group to move them.",
+                    tr!("Select notes on the timeline, then add them as a group to move them."),
                 ),
             );
             return;
@@ -231,11 +231,12 @@ impl View {
             &Canvas::fit(
                 6.5,
                 inner,
-                &format!(
+                &tr!(
                     "{} at {}: {:.2}   {keys} keys",
                     s.name(),
                     fmt_time(self.ed.time),
-                    now
+                    now;
+                    keys
                 ),
             ),
         );
@@ -246,9 +247,9 @@ impl View {
         let ease = key.map_or(self.k_ease, |k| k.ease);
         let picked = self.picked_keys().len();
         let mut row = vec![
-            ("Key here".to_string(), Btn::K(KAct::KeyHere), false),
+            (tr!("Key here").to_string(), Btn::K(KAct::KeyHere), false),
             (
-                format!("Ease: {}", ease.label()),
+                tr!("Ease: {}", ease.label()),
                 Btn::K(KAct::Ease),
                 self.fx_drop
                     .is_some_and(|d| d.0 == super::clips::KEY_EASE_DROP),
@@ -256,9 +257,9 @@ impl View {
         ];
         if key.is_some() {
             let label = if picked > 1 {
-                format!("Delete {picked} keys")
+                tr!("Delete {picked} keys"; picked)
             } else {
-                "Delete key".to_string()
+                tr!("Delete key").to_string()
             };
             row.push((label, Btn::K(KAct::DeleteKey), false));
         }
@@ -266,30 +267,31 @@ impl View {
         // The picked key's value and time: click one to type it, - and + step it.
         if let Some(k) = key {
             let w = ((x + inner - end) / 2.0 - 3.0).max(60.0);
-            self.key_number(c, [end, y, w], KF::Value, "Value", trim_num(k.v));
+            self.key_number(c, [end, y, w], KF::Value, tr!("Value"), trim_num(k.v));
             self.key_number(
                 c,
                 [end + w + 4.0, y, w],
                 KF::Time,
-                "At ms",
+                tr!("At ms"),
                 format!("{}", k.t.round()),
             );
         }
         y += 20.0;
         let hint = match key {
-            Some(_) if picked > 1 => format!(
-                "{picked} keys picked: drag one to move them all (Ctrl+drag copies)   Ctrl+C / Ctrl+V copy and paste at the playhead   Delete removes them   a value typed goes on all of them"
+            Some(_) if picked > 1 => tr!(
+                "{picked} keys picked: drag one to move them all (Ctrl+drag copies)   Ctrl+C / Ctrl+V copy and paste at the playhead   Delete removes them   a value typed goes on all of them";
+                picked
             ),
-            Some(k) => format!(
+            Some(k) => tr!(
                 "key at {}: {}   click a number to type it   drag snaps to {}, Shift: free   Shift / Ctrl+click picks more, drag on empty space boxes them   Ctrl+C / Ctrl+V: copy keys",
                 fmt_time(k.t),
                 trim_num(k.v),
-                trim_num(nice_step(self.key_range().1 - self.key_range().0)),
+                trim_num(nice_step(self.key_range().1 - self.key_range().0))
             ),
-            None => {
+            None => tr!(
                 "click the graph below to add a key, drag a box to pick several, drag a key to move it, right-click to delete   Ctrl+C / Ctrl+V: copy all keys"
-                    .into()
-            }
+            )
+            .into(),
         };
         c.text(x, y, 6.0, dim, &Canvas::fit(6.0, inner, &hint));
     }
@@ -331,7 +333,7 @@ impl View {
     /// number `f`.
     pub(super) fn key_typed(&mut self, f: KF, v: f64) {
         if !v.is_finite() {
-            self.status = "not a number".into();
+            self.status = tr!("not a number").into();
             return;
         }
         match f {
@@ -468,11 +470,11 @@ impl View {
         }
         let n = keys.len();
         self.k_copied = Some(keys);
-        self.status = format!(
-            "{n} key{} copied: Ctrl+V lays {} at the playhead (on any property)",
-            if n == 1 { "" } else { "s" },
-            if n == 1 { "it" } else { "them" },
-        );
+        self.status = if n == 1 {
+            tr!("1 key copied: Ctrl+V lays it at the playhead (on any property)").into()
+        } else {
+            tr!("{n} keys copied: Ctrl+V lays them at the playhead (on any property)"; n)
+        };
         true
     }
 
@@ -501,11 +503,12 @@ impl View {
             if keys.len() > 1 {
                 self.set_time(at + (last - first));
             }
-            self.status = format!(
-                "pasted {} key{}",
-                keys.len(),
-                if keys.len() == 1 { "" } else { "s" }
-            );
+            let n = keys.len();
+            self.status = if n == 1 {
+                tr!("pasted 1 key").into()
+            } else {
+                tr!("pasted {n} keys"; n)
+            };
             self.mark_stale();
         }
     }
@@ -532,7 +535,7 @@ impl View {
                     self.k_prop = 0;
                     self.k_tab = 0;
                     self.k_sel = None;
-                    self.status = format!("group {} made", i + 1);
+                    self.status = tr!("group {} made", i + 1);
                 }
                 Err(e) => self.status = e,
             },
@@ -593,7 +596,7 @@ impl View {
                 self.pick_keys(Vec::new(), None);
                 if !picked.is_empty() && self.ed.remove_keys(s, &picked) {
                     if picked.len() > 1 {
-                        self.status = format!("deleted {} keys", picked.len());
+                        self.status = tr!("deleted {} keys", picked.len());
                     }
                     self.mark_stale();
                 }
@@ -606,8 +609,9 @@ impl View {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    self.status = format!(
-                        "this difficulty is a .tko for everyone in the session now; it's saved as {file}, the .osu stays as it was"
+                    self.status = tr!(
+                        "this difficulty is a .tko for everyone in the session now; it's saved as {file}, the .osu stays as it was";
+                        file
                     );
                     if self.g_page != 4 {
                         self.g_page = 2;
@@ -618,7 +622,7 @@ impl View {
             },
             KAct::MakeTko => match self.ed.make_tko() {
                 Ok(p) => {
-                    self.status = format!("made {}", p.display());
+                    self.status = tr!("made {}", p.display());
                     // The page it was made from (clips or keyframes) goes on.
                     if self.g_page != 4 {
                         self.g_page = 2;
@@ -745,7 +749,7 @@ impl View {
         let px = self.x_of(self.ed.time);
         c.rect(px - 0.75, y + 1.0, 1.5, h - 2.0, rgba(0xffffff, 0.8));
         c.clip_since(start, x, y, w, h);
-        let hint = format!(
+        let hint = tr!(
             "{}: click add   drag move   drag on empty: box   Shift/Ctrl+click: pick more   right-click delete",
             s.name()
         );
@@ -920,7 +924,11 @@ impl View {
                     self.mark_stale();
                     if copy {
                         let n = self.picked_keys().len();
-                        self.status = format!("copied {n} key{}", if n == 1 { "" } else { "s" });
+                        self.status = if n == 1 {
+                            tr!("copied 1 key").into()
+                        } else {
+                            tr!("copied {n} keys"; n)
+                        };
                     }
                     return;
                 }
@@ -983,7 +991,7 @@ impl View {
                 let n = at.len();
                 self.pick_keys(at, main);
                 if n > 1 {
-                    self.status = format!("{n} keys picked");
+                    self.status = tr!("{n} keys picked"; n);
                 }
             }
             _ => {}
