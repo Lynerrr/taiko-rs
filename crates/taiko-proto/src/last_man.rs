@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const FEATURE: &str = "last-man/1";
+/// Ghost strikes and votes, twist rounds and the lobby-open announcement.
+pub const GHOSTS_FEATURE: &str = "last-man/2";
 pub const FULL_HP: u16 = 10_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -22,6 +24,17 @@ pub struct Standing {
     pub eliminated: Option<u8>,
     pub accuracy: u16,
     pub done: bool,
+    /// A ghost who struck this round already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub struck: bool,
+}
+
+/// A twist round's rule for everyone: Hidden (HD), Sprint (+0.25x) or Precision (PR).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Twist {
+    Hidden,
+    Sprint,
+    Precision,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -31,6 +44,11 @@ pub struct Snapshot {
     pub started: bool,
     pub finished: bool,
     pub players: Vec<Standing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist: Option<Twist>,
+    /// What ghosts can vote for now, for the next round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twists: Vec<Twist>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

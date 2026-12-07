@@ -554,6 +554,16 @@ pub enum ClientMsg {
         ok: bool,
     },
     LastManReport(crate::last_man::Report),
+    /// A ghost's one strike this round.
+    LastManStrike {
+        round: u8,
+        target: u32,
+    },
+    /// A ghost's vote for the next round's twist.
+    LastManVote {
+        round: u8,
+        twist: crate::last_man::Twist,
+    },
     Live(Live),
     Finished(Final),
     /// A player without the lobby map asks the host for it.
@@ -665,6 +675,8 @@ pub enum ServerMsg {
         rules: crate::last_man::RoundRules,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_map: Option<MapInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        twist: Option<crate::last_man::Twist>,
     },
     LastManStart {
         round: u8,
