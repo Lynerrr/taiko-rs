@@ -52,8 +52,16 @@ impl GameClock {
                     .jump
                     .take()
                     .is_some_and(|e| (err - e).abs() <= SNAP_THRESHOLD_MS);
-                if !self.synced || (err.abs() > SNAP_THRESHOLD_MS && confirmed) {
+                if !self.synced {
                     self.synced = true;
+                    // Never snap backwards by a small jitter on the first audio callback; let
+                    // gentle steering absorb it over subsequent frames instead.
+                    if audio < self.time && self.time - audio <= SNAP_THRESHOLD_MS {
+                        self.time
+                    } else {
+                        audio
+                    }
+                } else if err.abs() > SNAP_THRESHOLD_MS && confirmed {
                     audio
                 } else if err.abs() > SNAP_THRESHOLD_MS {
                     self.jump = Some(err);
@@ -574,6 +582,25 @@ mod tests {
         // If audio recovers later, the clock still syncs to the first audio position.
         assert_eq!(c.update(at(700), Some(1_220.0)), 1_220.0);
         assert!((c.update(at(750), Some(1_270.0)) - 1_270.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn first_audio_sync_does_not_step_backwards_on_small_jitter() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut c = GameClock::new(-1_532.0, true);
+        c.at = start;
+        assert_eq!(c.update(at(5), None), -1_532.0);
+        // First audio reading arrives 2 ms behind the held start (e.g. small latency jitter):
+        // must not snap backwards, then steers smoothly into sync.
+        let mut prev = c.update(at(10), Some(-1_534.0));
+        assert!(prev >= -1_532.0, "stepped backwards to {prev}");
+        for step in 1..=20 {
+            let t = c.update(at(10 + step * 5), Some(-1_534.0 + (step * 5) as f64));
+            assert!(t >= prev, "stepped backwards: {prev} -> {t}");
+            prev = t;
+        }
+        assert!((prev - (-1_534.0 + 100.0)).abs() < 1.5, "converged: {prev}");
     }
 
     /// `fps` frames a second for `secs`, from `t`, on a screen that comes up then: every answer

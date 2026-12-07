@@ -1144,6 +1144,13 @@ pub(crate) fn random_don(time: f64, seed: u64) -> bool {
     hash01(time + 0.5 + salt) < 0.5
 }
 
+/// Audible song position (ms) that `Audio::position_ms` will report on the first callback after
+/// starting or seeking to `target`: the mixer writes from `target`, which reaches the speakers
+/// `latency` ms later.
+fn audio_start_raw(target: f64, audio: Option<&dyn Audio>) -> f64 {
+    target - audio.map_or(0.0, |a| a.latencies_ms().0.max(0.0))
+}
+
 impl Game {
     #[inline]
     pub fn new(map: Beatmap, track: Arc<dyn Song>, audio: Option<&dyn Audio>) -> Game {
@@ -1229,6 +1236,12 @@ impl Game {
         if let Some(a) = audio {
             a.play(track.clone(), track_start);
         }
+        let clock_start = audio_start_raw(track_start, audio);
+        let initial_time = if clock_start == track_start {
+            start
+        } else {
+            speed.map(clock_start)
+        };
         let state = map
             .notes
             .iter()
@@ -1314,13 +1327,13 @@ impl Game {
                 WindowRule::Osu,
             ),
             map,
-            clock: GameClock::new(track_start, audio.is_some()),
+            clock: GameClock::new(clock_start, audio.is_some()),
             state,
             cursor: 0,
             expire_scan: 0,
             expire_open: Vec::new(),
             stats: Stats::default(),
-            time: start,
+            time: initial_time,
             start,
             end_time,
             track_ms,
@@ -1335,7 +1348,7 @@ impl Game {
             tko,
             last_audio_ms: None,
             clock_vs_audio: (0.0, 0, 0.0),
-            raw_time: track_start,
+            raw_time: clock_start,
             autoplay_style: crate::autoplay::Settings::default(),
             auto_plan: None,
             auto_sched: BTreeSet::new(),
@@ -2180,10 +2193,11 @@ impl Game {
             a.play(track.clone(), target);
             a.set_paused(self.held || self.paused.is_some());
         }
+        let clock_start = audio_start_raw(target, audio);
         self.drop_scheduled();
         self.track = track;
-        self.clock = GameClock::new(target, audio.is_some());
-        self.raw_time = target;
+        self.clock = GameClock::new(clock_start, audio.is_some());
+        self.raw_time = clock_start;
     }
 
     pub fn pause(&mut self, audio: Option<&dyn Audio>) {
@@ -2327,9 +2341,14 @@ impl Game {
         if let Some(a) = audio {
             a.seek(target);
         }
-        self.clock = GameClock::new(target, audio.is_some());
-        self.raw_time = target;
-        self.time = start;
+        let clock_start = audio_start_raw(target, audio);
+        self.clock = GameClock::new(clock_start, audio.is_some());
+        self.raw_time = clock_start;
+        self.time = if clock_start == target {
+            start
+        } else {
+            self.speed.map(clock_start - offset)
+        };
         self.skip_to(t);
     }
 
@@ -2372,8 +2391,9 @@ impl Game {
         if let Some(a) = audio {
             a.seek(target);
         }
-        self.clock = GameClock::new(target, audio.is_some());
-        self.raw_time = target;
+        let clock_start = audio_start_raw(target, audio);
+        self.clock = GameClock::new(clock_start, audio.is_some());
+        self.raw_time = clock_start;
     }
 
     /// Autoplay: jumps to map time `t`, backwards or forwards. Everything before `t` is autoplayed
@@ -2391,8 +2411,9 @@ impl Game {
         if let Some(a) = audio {
             a.seek(target);
         }
-        self.clock = GameClock::new(target, audio.is_some());
-        self.raw_time = target;
+        let clock_start = audio_start_raw(target, audio);
+        self.clock = GameClock::new(clock_start, audio.is_some());
+        self.raw_time = clock_start;
     }
 
     /// Back to the state before the first note: nothing judged, no score, the replay from its
@@ -2477,7 +2498,9 @@ impl Game {
             if let Some(a) = audio {
                 a.seek(target);
             }
-            self.clock = GameClock::new(target, audio.is_some());
+            let clock_start = audio_start_raw(target, audio);
+            self.clock = GameClock::new(clock_start, audio.is_some());
+            self.raw_time = clock_start;
         }
         skipped
     }
