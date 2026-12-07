@@ -10,6 +10,7 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(220);
 const HIT_TIME: Duration = Duration::from_millis(1100);
 const RED: u32 = 0xff5575;
 const GREEN: u32 = 0x6fe0a0;
+const LOCAL_NAME: u32 = 0xa3e8ff;
 
 #[derive(Default)]
 pub(crate) struct Session {
@@ -231,7 +232,8 @@ impl State {
 pub(crate) fn draw_play(
     c: &mut Canvas,
     event: &Session,
-    local: Option<(u32, u16, u8)>,
+    local_id: Option<u32>,
+    local_health: Option<(u16, u8)>,
     now: Instant,
 ) {
     let columns = event.snapshot.players.len().clamp(1, 30).div_ceil(12);
@@ -240,7 +242,8 @@ pub(crate) fn draw_play(
         c,
         event,
         [c.width - width - 12.0, 264.0, width, 150.0],
-        local,
+        local_id,
+        local_health,
         now,
     );
 }
@@ -256,7 +259,14 @@ pub(crate) fn draw_lobby(
     let w = c.width - crate::social::TAB_ROOM;
     let sidebar = (w * 0.34).clamp(106.0, 260.0);
     let board = w - sidebar - 38.0;
-    draw_board(c, event, [12.0, 55.0, board, 335.0], None, now);
+    draw_board(
+        c,
+        event,
+        [12.0, 55.0, board, 335.0],
+        room.client.id,
+        None,
+        now,
+    );
     multiplayer::draw_room_chat(c, room, [24.0 + board, 55.0, sidebar, 335.0]);
     let y = 402.0;
     if let Some((status, progress)) = downloading {
@@ -305,7 +315,8 @@ fn draw_board(
     c: &mut Canvas,
     event: &Session,
     [x, y, width, height]: [f32; 4],
-    local: Option<(u32, u16, u8)>,
+    local_id: Option<u32>,
+    local_health: Option<(u16, u8)>,
     now: Instant,
 ) {
     let snapshot = &event.snapshot;
@@ -356,7 +367,11 @@ fn draw_board(
             y + 20.0,
             7.0,
             rgba(0xa6abc4, 1.0),
-            "Saturday 15:00 UTC",
+            &Canvas::fit(
+                7.0,
+                width - 16.0,
+                tr!("Saturday 15:00 UTC · 2 players minimum"),
+            ),
         );
     }
     let rows = snapshot.players.len().min(30);
@@ -370,12 +385,14 @@ fn draw_board(
         let left = x + 6.0 + col_width * col as f32;
         let top = y + 30.0 + row_height * (index % per_column) as f32;
         let rank = snapshot.finished.then_some(index + 1);
+        let own = Some(row.id) == local_id;
         draw_row(
             c,
             row,
             rank,
             [left, top, col_width - 3.0, row_height],
-            local,
+            own,
+            local_health.filter(|_| own),
             event.cue(now),
         );
     }
@@ -386,15 +403,15 @@ fn draw_row(
     row: &Standing,
     rank: Option<usize>,
     [x, y, width, height]: [f32; 4],
-    local: Option<(u32, u16, u8)>,
+    own: bool,
+    local_health: Option<(u16, u8)>,
     cue: Option<&HitCue>,
 ) {
-    let own = local.filter(|(id, _, _)| *id == row.id);
-    let (hp, lives) = own.map_or((row.hp, row.lives), |(_, hp, lives)| (hp, lives));
+    let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
     let out = row.eliminated.is_some() || lives == 0;
     let flash = cue.is_some_and(|hit| {
         if hit.incoming {
-            own.is_some()
+            own
         } else {
             hit.other == row.id
         }
@@ -406,7 +423,18 @@ fn draw_row(
     } else {
         GREEN
     };
-    let label = rank.map_or_else(|| row.name.clone(), |n| format!("{n}. {}", row.name));
+    let marker = if own { "> " } else { "" };
+    let label = match rank {
+        Some(rank) => format!("{marker}{rank}. {}", row.name),
+        None => format!("{marker}{}", row.name),
+    };
+    let name_ink = if own {
+        LOCAL_NAME
+    } else if out {
+        0x9da1b6
+    } else {
+        0xf1f1fa
+    };
     let detail = match (rank, row.eliminated) {
         (Some(_), Some(round)) => format!("R{round} OUT  {:.1}%", fraction(row.accuracy) * 100.0),
         (Some(_), None) => format!(
@@ -423,7 +451,7 @@ fn draw_row(
         x + 2.0,
         y,
         size,
-        rgba(if out { 0x9da1b6 } else { 0xf1f1fa }, 1.0),
+        rgba(name_ink, 1.0),
         &Canvas::fit(size, width - detail_width - 8.0, &label),
     );
     c.text_right(

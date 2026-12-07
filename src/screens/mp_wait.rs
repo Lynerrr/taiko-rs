@@ -249,7 +249,7 @@ impl Screen for MpWait {
         if let Some(s) = &state.mp {
             multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);
             if let Some(event) = &s.last_man {
-                last_man::draw_play(canvas, event, None, frame.now);
+                last_man::draw_play(canvas, event, s.client.id, None, frame.now);
             }
         }
 

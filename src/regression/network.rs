@@ -5916,6 +5916,34 @@ fn the_last_man_prefetches_the_next_chart_when_the_current_round_starts() {
 }
 
 #[test]
+fn the_last_man_lobby_shows_the_two_player_minimum_in_each_language() {
+    use crate::lang::Lang;
+
+    let mut s = state_with(harness::config(), Vec::new());
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+
+    for (language, minimum) in [
+        (Lang::En, "2 players minimum"),
+        (Lang::Ru, "минимум 2 игрока"),
+        (Lang::Ja, "最低2人"),
+        (Lang::ZhCn, "至少2名玩家"),
+    ] {
+        s.cfg.language = language;
+        let canvas = frame(&mut s, Instant::now());
+        assert!(
+            screen(&canvas, &[]).contains(minimum),
+            "{}",
+            language.code()
+        );
+    }
+}
+
+#[test]
 fn the_last_man_hit_drains_hp_and_a_miss_spends_a_life_without_restarting() {
     let songs = Songs::new("last-man-lives", &[maps::stream()]);
     let mut s = state_with(harness::config(), songs.entries());
@@ -6014,6 +6042,8 @@ fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(event_text.contains("Kuro"));
+        assert!(event_text.contains("> Rin"));
+        assert_eq!(event_text.matches("> ").count(), 1);
         writeln!(audit, "{event_text}").unwrap();
     }
     room.send(&ServerMsg::LastManStop { round: 6 });
@@ -6026,7 +6056,10 @@ fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
     for width in crate::layout_tests::WIDTHS {
         writeln!(audit, "standings {width}").unwrap();
         let c = frame_on(&mut s, now, width);
-        write!(audit, "{}", screen(&c, &[])).unwrap();
+        let standings = screen(&c, &[]);
+        assert!(standings.contains("> 2. Rin"));
+        assert_eq!(standings.matches("> ").count(), 1);
+        write!(audit, "{standings}").unwrap();
     }
     assert_snapshot("last-man-layout", &audit);
 }

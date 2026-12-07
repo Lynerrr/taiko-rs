@@ -284,8 +284,7 @@ impl Screen for MpPlay {
                 && let Some(health) = game.event_health()
             {
                 let hp = (game.hp() * f64::from(taiko_proto::last_man::FULL_HP)).round() as u16;
-                let local = room.client.id.map(|id| (id, hp, health.lives));
-                last_man::draw_play(canvas, event, local, now);
+                last_man::draw_play(canvas, event, room.client.id, Some((hp, health.lives)), now);
                 finished = done || health.lives == 0;
                 event.report(game, finished, false);
                 event.flush_report(&room.client, now);

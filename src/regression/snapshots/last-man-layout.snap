@@ -2,7 +2,7 @@ playing 600
 text  432,272  The Last Man  ·  6/10
 text  432,294  Maeko
 text  529,294  3L  96%
-text  432,309  Rin
+text  433,309  > Rin
 text  529,309  3L  82%
 text  432,324  Kitsune
 text  529,324  2L  61%
@@ -20,7 +20,7 @@ playing 640
 text  472,272  The Last Man  ·  6/10
 text  472,294  Maeko
 text  569,294  3L  96%
-text  472,309  Rin
+text  473,309  > Rin
 text  569,309  3L  82%
 text  472,324  Kitsune
 text  569,324  2L  61%
@@ -38,7 +38,7 @@ playing 768
 text  600,272  The Last Man  ·  6/10
 text  600,294  Maeko
 text  697,294  3L  96%
-text  600,309  Rin
+text  601,309  > Rin
 text  697,309  3L  82%
 text  600,324  Kitsune
 text  697,324  2L  61%
@@ -56,7 +56,7 @@ playing 853.3
 text  685,272  The Last Man  ·  6/10
 text  685,294  Maeko
 text  782,294  3L  96%
-text  685,309  Rin
+text  686,309  > Rin
 text  782,309  3L  82%
 text  685,324  Kitsune
 text  782,324  2L  61%
@@ -74,7 +74,7 @@ playing 1120
 text  952,272  The Last Man  ·  6/10
 text  952,294  Maeko
 text 1049,294  3L  96%
-text  952,309  Rin
+text  953,309  > Rin
 text 1049,309  3L  82%
 text  952,324  Kitsune
 text 1049,324  2L  61%
@@ -94,7 +94,7 @@ text   20,63   Final standings
 text  374,66   CHAT
 text   21,85   1. Maeko
 text  220,85   3L  96% HP  99.8%
-text   20,106  2. Rin
+text   21,106  > 2. Rin
 text  220,106  3L  82% HP  99.1%
 text   20,127  3. Kitsune
 text  220,127  2L  61% HP  97.2%
@@ -120,7 +120,7 @@ text   20,63   Final standings
 text  400,66   CHAT
 text   21,85   1. Maeko
 text  246,85   3L  96% HP  99.8%
-text   20,106  2. Rin
+text   21,106  > 2. Rin
 text  246,106  3L  82% HP  99.1%
 text   20,127  3. Kitsune
 text  246,127  2L  61% HP  97.2%
@@ -146,7 +146,7 @@ text   20,63   Final standings
 text  484,66   CHAT
 text   21,85   1. Maeko
 text  331,85   3L  96% HP  99.8%
-text   20,106  2. Rin
+text   21,106  > 2. Rin
 text  331,106  3L  82% HP  99.1%
 text   20,127  3. Kitsune
 text  331,127  2L  61% HP  97.2%
@@ -172,7 +172,7 @@ text   20,63   Final standings
 text  559,66   CHAT
 text   21,85   1. Maeko
 text  406,85   3L  96% HP  99.8%
-text   20,106  2. Rin
+text   21,106  > 2. Rin
 text  406,106  3L  82% HP  99.1%
 text   20,127  3. Kitsune
 text  406,127  2L  61% HP  97.2%
@@ -198,7 +198,7 @@ text   20,63   Final standings
 text  826,66   CHAT
 text   21,85   1. Maeko
 text  672,85   3L  96% HP  99.8%
-text   20,106  2. Rin
+text   21,106  > 2. Rin
 text  672,106  3L  82% HP  99.1%
 text   20,127  3. Kitsune
 text  672,127  2L  61% HP  97.2%
