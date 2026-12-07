@@ -43,20 +43,20 @@ pub enum GFlag {
 impl GParam {
     fn label(self) -> &'static str {
         match self {
-            GParam::GimmickBpm => "Line BPM",
-            GParam::Spacing => "Spacing ms",
-            GParam::KatSpacing => "Kat spacing ms",
-            GParam::Offset => "Offset ms",
-            GParam::ShinyOffset => "Glow offset ms",
-            GParam::ShinyCount => "Glow count",
-            GParam::FakeSv => "Hide SV",
-            GParam::RedBpm => "BPM",
-            GParam::RedOffset => "Offset ms",
-            GParam::Meter => "Meter",
-            GParam::Lines => "Bars/beat",
-            GParam::DonTicks => "Don slit",
-            GParam::KatTicks => "Kat slit",
-            GParam::Window => "Slit window 1/",
+            GParam::GimmickBpm => tr!("Line BPM"),
+            GParam::Spacing => tr!("Spacing ms"),
+            GParam::KatSpacing => tr!("Kat spacing ms"),
+            GParam::Offset => tr!("Offset ms"),
+            GParam::ShinyOffset => tr!("Glow offset ms"),
+            GParam::ShinyCount => tr!("Glow count"),
+            GParam::FakeSv => tr!("Hide SV"),
+            GParam::RedBpm => tr!("BPM"),
+            GParam::RedOffset => tr!("Offset ms"),
+            GParam::Meter => tr!("Meter"),
+            GParam::Lines => tr!("Bars/beat"),
+            GParam::DonTicks => tr!("Don slit"),
+            GParam::KatTicks => tr!("Kat slit"),
+            GParam::Window => tr!("Slit window 1/"),
         }
     }
 }
@@ -65,22 +65,24 @@ impl GParam {
     /// One line on what the number does ("" where the name says it).
     fn about(self) -> &'static str {
         match self {
-            GParam::GimmickBpm => "The BPM of the gimmick lines this tool writes.",
-            GParam::Spacing => "A don's mirrored restore pair sits at plus and minus this many ms.",
-            GParam::KatSpacing => {
-                "The gap in ms between a kat's lines; the later ones follow at +2 and +4."
+            GParam::GimmickBpm => tr!("The BPM of the gimmick lines this tool writes."),
+            GParam::Spacing => {
+                tr!("A don's mirrored restore pair sits at plus and minus this many ms.")
             }
-            GParam::Offset => "How many ms from the note the fake slider is put.",
-            GParam::ShinyOffset => "How many ms from the note the glow lines are put.",
-            GParam::ShinyCount => "How many glow lines are written.",
-            GParam::FakeSv => "The slider velocity the fake slider is written with.",
-            GParam::RedBpm => "The BPM of the red line. \"base\" keeps the map's own.",
-            GParam::RedOffset => "Moves the red line this many ms from where it is applied.",
-            GParam::Meter => "Beats per bar of the red line.",
-            GParam::Lines => "How many barlines per beat the wall is made of.",
-            GParam::DonTicks => "How many slits in the wall a don gets.",
-            GParam::KatTicks => "How many slits in the wall a kat gets.",
-            GParam::Window => "The hidden window is 1/this of a beat.",
+            GParam::KatSpacing => {
+                tr!("The gap in ms between a kat's lines; the later ones follow at +2 and +4.")
+            }
+            GParam::Offset => tr!("How many ms from the note the fake slider is put."),
+            GParam::ShinyOffset => tr!("How many ms from the note the glow lines are put."),
+            GParam::ShinyCount => tr!("How many glow lines are written."),
+            GParam::FakeSv => tr!("The slider velocity the fake slider is written with."),
+            GParam::RedBpm => tr!("The BPM of the red line. \"base\" keeps the map's own."),
+            GParam::RedOffset => tr!("Moves the red line this many ms from where it is applied."),
+            GParam::Meter => tr!("Beats per bar of the red line."),
+            GParam::Lines => tr!("How many barlines per beat the wall is made of."),
+            GParam::DonTicks => tr!("How many slits in the wall a don gets."),
+            GParam::KatTicks => tr!("How many slits in the wall a kat gets."),
+            GParam::Window => tr!("The hidden window is 1/this of a beat."),
         }
     }
 }
@@ -89,26 +91,26 @@ impl GFlag {
     /// One line on what the switch does ("" where the name says it).
     fn about(self) -> &'static str {
         match self {
-            GFlag::Hide => "Squash the real note out of sight: the structure takes its place.",
-            GFlag::Omit => "Write the lines without a barline.",
-            GFlag::RestoreAfter => "Put the speed back after the structure.",
-            GFlag::ShinyRed => "Write a red line for the glow.",
-            GFlag::SvCurves => {
+            GFlag::Hide => tr!("Squash the real note out of sight: the structure takes its place."),
+            GFlag::Omit => tr!("Write the lines without a barline."),
+            GFlag::RestoreAfter => tr!("Put the speed back after the structure."),
+            GFlag::ShinyRed => tr!("Write a red line for the glow."),
+            GFlag::SvCurves => tr!(
                 "Read the chart's SV as the curves it was drawn with (ramps between notes) instead of steps."
-            }
+            ),
             GFlag::PlaceNote | GFlag::Mirror => "",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            GFlag::Hide => "Hide the note",
-            GFlag::Omit => "Omit bar",
-            GFlag::PlaceNote => "Place note",
-            GFlag::Mirror => "Mirror kat",
-            GFlag::RestoreAfter => "Restore after",
-            GFlag::ShinyRed => "Glow line",
-            GFlag::SvCurves => "SV curves",
+            GFlag::Hide => tr!("Hide the note"),
+            GFlag::Omit => tr!("Omit bar"),
+            GFlag::PlaceNote => tr!("Place note"),
+            GFlag::Mirror => tr!("Mirror kat"),
+            GFlag::RestoreAfter => tr!("Restore after"),
+            GFlag::ShinyRed => tr!("Glow line"),
+            GFlag::SvCurves => tr!("SV curves"),
         }
     }
 }
@@ -162,7 +164,7 @@ impl View {
             GParam::FakeSv => format!("x{}", c.fake_slider_sv),
             GParam::RedBpm => c
                 .red_line_bpm
-                .map_or("base".to_string(), |b| format!("{b}")),
+                .map_or_else(|| tr!("base").to_string(), |b| format!("{b}")),
             GParam::RedOffset => c.red_line_offset_ms.to_string(),
             GParam::Meter => c.red_line_meter.to_string(),
             GParam::Lines => c.anti_lines_per_beat.to_string(),
@@ -310,7 +312,13 @@ impl View {
 
     /// What a plain .osu sees on the Effects pages: what a .tko is, and the button that makes one.
     pub(super) fn draw_tko_explainer(&mut self, c: &mut Canvas, x: f32, y: f32, w: f32) {
-        c.text(x, y, 8.0, rgba(0xffffff, 1.0), "This map is a plain .osu");
+        c.text(
+            x,
+            y,
+            8.0,
+            rgba(0xffffff, 1.0),
+            tr!("This map is a plain .osu"),
+        );
         let y = self.paragraph(
             c,
             x,
@@ -318,7 +326,9 @@ impl View {
             w,
             6.5,
             0x9a9ab0,
-            "Effects animate the playfield and the notes: keyframes move things over time, nodes react to the beat and to how the player plays.",
+            tr!(
+                "Effects animate the playfield and the notes: keyframes move things over time, nodes react to the beat and to how the player plays."
+            ),
         );
         let y = self.paragraph(
             c,
@@ -327,12 +337,14 @@ impl View {
             w,
             6.5,
             0x9a9ab0,
-            "They only exist in this client. Making a .tko saves a copy next to your .osu and leaves the .osu exactly as it is, so it still plays the same in osu!stable.",
+            tr!(
+                "They only exist in this client. Making a .tko saves a copy next to your .osu and leaves the .osu exactly as it is, so it still plays the same in osu!stable."
+            ),
         );
         self.button(
             c,
             [x, y + 6.0, 120.0, 18.0],
-            "Make a .tko copy",
+            tr!("Make a .tko copy"),
             Btn::K(KAct::MakeTko),
             true,
         );
@@ -341,9 +353,9 @@ impl View {
     pub(super) fn draw_gimmicks(&mut self, c: &mut Canvas) {
         let effects = self.mode == Mode::Effects;
         let title = if effects {
-            "EFFECTS (.tko)"
+            tr!("EFFECTS (.tko)")
         } else {
-            "GIMMICKS"
+            tr!("GIMMICKS")
         };
         let (x, mut y) = self.panel_frame(c, self.layout.inspector, title);
         let w = self.layout.inspector[2];
@@ -353,27 +365,35 @@ impl View {
             // The pages sit in the title row, so the content gets the whole panel. Keyframes and
             // nodes, the advanced ways, come after a divider.
             let tabs = [
-                ("Clips".to_string(), Btn::GPage(4), self.g_page == 4),
+                (tr!("Clips").to_string(), Btn::GPage(4), self.g_page == 4),
                 (
-                    "Motion".to_string(),
+                    tr!("Motion").to_string(),
                     Btn::GPage(super::motion::PAGE),
                     self.g_page == super::motion::PAGE,
                 ),
             ];
             let more = [
-                ("Keyframes".to_string(), Btn::GPage(2), self.g_page == 2),
-                ("Nodes".to_string(), Btn::GPage(3), self.g_page == 3),
+                (
+                    tr!("Keyframes").to_string(),
+                    Btn::GPage(2),
+                    self.g_page == 2,
+                ),
+                (tr!("Nodes").to_string(), Btn::GPage(3), self.g_page == 3),
             ];
             let ty = self.layout.inspector[1] + 0.5;
             let tx = self.row(c, x + 100.0, ty, &tabs) + 4.0;
             c.rect(tx, ty + 3.0, 1.0, 10.0, rgba(0x3a3a4e, 1.0));
-            let label = "advanced";
+            let label = tr!("advanced");
             c.text(tx + 8.0, ty + 5.0, 5.5, rgba(0x6a6a80, 1.0), label);
             let first = self.buttons.len();
             self.row(c, tx + 12.0 + Canvas::text_width(5.5, label), ty, &more);
             let tips = [
-                "Keyframes: values set at points in time, eased between. For exact control of the playfield and groups of notes.",
-                "Nodes: wire events (a beat, a hit, a miss) to actions. For effects that react to how the player plays.",
+                tr!(
+                    "Keyframes: values set at points in time, eased between. For exact control of the playfield and groups of notes."
+                ),
+                tr!(
+                    "Nodes: wire events (a beat, a hit, a miss) to actions. For effects that react to how the player plays."
+                ),
             ];
             let rects: Vec<[f32; 4]> = self.buttons[first..].iter().map(|(r, _)| *r).collect();
             for (r, tip) in rects.into_iter().zip(tips) {
@@ -411,23 +431,23 @@ impl View {
             let mut items = Vec::new();
             if wall {
                 items.push((
-                    "Apply to selection".to_string(),
+                    tr!("Apply to selection").to_string(),
                     Btn::GApply(Target::Selection),
                     false,
                 ));
             } else {
                 items.push((
-                    "At playhead: don".to_string(),
+                    tr!("At playhead: don").to_string(),
                     Btn::GApply(Target::Playhead(false)),
                     false,
                 ));
                 items.push((
-                    "kat".to_string(),
+                    tr!("kat").to_string(),
                     Btn::GApply(Target::Playhead(true)),
                     false,
                 ));
                 items.push((
-                    "On selection".to_string(),
+                    tr!("On selection").to_string(),
                     Btn::GApply(Target::Selection),
                     false,
                 ));
@@ -439,8 +459,8 @@ impl View {
                     ex + 6.0,
                     y,
                     &[
-                        ("Keep".to_string(), Btn::GKeep, true),
-                        ("Cancel".to_string(), Btn::GCancel, false),
+                        (tr!("Keep").to_string(), Btn::GKeep, true),
+                        (tr!("Cancel").to_string(), Btn::GCancel, false),
                     ],
                 );
             } else {
@@ -448,34 +468,27 @@ impl View {
                     c,
                     ex + 6.0,
                     y,
-                    &[("Preview".to_string(), Btn::GPreview, false)],
+                    &[(tr!("Preview").to_string(), Btn::GPreview, false)],
                 );
             }
             y += 20.0;
-            let base = if self.ed.base_looks_gimmicked() {
-                "Base timing already has gimmick lines. "
+            let gimmicked = self.ed.base_looks_gimmicked();
+            let note = if gimmicked {
+                tr!("Base timing already has gimmick lines. BPM and SV come from the base timing.")
             } else {
-                ""
+                tr!("BPM and SV come from the base timing.")
             };
             c.text(
                 x,
                 y,
                 6.0,
-                if base.is_empty() {
-                    dim
-                } else {
-                    rgba(0xfcb806, 1.0)
-                },
-                &Canvas::fit(
-                    6.0,
-                    inner - 126.0,
-                    &format!("{base}BPM and SV come from the base timing."),
-                ),
+                if gimmicked { rgba(0xfcb806, 1.0) } else { dim },
+                &Canvas::fit(6.0, inner - 126.0, note),
             );
             self.button(
                 c,
                 [x + inner - 120.0, y - 3.0, 120.0, 14.0],
-                "Use current as base",
+                tr!("Use current as base"),
                 Btn::GBase,
                 false,
             );
@@ -513,7 +526,7 @@ impl View {
     pub(super) fn gimmick_cancel(&mut self) {
         if std::mem::take(&mut self.g_pending) && self.ed.undo() {
             self.mark_stale();
-            self.status = "preview cancelled".into();
+            self.status = tr!("preview cancelled").into();
         }
     }
 }

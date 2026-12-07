@@ -78,11 +78,11 @@ fn wire_colour(p: Port) -> u32 {
 fn port_about(p: Port, input: bool) -> &'static str {
     match (p, input) {
         (Port::Trigger, true) => {
-            "Takes moments in time (orange wires): something happens at each one."
+            tr!("Takes moments in time (orange wires): something happens at each one.")
         }
-        (Port::Trigger, false) => "Gives moments in time (orange wires).",
-        (Port::Number, true) => "Takes a number that can be read at any time (cyan wires).",
-        (Port::Number, false) => "Gives a number that can be read at any time (cyan wires).",
+        (Port::Trigger, false) => tr!("Gives moments in time (orange wires)."),
+        (Port::Number, true) => tr!("Takes a number that can be read at any time (cyan wires)."),
+        (Port::Number, false) => tr!("Gives a number that can be read at any time (cyan wires)."),
     }
 }
 
@@ -238,25 +238,31 @@ impl View {
                     .gimmick()
                     .and_then(|g| g.groups.get(k.wrapping_sub(1)));
                 match (k, g) {
-                    (0, _) => "any".into(),
+                    (0, _) => tr!("any").into(),
                     (_, Some(g)) if !short && !g.name.is_empty() => g.name.clone(),
                     _ => format!("G{k}"),
                 }
             }
-            "type" => ["any", "don", "kat", "finisher", "roll"]
+            "type" => [
+                tr!("any"),
+                tr!("don"),
+                tr!("kat"),
+                tr!("finisher"),
+                tr!("roll"),
+            ]
+            .get(k)
+            .copied()
+            .unwrap_or_else(|| tr!("any"))
+            .into(),
+            "judge" => [tr!("any"), tr!("great"), tr!("ok")]
                 .get(k)
                 .copied()
-                .unwrap_or("any")
+                .unwrap_or_else(|| tr!("any"))
                 .into(),
-            "judge" => ["any", "great", "ok"]
+            "shape" => [tr!("sine"), tr!("triangle"), tr!("saw"), tr!("square")]
                 .get(k)
                 .copied()
-                .unwrap_or("any")
-                .into(),
-            "shape" => ["sine", "triangle", "saw", "square"]
-                .get(k)
-                .copied()
-                .unwrap_or("sine")
+                .unwrap_or_else(|| tr!("sine"))
                 .into(),
             "mark" | "from" | "to" if marked => {
                 let at = self
@@ -265,12 +271,12 @@ impl View {
                     .and_then(|g| g.marks.get(k.wrapping_sub(1)))
                     .map(|m| m.time);
                 match (k, at) {
-                    (0, _) if d.name == "mark" => "every".into(),
-                    (0, _) if d.name == "from" => "start".into(),
-                    (0, _) => "end".into(),
+                    (0, _) if d.name == "mark" => tr!("every").into(),
+                    (0, _) if d.name == "from" => tr!("start").into(),
+                    (0, _) => tr!("end").into(),
                     (_, Some(t)) if !short => format!("#{k} {}", super::fmt_time(t)),
                     (_, Some(_)) => format!("#{k}"),
-                    (_, None) => format!("#{k} (none)"),
+                    (_, None) => tr!("#{k} (none)"; k),
                 }
             }
             _ => num(v),
@@ -382,7 +388,7 @@ impl View {
                     "!",
                 );
                 self.tips
-                    .push(([bx, by, s, s], format!("Does nothing yet\n{why}")));
+                    .push(([bx, by, s, s], tr!("Does nothing yet\n{why}"; why)));
             }
             if z < ZOOM_BLOCKS {
                 continue;
@@ -420,7 +426,7 @@ impl View {
                 let r = PORT_R * z + 3.0;
                 self.tips.push((
                     [px - r, py - r, r * 2.0, r * 2.0],
-                    format!("Input: {name}\n{}", port_about(*kind, true)),
+                    tr!("Input: {name}\n{}", port_about(*kind, true); name),
                 ));
             }
             if let Some(p) = n.kind.output() {
@@ -436,7 +442,7 @@ impl View {
                 let r = PORT_R * z + 3.0;
                 self.tips.push((
                     [px - r, py - r, r * 2.0, r * 2.0],
-                    format!(
+                    tr!(
                         "Output\n{}\nDrag from here to an input of the same colour.",
                         port_about(p, false)
                     ),
@@ -470,18 +476,20 @@ impl View {
             if n.kind.needs_target() {
                 match n.target {
                     Some(t) => line(c, t.label(), 0xF0B64A),
-                    None => line(c, "no target".into(), 0xE2463C),
+                    None => line(c, tr!("no target").into(), 0xE2463C),
                 }
             }
             if n.kind.uses_ease() {
-                line(c, format!("ease {}", n.ease.label()), 0x9a9ab0);
+                line(c, tr!("ease {}", n.ease.label()), 0x9a9ab0);
             }
         }
         c.clip_since(start, x, y, w, h);
         let hint = if graph.is_empty() {
-            "Pick a node on the right to add it. Drag from a dot to a dot to wire them."
+            tr!("Pick a node on the right to add it. Drag from a dot to a dot to wire them.")
         } else {
-            "drag: move   dot to dot: wire   right-click: delete   wheel: zoom   drag empty: pan"
+            tr!(
+                "drag: move   dot to dot: wire   right-click: delete   wheel: zoom   drag empty: pan"
+            )
         };
         c.text(x + 4.0, y + h - 9.0, 6.0, rgba(0x6a6a80, 1.0), hint);
         self.draw_first_steps(c, &graph);
@@ -511,7 +519,7 @@ impl View {
             cy + 5.0,
             6.5,
             rgba(0xffffff, 1.0),
-            "Your first effect",
+            tr!("Your first effect"),
         );
         for (i, (done, text)) in steps.iter().enumerate() {
             let ty = cy + 17.0 + i as f32 * 11.0;
@@ -521,7 +529,7 @@ impl View {
                 6.0,
                 rgba(if *done { 0x6fdc8c } else { 0x9a9ab0 }, 1.0),
                 &if *done {
-                    "OK".to_string()
+                    tr!("OK").to_string()
                 } else {
                     (i + 1).to_string()
                 },
@@ -539,7 +547,7 @@ impl View {
             cy + ch - 11.0,
             5.5,
             rgba(0x7a7a90, 1.0),
-            "Then press Space: the playfield breathes. Help > Manual explains every node.",
+            tr!("Then press Space: the playfield breathes. Help > Manual explains every node."),
         );
     }
 
@@ -624,8 +632,11 @@ impl View {
                         said = Some(*r);
                     }
                 }
-                let line = said.map_or(
-                    "Pick one: its nodes are added, wired, and can be edited after.".to_string(),
+                let line = said.map_or_else(
+                    || {
+                        tr!("Pick one: its nodes are added, wired, and can be edited after.")
+                            .to_string()
+                    },
                     |r| r.about().to_string(),
                 );
                 let ty = y + 14.0 + rows as f32 * 22.0;
@@ -663,7 +674,7 @@ impl View {
                 let gx = x + 8.0 + 3.0 * col_w;
                 let count = self.ed.gimmick().map_or(0, |g| g.groups.len());
                 if count == 0 {
-                    c.text(gx, y + 8.0, 6.5, rgba(0xF0B64A, 1.0), "Notes");
+                    c.text(gx, y + 8.0, 6.5, rgba(0xF0B64A, 1.0), tr!("Notes"));
                     self.paragraph(
                         c,
                         gx,
@@ -671,7 +682,9 @@ impl View {
                         col_w - 6.0,
                         6.0,
                         0x9a9ab0,
-                        "Make a group of notes first (Keyframes page, or Group from selection).",
+                        tr!(
+                            "Make a group of notes first (Keyframes page, or Group from selection)."
+                        ),
                     );
                 } else {
                     let g = self.n_pick_group.min(count - 1);
@@ -680,7 +693,7 @@ impl View {
                         .gimmick()
                         .map(|gm| gm.groups[g].name.clone())
                         .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| format!("Group {}", g + 1));
+                        .unwrap_or_else(|| tr!("Group {}", g + 1));
                     c.text(
                         gx,
                         y + 8.0,
@@ -769,7 +782,7 @@ impl View {
             .collect();
         let mut cats = cats;
         cats.push((
-            "+ Recipe".into(),
+            tr!("+ Recipe").into(),
             Btn::N(NAct::Open(Pick::Recipe)),
             self.n_pick == Some(Pick::Recipe),
         ));
@@ -794,10 +807,10 @@ impl View {
                 y,
                 6.5,
                 dim,
-                &Canvas::fit(6.5, inner, "Click a node to set its numbers."),
+                &Canvas::fit(6.5, inner, tr!("Click a node to set its numbers.")),
             );
             let seed = self.ed.gimmick().map_or(0, |g| g.graph.seed);
-            c.text(x, y + 20.0, 6.5, white, &format!("Random seed: {seed}"));
+            c.text(x, y + 20.0, 6.5, white, &tr!("Random seed: {seed}"; seed));
             self.row(
                 c,
                 x + 150.0,
@@ -805,7 +818,7 @@ impl View {
                 &[
                     ("-".into(), Btn::N(NAct::Seed(-1)), false),
                     ("+".into(), Btn::N(NAct::Seed(1)), false),
-                    ("Fit".into(), Btn::N(NAct::Fit), false),
+                    (tr!("Fit").into(), Btn::N(NAct::Fit), false),
                     ("100%".into(), Btn::N(NAct::Home), false),
                 ],
             );
@@ -828,7 +841,7 @@ impl View {
                 inner,
                 6.0,
                 0xE2463C,
-                &format!("Does nothing yet: {why}"),
+                &tr!("Does nothing yet: {why}"; why),
             );
         }
         let wide = inner.min(300.0);
@@ -847,7 +860,7 @@ impl View {
             );
             self.tips.push((
                 [x, y, wide - 44.0, 15.0],
-                format!(
+                tr!(
                     "{}\nClick to type a number, or use - and +. Range {} to {}.",
                     d.name,
                     num(d.min),
@@ -868,31 +881,29 @@ impl View {
         let mut row: Vec<(String, Btn, bool)> = Vec::new();
         if n.kind.params().first().is_some_and(|d| d.name == "group") {
             row.push((
-                "Group from selection".into(),
+                tr!("Group from selection").into(),
                 Btn::N(NAct::FromSelection),
                 false,
             ));
         }
         if n.kind.needs_target() {
-            let label = n.target.map_or("none".to_string(), |t| t.label());
+            let label = n
+                .target
+                .map_or_else(|| tr!("none").to_string(), |t| t.label());
             row.push((
-                format!("Target: {label}"),
+                tr!("Target: {label}"; label),
                 Btn::N(NAct::Open(Pick::Target)),
                 self.n_pick == Some(Pick::Target),
             ));
-            row.push(("No target".into(), Btn::N(NAct::NoTarget), false));
+            row.push((tr!("No target").into(), Btn::N(NAct::NoTarget), false));
         }
         if n.kind.uses_ease() {
-            row.push((
-                format!("Ease: {}", n.ease.label()),
-                Btn::N(NAct::Ease),
-                false,
-            ));
+            row.push((tr!("Ease: {}", n.ease.label()), Btn::N(NAct::Ease), false));
         }
         if n.kind == Kind::Clip {
-            row.push(("Next clip".into(), Btn::N(NAct::Clip), false));
+            row.push((tr!("Next clip").into(), Btn::N(NAct::Clip), false));
         }
-        row.push(("Delete".into(), Btn::N(NAct::Delete), false));
+        row.push((tr!("Delete").into(), Btn::N(NAct::Delete), false));
         self.wrapped(c, x, y, inner, &row);
     }
 
@@ -941,7 +952,7 @@ impl View {
                     Ok(g) => {
                         self.ed.set_node_param(id, 0, (g + 1) as f64);
                         self.status =
-                            format!("the node now follows Group {} (the selected notes)", g + 1);
+                            tr!("the node now follows Group {} (the selected notes)", g + 1);
                         self.mark_stale();
                     }
                     Err(e) => self.status = e,
@@ -974,7 +985,7 @@ impl View {
                 match self.ed.add_recipe(r, cx.round(), cy.round()) {
                     Ok(ids) => {
                         self.n_sel = ids.first().copied();
-                        self.status = format!("added {}: {}", r.label(), r.about());
+                        self.status = tr!("added {}: {}", r.label(), r.about());
                         self.mark_stale();
                     }
                     Err(e) => self.status = e,

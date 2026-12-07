@@ -129,9 +129,12 @@ impl View {
             rgba(0x3a3a4e, 1.0),
             1.0,
         );
-        c.text(x + 10.0, y + 9.0, 9.0, white, "TIMING LINES");
+        c.text(x + 10.0, y + 9.0, 9.0, white, tr!("TIMING LINES"));
         let mut cx = x + 104.0;
-        for (i, label) in ["All", "Red", "Green"].into_iter().enumerate() {
+        for (i, label) in [tr!("All"), tr!("Red"), tr!("Green")]
+            .into_iter()
+            .enumerate()
+        {
             let bw = Canvas::text_width(7.0, label) + 12.0;
             self.button(
                 c,
@@ -143,7 +146,7 @@ impl View {
             cx += bw + 3.0;
         }
         cx += 10.0;
-        for (label, cmd) in [("+ Red", Cmd::AddRed), ("+ Green", Cmd::AddGreen)] {
+        for (label, cmd) in [(tr!("+ Red"), Cmd::AddRed), (tr!("+ Green"), Cmd::AddGreen)] {
             let bw = Canvas::text_width(7.0, label) + 12.0;
             self.button(c, [cx, y + 6.0, bw, 14.0], label, Btn::C(cmd), false);
             cx += bw + 3.0;
@@ -153,7 +156,14 @@ impl View {
         let tx = x + 8.0;
         let head_y = y + 30.0;
         for (off, name) in COLS.iter().zip([
-            "Time", "Type", "BPM / SV", "Meter", "Sample", "Vol", "Kiai", "Omit",
+            tr!("Time"),
+            tr!("Type"),
+            tr!("BPM / SV"),
+            tr!("Meter"),
+            tr!("Sample"),
+            tr!("Vol"),
+            tr!("Kiai"),
+            tr!("Omit"),
         ]) {
             c.text(tx + 4.0 + off, head_y, 6.5, rgba(FAINT, 1.0), name);
         }
@@ -190,7 +200,7 @@ impl View {
                 rows_y + 4.0,
                 7.0,
                 rgba(DIM, 1.0),
-                "No lines of this kind.",
+                tr!("No lines of this kind."),
             );
         }
         let first = self.tw_scroll;
@@ -226,7 +236,7 @@ impl View {
                 ty,
                 7.0,
                 rgba(if p.is_red() { RED_LINE } else { 0x4fd16b }, 1.0),
-                if p.is_red() { "Red" } else { "Green" },
+                if p.is_red() { tr!("Red") } else { tr!("Green") },
             );
             let bpm_or_sv = match p.bpm() {
                 Some(b) => format!("{b:.2}"),
@@ -240,10 +250,10 @@ impl View {
             c.text(col(4), ty, 7.0, rgba(DIM, 1.0), &set);
             c.text(col(5), ty, 7.0, rgba(DIM, 1.0), &p.volume.to_string());
             if p.kiai() {
-                c.text(col(6), ty, 7.0, rgba(0xFFAA00, 1.0), "kiai");
+                c.text(col(6), ty, 7.0, rgba(0xFFAA00, 1.0), tr!("kiai"));
             }
             if p.is_red() && p.omits_barline() {
-                c.text(col(7), ty, 7.0, rgba(DIM, 1.0), "omit");
+                c.text(col(7), ty, 7.0, rgba(DIM, 1.0), tr!("omit"));
             }
             self.buttons.push((r, Btn::Line(p.id)));
         }
@@ -271,18 +281,19 @@ impl View {
             y + h - 12.0,
             6.0,
             rgba(FAINT, 1.0),
-            "Click selects and jumps, Shift takes a range, Ctrl toggles. Up/Down/PgUp/PgDn/Home/End walk the rows.",
+            tr!("Click selects and jumps, Shift takes a range, Ctrl toggles. Up/Down/PgUp/PgDn/Home/End walk the rows."),
         );
 
         // ---- the selected line / the SV tool ----
         let rx = tx + TABLE_W + 22.0;
         let rw = x + w - 10.0 - rx;
         c.rect(rx - 8.0, y + 26.0, 1.0, h - 34.0, rgba(0x2c2c3c, 1.0));
-        let close = Canvas::text_width(7.0, "Close") + 14.0;
+        let close_label = tr!("Close");
+        let close = Canvas::text_width(7.0, close_label) + 14.0;
         self.button(
             c,
             [x + w - 8.0 - close, y + 6.0, close, 14.0],
-            "Close",
+            close_label,
             Btn::C(Cmd::TimingList),
             false,
         );

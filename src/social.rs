@@ -1310,7 +1310,7 @@ pub fn draw(
         );
     };
     if !logged_in {
-        c.text(x + 12.0, y + 9.5, 8.5, rgba(accent(), a), "FRIENDS");
+        c.text(x + 12.0, y + 9.5, 8.5, rgba(accent(), a), tr!("FRIENDS"));
         c.text_right(x + panel_w() - 12.0, y + 10.0, 7.0, rgba(DIM_TEXT, a), "F9");
         c.text(
             inner + 4.0,
@@ -1545,7 +1545,7 @@ pub fn draw(
                         .unwrap_or_default()
                 }
                 _ => {
-                    c.text(tx, hy + 6.0, 8.0, rgba(0x4fb4ff, a), "# lobby chat");
+                    c.text(tx, hy + 6.0, 8.0, rgba(0x4fb4ff, a), tr!("# lobby chat"));
                     c.text(
                         tx,
                         hy + 17.0,
@@ -1878,7 +1878,7 @@ fn draw_rows(
                 }
             }
             Row::Lobby => {
-                c.text(inner + 9.0, ty, 8.0, rgba(0x4fb4ff, a), "# lobby chat");
+                c.text(inner + 9.0, ty, 8.0, rgba(0x4fb4ff, a), tr!("# lobby chat"));
                 badge_after(
                     c,
                     inner + iw - 8.0 - badge_width(lobby_unread),

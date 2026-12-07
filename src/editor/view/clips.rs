@@ -125,25 +125,25 @@ impl CF {
     /// What its value is counted in, shown after it.
     fn unit(self) -> &'static str {
         match self {
-            CF::Every | CF::Length | CF::FadeIn | CF::FadeOut => "beats",
-            CF::Spin => "/beat",
+            CF::Every | CF::Length | CF::FadeIn | CF::FadeOut => tr!("beats"),
+            CF::Spin => tr!("/beat"),
             _ => "",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            CF::Amount => "amount",
-            CF::Every => "every",
-            CF::Length => "length",
-            CF::FadeIn => "fade in",
-            CF::FadeOut => "fade out",
+            CF::Amount => tr!("amount"),
+            CF::Every => tr!("every"),
+            CF::Length => tr!("length"),
+            CF::FadeIn => tr!("fade in"),
+            CF::FadeOut => tr!("fade out"),
             CF::X => "x",
             CF::Y => "y",
-            CF::Size => "size",
-            CF::Turn => "turn",
-            CF::Spin => "spin",
-            CF::Seen => "opacity",
+            CF::Size => tr!("size"),
+            CF::Turn => tr!("turn"),
+            CF::Spin => tr!("spin"),
+            CF::Seen => tr!("opacity"),
         }
     }
 }
@@ -203,8 +203,9 @@ impl View {
         }
         let n = self.fx_group().len();
         if n > 1 {
-            let text = format!(
-                "{n} blocks picked: drag one to move them all (Ctrl+drag copies), drag an end to resize them all, Ctrl+C / Ctrl+V copy and paste at the playhead, Ctrl+D copies them after, Delete removes them. The settings below are the brightest one's."
+            let text = tr!(
+                "{n} blocks picked: drag one to move them all (Ctrl+drag copies), drag an end to resize them all, Ctrl+C / Ctrl+V copy and paste at the playhead, Ctrl+D copies them after, Delete removes them. The settings below are the brightest one's.";
+                n
             );
             y = self.paragraph(c, x, y, inner, 6.0, 0xffffff, &text) + 2.0;
         }
@@ -304,9 +305,9 @@ impl View {
     /// The three steps of placing an effect, the one to take now lit. Returns the y under them.
     fn draw_steps(&mut self, c: &mut Canvas, x: f32, y: f32, inner: f32, now: usize) -> f32 {
         let steps = [
-            "Pick an effect",
-            "Drag on a row below to place it",
-            "Click its block to change it",
+            tr!("Pick an effect"),
+            tr!("Drag on a row below to place it"),
+            tr!("Click its block to change it"),
         ];
         let mut sx = x;
         for (k, text) in steps.iter().enumerate() {
@@ -356,19 +357,23 @@ impl View {
         let mut row = Vec::new();
         if self.ed.kiai_around(self.ed.time).is_some() {
             row.push((
-                "Over the kiai here".to_string(),
+                tr!("Over the kiai here").to_string(),
                 Btn::Fx(FxAct::Place(0)),
                 false,
             ));
         }
         if self.selection_span().is_some() {
             row.push((
-                "Over the notes selected".to_string(),
+                tr!("Over the notes selected").to_string(),
                 Btn::Fx(FxAct::Place(1)),
                 false,
             ));
         }
-        row.push(("Cancel  Esc".to_string(), Btn::Fx(FxAct::Disarm), false));
+        row.push((
+            tr!("Cancel  Esc").to_string(),
+            Btn::Fx(FxAct::Disarm),
+            false,
+        ));
         let bw: f32 = row
             .iter()
             .map(|(l, b, _)| look::width(look::look_of(*b), l) + 4.0)
@@ -391,7 +396,7 @@ impl View {
             0.0,
         );
         c.text_centered(x + 8.0, y + 5.5, 5.5, rgba(0xffffff, 1.0), "2");
-        let text = format!("{name} in hand: drag on a row below to place it");
+        let text = tr!("{name} in hand: drag on a row below to place it"; name);
         c.text(
             x + 16.0,
             y + 4.5,
@@ -407,7 +412,7 @@ impl View {
         let armed = self.fx_armed.and_then(|i| PRESETS.get(i));
         // The steps; with an effect in hand, the second of them, and where else it can go.
         let mut y = match armed {
-            Some(p) => self.draw_in_hand(c, x, y, inner, p.name),
+            Some(p) => self.draw_in_hand(c, x, y, inner, p.label()),
             None => self.draw_steps(c, x, y, inner, 0),
         };
         // The categories, a bar of segments, each underlined in the colour of what its effects
@@ -451,7 +456,7 @@ impl View {
         let card = Look::Card(self.fx_tab.colour());
         let widest = list
             .iter()
-            .map(|&i| look::width(card, PRESETS[i].name))
+            .map(|&i| look::width(card, PRESETS[i].label()))
             .fold(60.0, f32::max);
         let gap = 4.0;
         let cols = (((inner + gap) / (widest + gap)).floor() as usize).max(1);
@@ -468,13 +473,13 @@ impl View {
             self.styled(
                 c,
                 r,
-                p.name,
+                p.label(),
                 Btn::Fx(FxAct::Preset(i)),
                 self.fx_armed == Some(i),
                 card,
             );
             let key = if k < 9 {
-                format!(
+                tr!(
                     "\nKey {}: record it live while the song plays (press again to end).",
                     k + 1
                 )
@@ -483,16 +488,20 @@ impl View {
             };
             self.tips.push((
                 r,
-                format!(
+                tr!(
                     "{}\n{}\nClick it, then drag on a row below to place it.{key}",
-                    p.name, p.about
+                    p.label(),
+                    p.description();
+                    key
                 ),
             ));
         }
         y += list.len().div_ceil(cols) as f32 * 18.0 + 2.0;
         if armed.is_none() {
             {
-                let hint = "Keys 1-9 record this tab's effects live while the song plays. Drag over empty rows to pick several blocks.";
+                let hint = tr!(
+                    "Keys 1-9 record this tab's effects live while the song plays. Drag over empty rows to pick several blocks."
+                );
                 c.text(
                     x,
                     y,
@@ -527,7 +536,7 @@ impl View {
         let right = x + lw - pad;
         // Beats to two places: 1.75, not 1.748 (typed ones keep every digit).
         let value = typed.clone().unwrap_or_else(|| {
-            if f.unit() == "beats" {
+            if matches!(f, CF::Every | CF::Length | CF::FadeIn | CF::FadeOut) {
                 trim((value * 100.0).round() / 100.0)
             } else {
                 trim(value)
@@ -641,9 +650,13 @@ impl View {
         match self.ed.gimmick().and_then(|gm| gm.groups.get(g)) {
             Some(gr) => {
                 let n = gr.notes.len();
-                format!("{} ({n} note{})", gr.name, if n == 1 { "" } else { "s" })
+                if n == 1 {
+                    tr!("{} (1 note)", gr.name)
+                } else {
+                    tr!("{} ({n} notes)", gr.name; n)
+                }
             }
-            None => format!("group {}", g + 1),
+            None => tr!("group {}", g + 1),
         }
     }
 
@@ -655,39 +668,44 @@ impl View {
         let mut items: Vec<(String, Btn, &str)> = Vec::new();
         if picked > 0 {
             items.push((
-                format!(
-                    "only the {picked} selected note{}",
-                    if picked == 1 { "" } else { "s" }
-                ),
+                if picked == 1 {
+                    tr!("only the 1 selected note").into()
+                } else {
+                    tr!("only the {picked} selected notes"; picked)
+                },
                 Btn::Fx(FxAct::OnSelection),
-                "The effect moves just the notes selected on the timeline. They get a group of their own and leave any other (a note goes with one group).",
+                tr!(
+                    "The effect moves just the notes selected on the timeline. They get a group of their own and leave any other (a note goes with one group)."
+                ),
             ));
             if grouped {
                 items.push((
-                    "+ selected".to_string(),
+                    tr!("+ selected").to_string(),
                     Btn::Fx(FxAct::SelectionInGroup(true)),
-                    "The notes selected on the timeline join this effect's group, leaving any other.",
+                    tr!(
+                        "The notes selected on the timeline join this effect's group, leaving any other."
+                    ),
                 ));
                 items.push((
-                    "- selected".to_string(),
+                    tr!("- selected").to_string(),
                     Btn::Fx(FxAct::SelectionInGroup(false)),
-                    "The notes selected on the timeline leave this effect's group.",
+                    tr!("The notes selected on the timeline leave this effect's group."),
                 ));
             }
         }
         if grouped {
             items.push((
-                "select its notes".to_string(),
+                tr!("select its notes").to_string(),
                 Btn::Fx(FxAct::SelectGroup),
-                "Selects this effect's notes on the timeline, to see which they are.",
+                tr!("Selects this effect's notes on the timeline, to see which they are."),
             ));
         }
         let mut y = y;
         if picked == 0 {
             let hint = if grouped {
-                "Select notes on the timeline to add or take out."
+                tr!("Select notes on the timeline to add or take out.")
             } else {
-                "Select notes on the timeline to move only them."
+                tr!("Select notes on the timeline to move only them.")
             };
             c.text(x, y, 6.0, rgba(DIM, 1.0), &Canvas::fit(6.0, inner, hint));
             y += 10.0;
@@ -728,7 +746,7 @@ impl View {
             (inner, inner)
         };
         // EFFECT: what it moves, from a menu.
-        let mut ly = self.heading(c, x, y, col, "Effect");
+        let mut ly = self.heading(c, x, y, col, tr!("Effect"));
         let what = target.map_or_else(|| clip.what.clone(), target_label);
         let open = self.fx_drop.is_some_and(|d| d.0 == 0);
         let mut row = vec![
@@ -739,7 +757,7 @@ impl View {
         if let Some(Target::Copy(k, _)) = target {
             for n in 0..crate::tko::clips::MAX_COPIES {
                 row.push((
-                    format!("copy {}", n + 1),
+                    tr!("copy {}", n + 1),
                     Btn::Fx(FxAct::CopyNo(n as u8)),
                     k == n,
                 ));
@@ -758,7 +776,7 @@ impl View {
             );
             self.tips.push((
                 r,
-                format!(
+                tr!(
                     "{}\n{}\nClick for everything a block can move.",
                     target_label(t),
                     target_about(t)
@@ -767,9 +785,9 @@ impl View {
         }
         // APPLIES TO: which notes, for an effect on notes.
         if matches!(target, Some(Target::Notes(..))) {
-            ly = self.heading(c, x, ly + 2.0, col, "Applies to");
+            ly = self.heading(c, x, ly + 2.0, col, tr!("Applies to"));
             let who = match self.clip_group(clip.id) {
-                None => "All notes".to_string(),
+                None => tr!("All notes").to_string(),
                 Some(g) => self.group_label(g),
             };
             let ww = (look::width(Look::Field, &who) + 10.0).min(col - 40.0);
@@ -785,7 +803,10 @@ impl View {
             self.styled(c, r, &who, Btn::Fx(FxAct::Group(1)), false, Look::Field);
             self.tips.push((
                 r,
-                "The notes this effect moves: all of them, or one group. Click (or the arrows) for the next group.".to_string(),
+                tr!(
+                    "The notes this effect moves: all of them, or one group. Click (or the arrows) for the next group."
+                )
+                .to_string(),
             ));
             self.styled(
                 c,
@@ -799,7 +820,7 @@ impl View {
             ly = self.draw_clip_notes(c, x, ly, col, clip.id);
         }
         // WHEN.
-        ly = self.heading(c, x, ly + 2.0, col, "When");
+        ly = self.heading(c, x, ly + 2.0, col, tr!("When"));
         let kind = match clip.when {
             When::Span => 0,
             When::Beats { .. } => 1,
@@ -807,13 +828,19 @@ impl View {
             When::Hits { .. } => 3,
             When::Misses => 4,
         };
-        let whens = ["always", "on beats", "on notes", "on hits", "on misses"];
+        let whens = [
+            tr!("always"),
+            tr!("on beats"),
+            tr!("on notes"),
+            tr!("on hits"),
+            tr!("on misses"),
+        ];
         let about = [
-            "The whole length of the block, easing in and out.",
-            "Again and again, every few beats (set how many under How much).",
-            "As each note reaches the drum.",
-            "As each note is hit.",
-            "As each note is missed.",
+            tr!("The whole length of the block, easing in and out."),
+            tr!("Again and again, every few beats (set how many under How much)."),
+            tr!("As each note reaches the drum."),
+            tr!("As each note is hit."),
+            tr!("As each note is missed."),
         ];
         let items: Vec<(String, Btn, bool)> = whens
             .iter()
@@ -841,7 +868,7 @@ impl View {
         };
         let col = right_col;
         // HOW MUCH.
-        let mut ry = self.heading(c, rx, ry, col, "How much");
+        let mut ry = self.heading(c, rx, ry, col, tr!("How much"));
         let mut fs = vec![(CF::Amount, clip.amount)];
         if clip.when == When::Span {
             fs.push((CF::FadeIn, clip.fade_in));
@@ -855,7 +882,7 @@ impl View {
         let per = if col >= 330.0 { 3 } else { 2 };
         ry = self.clip_numbers(c, rx, ry, col, per, &fs);
         // FEEL.
-        ry = self.heading(c, rx, ry + 2.0, col, "Feel");
+        ry = self.heading(c, rx, ry + 2.0, col, tr!("Feel"));
         let mut items: Vec<(String, Btn, bool)> = Vec::new();
         if clip.when != When::Span {
             for m in Motion::ALL {
@@ -867,11 +894,15 @@ impl View {
             }
         }
         items.push((
-            format!("ease: {}", clip.ease.label()),
+            tr!("ease: {}", clip.ease.label()),
             Btn::Fx(FxAct::Menu(1)),
             self.fx_drop.is_some_and(|d| d.0 == 1),
         ));
-        items.push(("keep after".to_string(), Btn::Fx(FxAct::Keep), clip.keep));
+        items.push((
+            tr!("keep after").to_string(),
+            Btn::Fx(FxAct::Keep),
+            clip.keep,
+        ));
         let first = self.buttons.len();
         ry = self.wrap_row(c, rx, ry, col, &items);
         if let Some(&(r, _)) = self
@@ -881,15 +912,22 @@ impl View {
         {
             self.tips.push((
                 r,
-                "Keep after: the effect stays where it ended once the block is over, instead of going back.".to_string(),
+                tr!(
+                    "Keep after: the effect stays where it ended once the block is over, instead of going back."
+                )
+                .to_string(),
             ));
         }
         // BLOCK: where it is, and fitting or copying it.
         ry = self.block_heading(c, rx, ry + 2.0, col, &clip);
         let items = [
-            ("Fit to kiai".to_string(), Btn::Fx(FxAct::FitKiai), false),
             (
-                "Fit to selection".to_string(),
+                tr!("Fit to kiai").to_string(),
+                Btn::Fx(FxAct::FitKiai),
+                false,
+            ),
+            (
+                tr!("Fit to selection").to_string(),
                 Btn::Fx(FxAct::FitSelection),
                 false,
             ),
@@ -904,11 +942,15 @@ impl View {
             c,
             x,
             y,
-            &[("< All effects".to_string(), Btn::Fx(FxAct::Back), false)],
+            &[(
+                tr!("< All effects").to_string(),
+                Btn::Fx(FxAct::Back),
+                false,
+            )],
         );
-        let label = "Delete";
+        let label = tr!("Delete");
         let dw = look::width(Look::Danger, label);
-        let copy = "Copy after";
+        let copy = tr!("Copy after");
         let cw = look::width(Look::Action, copy);
         self.styled(
             c,
@@ -921,7 +963,7 @@ impl View {
         let at = self.buttons.len() - 1;
         self.tips.push((
             self.buttons[at].0,
-            "A copy of this block right after it (Ctrl+D).".to_string(),
+            tr!("A copy of this block right after it (Ctrl+D).").to_string(),
         ));
         self.styled(
             c,
@@ -934,21 +976,23 @@ impl View {
         let at = self.buttons.len() - 1;
         self.tips.push((
             self.buttons[at].0,
-            "Deletes this block (Delete or a right click on it does too). Ctrl+Z brings it back."
-                .to_string(),
+            tr!(
+                "Deletes this block (Delete or a right click on it does too). Ctrl+Z brings it back."
+            )
+            .to_string(),
         ));
     }
 
     /// The BLOCK heading, with where the block is and how long. Returns the y under it.
     fn block_heading(&mut self, c: &mut Canvas, x: f32, y: f32, w: f32, clip: &Clip) -> f32 {
         let beats = (clip.end - clip.start) / self.ed.beat_at(clip.start);
-        let info = format!(
+        let info = tr!(
             "{} to {}, {} beats",
             fmt_time(clip.start),
             fmt_time(clip.end),
             trim((beats * 100.0).round() / 100.0)
         );
-        self.heading_note(c, x, y, w, "Block", &info)
+        self.heading_note(c, x, y, w, tr!("Block"), &info)
     }
 
     /// The settings of a text or picture block: what it shows, where (at its start, and at its
@@ -963,12 +1007,16 @@ impl View {
         layer: &Layer,
     ) {
         self.top_line(c, x, y, inner);
-        let mut y = self.heading(c, x, y + 20.0, inner, "Shows");
+        let mut y = self.heading(c, x, y + 20.0, inner, tr!("Shows"));
         let text = matches!(layer.show, Show::Text { .. });
         let mut row = vec![
-            ("Text".to_string(), Btn::Fx(FxAct::LayerText(true)), text),
             (
-                "Picture".to_string(),
+                tr!("Text").to_string(),
+                Btn::Fx(FxAct::LayerText(true)),
+                text,
+            ),
+            (
+                tr!("Picture").to_string(),
                 Btn::Fx(FxAct::LayerText(false)),
                 !text,
             ),
@@ -977,17 +1025,17 @@ impl View {
             Show::Text { text } => {
                 let shown = match self.typed(Field::FxText) {
                     Some((t, _, sel)) if !t.is_empty() && sel == (0..t.len()) => {
-                        format!("{t}  (type to replace)")
+                        tr!("{t}  (type to replace)"; t)
                     }
                     Some(_) => self.typed_line(Field::FxText).unwrap_or_default(),
-                    None => format!("{text}  (click to type)"),
+                    None => tr!("{text}  (click to type)"; text),
                 };
                 row.push((shown, Btn::Edit(Field::FxText), self.typing.is_some()));
             }
             Show::Picture { file } => {
                 row.push(("<".to_string(), Btn::Fx(FxAct::Picture(-1)), false));
                 let label = if file.is_empty() {
-                    "no picture: drop a PNG, JPG, GIF or WebP here".to_string()
+                    tr!("no picture: drop a PNG, JPG, GIF or WebP here").to_string()
                 } else {
                     file.clone()
                 };
@@ -997,29 +1045,29 @@ impl View {
             }
         }
         y = self.wrap_row(c, x, y, inner, &row);
-        y = self.heading(c, x, y + 2.0, inner, "Where");
+        y = self.heading(c, x, y + 2.0, inner, tr!("Where"));
         let moves = layer.to.is_some();
         let end = self.fx_end && moves;
-        let mut items = vec![("moves".to_string(), Btn::Fx(FxAct::Moves), moves)];
+        let mut items = vec![(tr!("moves").to_string(), Btn::Fx(FxAct::Moves), moves)];
         if moves {
             items.push((
-                "edit start pose".to_string(),
+                tr!("edit start pose").to_string(),
                 Btn::Fx(FxAct::EndPose(false)),
                 !end,
             ));
             items.push((
-                "edit end pose".to_string(),
+                tr!("edit end pose").to_string(),
                 Btn::Fx(FxAct::EndPose(true)),
                 end,
             ));
         }
         items.push((
-            "behind the notes".to_string(),
+            tr!("behind the notes").to_string(),
             Btn::Fx(FxAct::Behind),
             layer.behind,
         ));
         let first = self.buttons.len();
-        items.push(("colour".to_string(), Btn::Fx(FxAct::Colour), false));
+        items.push((tr!("colour").to_string(), Btn::Fx(FxAct::Colour), false));
         y = self.wrap_row(c, x, y, inner, &items);
         let pose_tips: Vec<[f32; 4]> = self.buttons[first..]
             .iter()
@@ -1029,7 +1077,10 @@ impl View {
         for r in pose_tips {
             self.tips.push((
                 r,
-                "A moving block glides from its start pose to its end pose over its length. These pick which of the two the numbers below and a drag in the preview change; the preview frames both.".to_string(),
+                tr!(
+                    "A moving block glides from its start pose to its end pose over its length. These pick which of the two the numbers below and a drag in the preview change; the preview frames both."
+                )
+                .to_string(),
             ));
         }
         if let Some((r, _)) = self.buttons.get(first + items.len() - 1).copied() {
@@ -1064,17 +1115,17 @@ impl View {
             ],
         );
         let hint = if end {
-            "Drag the preview to place it at its end: Shift straight, Alt turns, Ctrl sizes."
+            tr!("Drag the preview to place it at its end: Shift straight, Alt turns, Ctrl sizes.")
         } else {
-            "Drag the preview to place it: Shift straight, Alt turns, Ctrl sizes."
+            tr!("Drag the preview to place it: Shift straight, Alt turns, Ctrl sizes.")
         };
         c.text(x, y, 5.5, rgba(DIM, 1.0), &Canvas::fit(5.5, inner, hint));
-        y = self.heading(c, x, y + 10.0, inner, "When");
+        y = self.heading(c, x, y + 10.0, inner, tr!("When"));
         let whens = [
-            "stays",
-            "pulses every few beats",
-            "pulses on notes",
-            "pulses on hits",
+            tr!("stays"),
+            tr!("pulses every few beats"),
+            tr!("pulses on notes"),
+            tr!("pulses on hits"),
         ];
         let kind = match clip.when {
             When::Span => 0,
@@ -1101,15 +1152,23 @@ impl View {
         y = self.clip_numbers(c, x, y, inner, per, &fs);
         let items = [
             (
-                format!("ease: {}", clip.ease.label()),
+                tr!("ease: {}", clip.ease.label()),
                 Btn::Fx(FxAct::Menu(1)),
                 self.fx_drop.is_some_and(|d| d.0 == 1),
             ),
-            ("keep after".to_string(), Btn::Fx(FxAct::Keep), clip.keep),
+            (
+                tr!("keep after").to_string(),
+                Btn::Fx(FxAct::Keep),
+                clip.keep,
+            ),
         ];
         y = self.wrap_row(c, x, y, inner, &items);
         y = self.block_heading(c, x, y + 2.0, inner, clip);
-        let items = [("Fit to kiai".to_string(), Btn::Fx(FxAct::FitKiai), false)];
+        let items = [(
+            tr!("Fit to kiai").to_string(),
+            Btn::Fx(FxAct::FitKiai),
+            false,
+        )];
         self.wrap_row(c, x, y, inner, &items);
     }
 
@@ -1138,9 +1197,10 @@ impl View {
                 match &first_picture {
                     Some(f) => *file = f.clone(),
                     None => {
-                        self.status =
+                        self.status = tr!(
                             "drop a .png or .jpg on the editor (or put it in the map's folder) first, then pick Picture again"
-                                .into();
+                        )
+                        .into();
                         return;
                     }
                 }
@@ -1164,7 +1224,12 @@ impl View {
                 self.show_row(hi);
                 self.show_row(lo);
             }
-            self.status = format!("{} from {} to {}", p.name, fmt_time(start), fmt_time(end));
+            self.status = tr!(
+                "{} from {} to {}",
+                p.label(),
+                fmt_time(start),
+                fmt_time(end)
+            );
             self.mark_stale();
         }
     }
@@ -1193,15 +1258,15 @@ impl View {
                 b
             };
             self.place_preset(i, a, b, None);
-            self.status = format!(
+            self.status = tr!(
                 "{} recorded from {} to {}",
-                p.name,
+                p.label(),
                 fmt_time(a),
                 fmt_time(b)
             );
         } else {
             self.fx_live.push((i, now));
-            self.status = format!("recording {}: press {} again to end it", p.name, key + 1);
+            self.status = tr!("recording {}: press {} again to end it", p.label(), key + 1);
         }
     }
 
@@ -1251,7 +1316,7 @@ impl View {
         if !ids.is_empty() {
             self.set_time(a);
             self.mark_stale();
-            self.status = format!(
+            self.status = tr!(
                 "an example from {} to {}: play it with Space, click a block to see how it's made, Ctrl+Z takes it all away",
                 fmt_time(a),
                 fmt_time(b)
@@ -1293,8 +1358,9 @@ impl View {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.status = format!(
-            "{name}: videos don't play in maps. Make it an animated WebP, which does: ffmpeg -i \"{name}\" -vf scale=512:-1 -loop 0 clip.webp"
+        self.status = tr!(
+            "{name}: videos don't play in maps. Make it an animated WebP, which does: ffmpeg -i \"{name}\" -vf scale=512:-1 -loop 0 clip.webp";
+            name
         );
     }
 
@@ -1322,7 +1388,7 @@ impl View {
                 l.show = Show::Picture { file: name.clone() };
             }
         });
-        self.status = format!("{name} is in the map's folder and on the picked block");
+        self.status = tr!("{name} is in the map's folder and on the picked block"; name);
         self.mark_stale();
     }
 
@@ -1337,7 +1403,7 @@ impl View {
             .ok()
             .is_some_and(|t| from.canonicalize().ok() == Some(t));
         if !same && let Err(e) = std::fs::copy(from, &to) {
-            self.status = format!("couldn't copy {name} into the map's folder: {e}");
+            self.status = tr!("couldn't copy {name} into the map's folder: {e}"; name, e);
             return None;
         }
         Some(name)
@@ -1391,7 +1457,7 @@ impl View {
                 self.pick_clips(&[]);
                 self.fx_armed = (self.fx_armed != Some(i)).then_some(i);
                 if let Some(p) = self.fx_armed.and_then(|i| PRESETS.get(i)) {
-                    self.status = format!("{}: drag on a row to place it", p.name);
+                    self.status = tr!("{}: drag on a row to place it", p.label());
                 }
                 return;
             }
@@ -1403,10 +1469,13 @@ impl View {
                 let (span, why) = if k == 0 {
                     (
                         self.ed.kiai_around(self.ed.time),
-                        "the playhead isn't in a kiai",
+                        tr!("the playhead isn't in a kiai"),
                     )
                 } else {
-                    (self.selection_span(), "select notes on the timeline first")
+                    (
+                        self.selection_span(),
+                        tr!("select notes on the timeline first"),
+                    )
                 };
                 self.place_armed(span, why, false);
                 return;
@@ -1472,7 +1541,7 @@ impl View {
             }),
             FxAct::OnSelection => match self.ed.clip_on_selection(id) {
                 Ok(g) => {
-                    self.status = format!("the effect moves just {} now", self.group_label(g));
+                    self.status = tr!("the effect moves just {} now", self.group_label(g));
                     true
                 }
                 Err(e) => {
@@ -1491,15 +1560,16 @@ impl View {
                 };
                 match done {
                     Ok(n) => {
-                        let (verb, none) = if join {
-                            ("joined", "they are all in it already")
-                        } else {
-                            ("left", "none of them is in it")
-                        };
                         self.status = if n == 0 {
-                            none.to_string()
+                            if join {
+                                tr!("they are all in it already").to_string()
+                            } else {
+                                tr!("none of them is in it").to_string()
+                            }
+                        } else if join {
+                            tr!("{n} notes joined {}", self.group_label(g); n)
                         } else {
-                            format!("{n} notes {verb} {}", self.group_label(g))
+                            tr!("{n} notes left {}", self.group_label(g); n)
                         };
                         n > 0
                     }
@@ -1512,7 +1582,7 @@ impl View {
             FxAct::SelectGroup => {
                 if let Some(g) = self.clip_group(id) {
                     self.ed.select_group(g);
-                    self.status = format!("selected {}", self.group_label(g));
+                    self.status = tr!("selected {}", self.group_label(g));
                 }
                 false
             }
@@ -1544,14 +1614,14 @@ impl View {
             FxAct::FitKiai => match self.picked().and_then(|c| self.ed.kiai_around(c.start)) {
                 Some((s, e)) => self.ed.set_clip(id, false, |c| (c.start, c.end) = (s, e)),
                 None => {
-                    self.status = "this clip doesn't start inside a kiai".into();
+                    self.status = tr!("this clip doesn't start inside a kiai").into();
                     false
                 }
             },
             FxAct::FitSelection => match self.selection_span() {
                 Some((s, e)) => self.ed.set_clip(id, false, |c| (c.start, c.end) = (s, e)),
                 None => {
-                    self.status = "select notes on the timeline first".into();
+                    self.status = tr!("select notes on the timeline first").into();
                     false
                 }
             },
@@ -1577,7 +1647,7 @@ impl View {
                     && let Some(t) = self.ed.clip(last).map(|c| c.start)
                     && t > self.view_end()
                 {
-                    self.status = format!("copied to {}", fmt_time(t));
+                    self.status = tr!("copied to {}", fmt_time(t));
                 }
                 !copies.is_empty()
             }
@@ -1589,7 +1659,7 @@ impl View {
             FxAct::LayerText(text) => {
                 let file = self.map_pictures().into_iter().next();
                 if !text && file.is_none() {
-                    self.status = "put a .png or .jpg in the map's folder first".into();
+                    self.status = tr!("put a .png or .jpg in the map's folder first").into();
                     false
                 } else {
                     self.ed.set_clip(id, false, |c| {
@@ -1622,7 +1692,7 @@ impl View {
             FxAct::Picture(d) => {
                 let all = self.map_pictures();
                 if all.is_empty() {
-                    self.status = "put a .png or .jpg in the map's folder first".into();
+                    self.status = tr!("put a .png or .jpg in the map's folder first").into();
                     false
                 } else {
                     self.ed.set_clip(id, false, |c| {
@@ -1812,20 +1882,27 @@ impl View {
             .cloned()
             .collect();
         if picked.is_empty() {
-            self.status = "pick blocks first".into();
+            self.status = tr!("pick blocks first").into();
             return;
         }
         let n = picked.len();
         CLIPBOARD.with(|b| *b.borrow_mut() = picked);
-        let what = format!("{n} block{}", if n == 1 { "" } else { "s" });
         if cut {
             self.pick_clips(&[]);
             if self.ed.delete_clips(&group) {
                 self.mark_stale();
             }
-            self.status = format!("cut {what}");
+            self.status = if n == 1 {
+                tr!("cut 1 block").into()
+            } else {
+                tr!("cut {n} blocks"; n)
+            };
         } else {
-            self.status = format!("copied {what}");
+            self.status = if n == 1 {
+                tr!("copied 1 block").into()
+            } else {
+                tr!("copied {n} blocks"; n)
+            };
         }
     }
 
@@ -1842,7 +1919,7 @@ impl View {
         let at = self.ed.snapped(self.ed.time.max(0.0));
         let ids = self.ed.paste_clips(&copied, at);
         if ids.is_empty() {
-            self.status = "nothing to paste: copy blocks with Ctrl+C first".into();
+            self.status = tr!("nothing to paste: copy blocks with Ctrl+C first").into();
             return;
         }
         self.pick_clips(&ids);
@@ -1855,11 +1932,11 @@ impl View {
             self.show_row(lo);
         }
         let n = ids.len();
-        self.status = format!(
-            "pasted {n} block{} at {}",
-            if n == 1 { "" } else { "s" },
-            fmt_time(at)
-        );
+        self.status = if n == 1 {
+            tr!("pasted 1 block at {}", fmt_time(at))
+        } else {
+            tr!("pasted {n} blocks at {}", fmt_time(at); n)
+        };
         self.set_time(end);
         self.mark_stale();
     }
@@ -1867,7 +1944,7 @@ impl View {
     /// Ctrl+A: every block picked.
     pub(super) fn pick_all_clips(&mut self) {
         let all: Vec<u32> = self.ed.clips().iter().map(|c| c.id).collect();
-        self.status = format!("picked {} blocks", all.len());
+        self.status = tr!("picked {} blocks", all.len());
         self.pick_clips(&all);
     }
 
@@ -2010,7 +2087,7 @@ impl View {
                 c.rect(x + 1.0, ry, w - 2.0, rh, rgba(accent(), 0.16));
                 c.rect(x + 1.0, ry, w - 2.0, 1.0, rgba(accent(), 0.6));
                 c.rect(x + 1.0, ry + rh - 1.0, w - 2.0, 1.0, rgba(accent(), 0.6));
-                let label = format!("drag here to place {}", p.name);
+                let label = tr!("drag here to place {}", p.label());
                 let lx = (mx + 8.0).min(x + w - Canvas::text_width(6.0, &label) - 6.0);
                 c.text(lx, ry + (rh - 6.0) / 2.0, 6.0, rgba(0xffffff, 0.95), &label);
             }
@@ -2125,9 +2202,13 @@ impl View {
                 rgba(0xFF4D5E, 0.9),
                 1.0,
             );
-            let name = PRESETS.get(i).map_or("", |p| p.name);
+            let name = PRESETS.get(i).map_or("", |p| p.label());
             let key = Self::live_key_of(i).map_or(String::new(), |k| format!("{k}  "));
-            let label = Canvas::fit(5.5, (b - a - 6.0).max(40.0), &format!("REC {key}{name}"));
+            let label = Canvas::fit(
+                5.5,
+                (b - a - 6.0).max(40.0),
+                &tr!("REC {key}{name}"; key, name),
+            );
             c.text(a + 3.0, ry + 2.0, 5.5, rgba(0xffffff, 0.95), &label);
         }
         let px = self.x_of(self.ed.time);
@@ -2149,22 +2230,26 @@ impl View {
         }
         c.clip_since(start, x, y, w, h);
         let what = match self.fx_armed.and_then(|i| PRESETS.get(i)) {
-            Some(p) => format!(
+            Some(p) => tr!(
                 "placing {}: drag on a row, or click one for a bar  (Esc puts it back)",
-                p.name
+                p.label()
             ),
-            None => "pick an effect on the shelf to place it   drag on empty rows to pick blocks, Shift adds   drag a block to move, its ends to resize, right click deletes".into(),
+            None => tr!(
+                "pick an effect on the shelf to place it   drag on empty rows to pick blocks, Shift adds   drag a block to move, its ends to resize, right click deletes"
+            )
+            .into(),
         };
         let rows = if count > ROWS {
-            format!(
+            tr!(
                 "   rows {}-{} of {count}, Shift+wheel scrolls",
                 self.fx_top + 1,
-                self.fx_top + ROWS
+                self.fx_top + ROWS;
+                count
             )
         } else {
             String::new()
         };
-        let label = Canvas::fit(5.5, w - 8.0, &format!("EFFECT ROWS   {what}{rows}"));
+        let label = Canvas::fit(5.5, w - 8.0, &tr!("EFFECT ROWS   {what}{rows}"; what, rows));
         let col = if armed.is_some() { accent() } else { 0x6a6a80 };
         c.text(x + 4.0, y + 3.0, 5.5, rgba(col, 1.0), &label);
     }
@@ -2191,11 +2276,12 @@ impl View {
             grab,
             copy: false,
         };
-        self.status = format!(
-            "copying {} block{}",
-            from.len(),
-            if from.len() == 1 { "" } else { "s" }
-        );
+        let n = from.len();
+        self.status = if n == 1 {
+            tr!("copying 1 block").into()
+        } else {
+            tr!("copying {n} blocks"; n)
+        };
         Some(main)
     }
 
@@ -2451,9 +2537,9 @@ impl View {
                     self.fx_sel = main;
                 }
                 self.status = match ids.len() {
-                    0 => "no blocks there".into(),
-                    1 => "1 block picked".into(),
-                    n => format!("{n} blocks picked: drag one to move them all, Ctrl+D copies"),
+                    0 => tr!("no blocks there").into(),
+                    1 => tr!("1 block picked").into(),
+                    n => tr!("{n} blocks picked: drag one to move them all, Ctrl+D copies"; n),
                 };
             }
             _ => {}
@@ -2630,7 +2716,7 @@ impl View {
         let all = self.map_pictures();
         if all.is_empty() {
             self.status =
-                "no pictures in the map's folder: drop a .png or .jpg on the editor".into();
+                tr!("no pictures in the map's folder: drop a .png or .jpg on the editor").into();
             self.fx_drop = None;
             return;
         }
@@ -2721,7 +2807,7 @@ impl View {
                 .max(0.01);
             let h = (side - 12.0) / aspect.max(1.0);
             if !c.picture(&f, cx, cy, h, 0.0, rgba(0xffffff, 1.0)) {
-                c.text_centered(cx, cy - 3.0, 6.0, rgba(0x8a8aa0, 1.0), "loading...");
+                c.text_centered(cx, cy - 3.0, 6.0, rgba(0x8a8aa0, 1.0), tr!("loading..."));
             }
         }
     }

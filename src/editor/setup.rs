@@ -61,18 +61,18 @@ impl Key {
 
     pub fn label(self) -> &'static str {
         match self {
-            Key::Artist => "Artist (romanised)",
-            Key::ArtistUnicode => "Artist",
-            Key::Title => "Title (romanised)",
-            Key::TitleUnicode => "Title",
-            Key::Creator => "Mapper",
-            Key::Version => "Difficulty name",
-            Key::Source => "Source",
-            Key::BasedOn => "Original mapper (your edit of an osu! map)",
-            Key::Tags => "Tags",
-            Key::Hp => "HP drain",
-            Key::Od => "Accuracy (OD)",
-            Key::BaseSv => "Base SV",
+            Key::Artist => tr!("Artist (romanised)"),
+            Key::ArtistUnicode => tr!("Artist"),
+            Key::Title => tr!("Title (romanised)"),
+            Key::TitleUnicode => tr!("Title"),
+            Key::Creator => tr!("Mapper"),
+            Key::Version => tr!("Difficulty name"),
+            Key::Source => tr!("Source"),
+            Key::BasedOn => tr!("Original mapper (your edit of an osu! map)"),
+            Key::Tags => tr!("Tags"),
+            Key::Hp => tr!("HP drain"),
+            Key::Od => tr!("Accuracy (OD)"),
+            Key::BaseSv => tr!("Base SV"),
         }
     }
 
@@ -151,9 +151,9 @@ impl Editor {
                 .collect();
             return Ok(self.set_text(k, v));
         }
-        let v: f64 = value.trim().parse().map_err(|_| "not a number")?;
+        let v: f64 = value.trim().parse().map_err(|_| tr!("not a number"))?;
         if !v.is_finite() {
-            return Err("not a number".into());
+            return Err(tr!("not a number").into());
         }
         Ok(self.set_number(k, v))
     }

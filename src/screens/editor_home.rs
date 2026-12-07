@@ -38,7 +38,7 @@ impl State {
             }
             Out::Open(path) => match self.entry_for(&path) {
                 Some(entry) => self.open_editor_at(path, entry),
-                None => self.toast(format!("can't open {}", path.display())),
+                None => self.toast(tr!("can't open {}", path.display())),
             },
             Out::Tour => {
                 let recent = self.cfg.editor_recent.first().map(PathBuf::from);
@@ -68,12 +68,12 @@ impl State {
                 match made {
                     Ok(file) => match self.entry_for(&file) {
                         Some(entry) => {
-                            self.toast(format!("made {}", plan.title));
+                            self.toast(tr!("made {}", plan.title));
                             self.open_editor_at(file, entry);
                         }
-                        None => self.toast("the map was made but can't be opened".into()),
+                        None => self.toast(tr!("the map was made but can't be opened").into()),
                     },
-                    Err(e) => self.toast(format!("can't make the map: {e}")),
+                    Err(e) => self.toast(tr!("can't make the map: {e}"; e)),
                 }
             }
         }

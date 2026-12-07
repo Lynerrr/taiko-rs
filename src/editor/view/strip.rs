@@ -141,7 +141,7 @@ impl View {
         }
         self.tips.push((
             [x, red_y, w, STRIP],
-            "Timing lines: red (BPM) on top, green (SV) below\nClick picks a line, Shift+click adds one, a drag over empty strip boxes them. Drag picked lines to move them along the grid; hold Shift to move them freely, to the millisecond. A click on empty strip moves the playhead."
+            tr!("Timing lines: red (BPM) on top, green (SV) below\nClick picks a line, Shift+click adds one, a drag over empty strip boxes them. Drag picked lines to move them along the grid; hold Shift to move them freely, to the millisecond. A click on empty strip moves the playhead.")
                 .to_string(),
         ));
     }
@@ -284,7 +284,7 @@ impl View {
             self.mark_stale();
             let n = self.selected_lines().len();
             if n > 1 {
-                self.status = format!("moved {n} lines");
+                self.status = tr!("moved {n} lines"; n);
             }
         }
     }
@@ -326,9 +326,9 @@ impl View {
             self.ed.select_none();
         }
         self.status = match n {
-            0 => "no lines in the box".into(),
-            1 => "1 line picked".into(),
-            _ => format!("{n} lines picked: drag one to move them all"),
+            0 => tr!("no lines in the box").into(),
+            1 => tr!("1 line picked").into(),
+            _ => tr!("{n} lines picked: drag one to move them all"; n),
         };
     }
 }

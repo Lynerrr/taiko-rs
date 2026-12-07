@@ -109,7 +109,7 @@ impl UploadUi {
                 self.ask_error = None;
             }
             Some((_, Err(e))) => self.ask_error = Some(e),
-            None => self.ask_error = Some("the question stopped unexpectedly".into()),
+            None => self.ask_error = Some(tr!("the question stopped unexpectedly").into()),
         }
         true
     }
@@ -134,23 +134,23 @@ pub fn checks(path: &Path, saved: bool, logged_in: bool) -> Vec<Check> {
             logged_in,
             true,
             if logged_in {
-                "Logged in to taiko.rs"
+                tr!("Logged in to taiko.rs")
             } else {
-                "Log in to your taiko.rs account first (the main menu, Multiplayer)"
+                tr!("Log in to your taiko.rs account first (the main menu, Multiplayer)")
             },
         ),
         check(
             saved,
             true,
             if saved {
-                "Saved"
+                tr!("Saved")
             } else {
-                "Save the map first (Ctrl+S): what is sent is the saved file"
+                tr!("Save the map first (Ctrl+S): what is sent is the saved file")
             },
         ),
     ];
     let Some(meta) = crate::beatmap::read_meta_file(path) else {
-        out.push(check(false, true, "Can't read the saved map"));
+        out.push(check(false, true, tr!("Can't read the saved map")));
         return out;
     };
     let folder = path.parent().unwrap_or(Path::new("."));
@@ -163,9 +163,9 @@ pub fn checks(path: &Path, saved: bool, logged_in: bool) -> Vec<Check> {
         mode == Some(1),
         true,
         if mode == Some(1) {
-            "A taiko map"
+            tr!("A taiko map")
         } else {
-            "Only taiko maps (Mode: 1) can be sent"
+            tr!("Only taiko maps (Mode: 1) can be sent")
         },
     ));
     let enough = notes >= custom::MIN_NOTES;
@@ -173,18 +173,19 @@ pub fn checks(path: &Path, saved: bool, logged_in: bool) -> Vec<Check> {
         enough,
         true,
         if enough {
-            format!("{notes} notes")
+            tr!("{notes} notes"; notes)
         } else {
-            format!(
+            tr!(
                 "Needs at least {} notes (it has {notes})",
-                custom::MIN_NOTES
+                custom::MIN_NOTES;
+                notes
             )
         },
     ));
     for (what, value) in [
-        ("Artist", &meta.artist),
-        ("Title", &meta.title),
-        ("Mapper name", &meta.creator),
+        (tr!("Artist"), &meta.artist),
+        (tr!("Title"), &meta.title),
+        (tr!("Mapper name"), &meta.creator),
     ] {
         let ok = !value.trim().is_empty();
         out.push(check(
@@ -193,7 +194,7 @@ pub fn checks(path: &Path, saved: bool, logged_in: bool) -> Vec<Check> {
             if ok {
                 format!("{what}: {value}")
             } else {
-                format!("{what} is empty: fill it in File > Song setup")
+                tr!("{what} is empty: fill it in File > Song setup"; what)
             },
         ));
     }
@@ -203,24 +204,25 @@ pub fn checks(path: &Path, saved: bool, logged_in: bool) -> Vec<Check> {
         music,
         true,
         if music {
-            format!("Music: {}", meta.audio_file)
+            tr!("Music: {}", meta.audio_file)
         } else {
-            "The music file isn't in the map's folder".to_string()
+            tr!("The music file isn't in the map's folder").to_string()
         },
     ));
     // An osu! map goes only as the mapper's edit, with the original mapper named.
     out.push(match custom::edit_of(&text) {
-        (None, _) => check(true, true, "Your own map (no osu! set number)"),
+        (None, _) => check(true, true, tr!("Your own map (no osu! set number)")),
         (Some(set), Some(mapper)) => check(
             true,
             true,
-            format!("Your edit of osu! set {set}, mapped by {mapper}"),
+            tr!("Your edit of osu! set {set}, mapped by {mapper}"; set, mapper),
         ),
         (Some(set), None) => check(
             false,
             true,
-            format!(
-                "osu! set {set}: to send your edit of it, name its mapper in File > Song setup"
+            tr!(
+                "osu! set {set}: to send your edit of it, name its mapper in File > Song setup";
+                set
             ),
         ),
     });
@@ -239,9 +241,9 @@ pub fn checks(path: &Path, saved: bool, logged_in: bool) -> Vec<Check> {
         background,
         false,
         if background {
-            "Background picture"
+            tr!("Background picture")
         } else {
-            "No background picture: the page will show a plain colour (not required)"
+            tr!("No background picture: the page will show a plain colour (not required)")
         },
     ));
     out
@@ -257,8 +259,9 @@ fn tko_checks(g: &crate::tko::gimmick::Gimmick) -> Vec<Check> {
         out.push(check(
             false,
             false,
-            format!(
-                "{lies} notes show as another colour or size: players can turn this off (Settings, Gameplay, Show true notes)"
+            tr!(
+                "{lies} notes show as another colour or size: players can turn this off (Settings, Gameplay, Show true notes)";
+                lies
             ),
         ));
     }
@@ -270,8 +273,9 @@ fn tko_checks(g: &crate::tko::gimmick::Gimmick) -> Vec<Check> {
         out.push(check(
             false,
             false,
-            format!(
-                "{blind} of them show their true colour only at the hit: they can't be read, only learned"
+            tr!(
+                "{blind} of them show their true colour only at the hit: they can't be read, only learned";
+                blind
             ),
         ));
     }
@@ -279,7 +283,7 @@ fn tko_checks(g: &crate::tko::gimmick::Gimmick) -> Vec<Check> {
         out.push(check(
             true,
             false,
-            format!("{} fake notes (drawn, never hit)", g.fakes.len()),
+            tr!("{} fake notes (drawn, never hit)", g.fakes.len()),
         ));
     }
     out
@@ -331,7 +335,7 @@ impl View {
         });
         self.upload.fixing = Some(rx);
         self.upload.fixed = None;
-        self.status = "putting the approved difficulties back...".into();
+        self.status = tr!("putting the approved difficulties back...").into();
     }
 
     /// The upload window, opened on a difficulty that was just made from changes to an approved
@@ -354,7 +358,7 @@ impl View {
         };
         let got = match rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("it stopped unexpectedly".to_string()),
+            Err(TryRecvError::Disconnected) => Err(tr!("it stopped unexpectedly").to_string()),
             Ok(got) => got,
         };
         self.upload.fixing = None;
@@ -366,9 +370,9 @@ impl View {
                 };
                 let news: Vec<String> = moved.iter().map(|(_, new)| name(new)).collect();
                 self.upload.fixed = Some(Ok(if news.is_empty() {
-                    "The approved difficulties are back as they were approved.".to_string()
+                    tr!("The approved difficulties are back as they were approved.").to_string()
                 } else {
-                    format!(
+                    tr!(
                         "Your changes are now the new difficulty {}; the approved ones are back as they were. Send it to add it to the set.",
                         news.join(", ")
                     )
@@ -378,10 +382,10 @@ impl View {
                     let note = self.upload.fixed.clone().and_then(Result::ok);
                     self.want_open = Some((new.clone(), note));
                 }
-                self.status = "the approved difficulties are back".into();
+                self.status = tr!("the approved difficulties are back").into();
             }
             Err(e) => {
-                self.status = "couldn't put the approved difficulties back".into();
+                self.status = tr!("couldn't put the approved difficulties back").into();
                 self.upload.fixed = Some(Err(e));
             }
         }
@@ -396,15 +400,15 @@ impl View {
             UpAct::KeepAsNew => self.keep_as_new(),
             UpAct::AskAdmin => {
                 if !crate::services::system::open_url(crate::menu::DISCORD_INVITE) {
-                    self.status = format!("open {}", crate::menu::DISCORD_INVITE);
+                    self.status = tr!("open {}", crate::menu::DISCORD_INVITE);
                 }
             }
             UpAct::Copy => {
                 if let Some(Ok(url)) = &self.upload.done {
                     self.status = if crate::clipboard::set(url) {
-                        "link copied".into()
+                        tr!("link copied").into()
                     } else {
-                        "couldn't copy the link".into()
+                        tr!("couldn't copy the link").into()
                     };
                 }
             }
@@ -431,7 +435,7 @@ impl View {
                 });
                 self.upload.rx = Some(rx);
                 self.upload.done = None;
-                self.status = "sending the map...".into();
+                self.status = tr!("sending the map...").into();
             }
         }
     }
@@ -442,7 +446,9 @@ impl View {
         let Some(rx) = &self.upload.rx else { return };
         let got = match rx.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("the sending stopped unexpectedly".to_string()),
+            Err(TryRecvError::Disconnected) => {
+                Err(tr!("the sending stopped unexpectedly").to_string())
+            }
             Ok(sent) => sent,
         };
         self.upload.rx = None;
@@ -452,11 +458,11 @@ impl View {
                 self.upload.version = sent.version;
                 self.upload.left_out = left_out;
                 self.upload.sent_diffs = diffs;
-                self.status = format!("sent: set {}", sent.id);
+                self.status = tr!("sent: set {}", sent.id);
                 self.upload.done = Some(Ok(custom::page_url(sent.id)));
             }
             Err(e) => {
-                self.status = "couldn't send the map".into();
+                self.status = tr!("couldn't send the map").into();
                 self.upload.done = Some(Err(e));
             }
         }
@@ -476,20 +482,20 @@ impl View {
                 Some((
                     "OK",
                     GOLD,
-                    format!("Approved, kept as they were: {}", names.join(", ")),
+                    tr!("Approved, kept as they were: {}", names.join(", ")),
                 ))
             } else if u.asking.is_some() && u.remote.is_none() {
                 Some((
                     "..",
                     DIM,
-                    "Asking the website about approved difficulties".into(),
+                    tr!("Asking the website about approved difficulties").into(),
                 ))
             } else {
                 u.ask_error.as_ref().map(|e| {
                     (
                         "--",
                         DIM,
-                        format!("Couldn't ask about approved difficulties: {e}"),
+                        tr!("Couldn't ask about approved difficulties: {e}"; e),
                     )
                 })
             };
@@ -511,7 +517,9 @@ impl View {
             let about = wrap(
                 6.5,
                 w - pad * 2.0,
-                "Plays on an approved difficulty give pp, so an update has to bring it back exactly as it was approved. Keep your changes as a new difficulty, or ask an admin to take the approval back first.",
+                tr!(
+                    "Plays on an approved difficulty give pp, so an update has to bring it back exactly as it was approved. Keep your changes as a new difficulty, or ask an admin to take the approval back first."
+                ),
             );
             let box_h = pad
                 + 13.0
@@ -536,7 +544,7 @@ impl View {
                     by,
                     7.5,
                     rgba(GOLD, 1.0),
-                    "Approved difficulties can't change",
+                    tr!("Approved difficulties can't change"),
                 );
                 by += 13.0;
                 for line in &about {
@@ -548,13 +556,13 @@ impl View {
                     .approved
                     .iter()
                     .map(|(a, kept)| match kept {
-                        Kept::Same => ("OK", OK, format!("{}: as approved", a.version)),
+                        Kept::Same => ("OK", OK, tr!("{}: as approved", a.version)),
                         Kept::Changed(_) => (
                             "!!",
                             WARN,
-                            format!("{}: changed since it was approved", a.version),
+                            tr!("{}: changed since it was approved", a.version),
                         ),
-                        Kept::Missing => ("!!", WARN, format!("{}: not in the folder", a.version)),
+                        Kept::Missing => ("!!", WARN, tr!("{}: not in the folder", a.version)),
                     })
                     .collect();
                 for (mark, col, text) in rows {
@@ -575,17 +583,17 @@ impl View {
                         by + 6.0,
                         7.0,
                         rgba(0xffffff, 1.0),
-                        "Putting the approved difficulties back...",
+                        tr!("Putting the approved difficulties back..."),
                     );
                 } else {
                     let mut bx = bx;
                     for (label, act, on) in [
                         (
-                            "Keep my changes as a new difficulty",
+                            tr!("Keep my changes as a new difficulty"),
                             UpAct::KeepAsNew,
                             true,
                         ),
-                        ("Ask an admin on Discord", UpAct::AskAdmin, false),
+                        (tr!("Ask an admin on Discord"), UpAct::AskAdmin, false),
                     ] {
                         let bw = Canvas::text_width(7.0, label) + 14.0;
                         self.button(c, [bx, by, bw, 20.0], label, Btn::U(act), on);
@@ -623,7 +631,7 @@ impl View {
                         y,
                         7.5,
                         rgba(OK, 1.0),
-                        &format!(
+                        &tr!(
                             "Sent (version {}). Anyone can play it now.",
                             self.upload.version.max(1)
                         ),
@@ -635,7 +643,7 @@ impl View {
                         rgba(0xffffff, 1.0),
                         &Canvas::fit(7.0, w, url),
                     );
-                    let sent = format!("Sent: {}", self.upload.sent_diffs.join(", "));
+                    let sent = tr!("Sent: {}", self.upload.sent_diffs.join(", "));
                     c.text(
                         x,
                         y + 28.0,
@@ -644,7 +652,7 @@ impl View {
                         &Canvas::fit(6.5, w, &sent),
                     );
                     if !self.upload.left_out.is_empty() {
-                        let left = format!("Left out: {}", self.upload.left_out.join(", "));
+                        let left = tr!("Left out: {}", self.upload.left_out.join(", "));
                         c.text(
                             x,
                             y + 40.0,
@@ -671,7 +679,13 @@ impl View {
                         1.0,
                     );
                     let (bx, mut by) = (x - 4.0 + pad, y + pad);
-                    c.text(bx, by, 7.5, rgba(FAIL, 1.0), "The server didn't take it");
+                    c.text(
+                        bx,
+                        by,
+                        7.5,
+                        rgba(FAIL, 1.0),
+                        tr!("The server didn't take it"),
+                    );
                     by += 13.0;
                     for line in &lines {
                         c.text(bx, by, 7.0, rgba(0xf2dede, 1.0), line);
@@ -682,7 +696,7 @@ impl View {
             }
             None if self.upload.sending() => {
                 if draw {
-                    c.text(x, y, 7.5, rgba(0xffffff, 1.0), "Sending...");
+                    c.text(x, y, 7.5, rgba(0xffffff, 1.0), tr!("Sending..."));
                 }
                 14.0
             }
@@ -713,13 +727,14 @@ impl View {
             y + 12.0,
             9.0,
             rgba(0xffffff, 1.0),
-            "Upload to taiko.rs",
+            tr!("Upload to taiko.rs"),
         );
         let about = match self.upload.id {
-            Some(id) => format!(
-                "Sent before as set {id}: this updates it. Approved difficulties stay as they are."
+            Some(id) => tr!(
+                "Sent before as set {id}: this updates it. Approved difficulties stay as they are.";
+                id
             ),
-            None => "Public as CUSTOM at once; gives pp once it is approved.".to_string(),
+            None => tr!("Public as CUSTOM at once; gives pp once it is approved.").to_string(),
         };
         c.text(
             x + 14.0,
@@ -753,27 +768,27 @@ impl View {
         let sent = matches!(self.upload.done, Some(Ok(_)));
         let can = self.upload.can_send();
         if sent {
-            let label = "Copy link";
+            let label = tr!("Copy link");
             let bw = Canvas::text_width(7.0, label) + 14.0;
             self.button(c, [bx, by, bw, 20.0], label, Btn::U(UpAct::Copy), true);
             bx += bw + 6.0;
         } else if can {
             let label = if self.upload.id.is_some() {
-                "Update the set"
+                tr!("Update the set")
             } else {
-                "Send"
+                tr!("Send")
             };
             let bw = Canvas::text_width(7.0, label) + 14.0;
             self.button(c, [bx, by, bw, 20.0], label, Btn::U(UpAct::Send), true);
             bx += bw + 6.0;
             if self.upload.id.is_some() {
-                let label = "Send as a new set";
+                let label = tr!("Send as a new set");
                 let bw = Canvas::text_width(7.0, label) + 14.0;
                 self.button(c, [bx, by, bw, 20.0], label, Btn::U(UpAct::SendNew), false);
                 bx += bw + 6.0;
             }
         }
-        let label = if sent { "Done" } else { "Close" };
+        let label = if sent { tr!("Done") } else { tr!("Close") };
         let bw = Canvas::text_width(7.0, label) + 14.0;
         self.button(c, [bx, by, bw, 20.0], label, Btn::U(UpAct::Close), false);
     }

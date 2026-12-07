@@ -40,24 +40,24 @@ pub fn target_columns() -> Vec<(&'static str, u32, Vec<Target>)> {
     let mut moves = field(PropGroup::Move);
     moves.push(Target::Shake);
     vec![
-        ("Playfield", target_colour(Target::Shake), moves),
+        (tr!("Playfield"), target_colour(Target::Shake), moves),
         (
-            "Look",
+            tr!("Look"),
             target_colour(Target::Field(FieldProp::Flash)),
             field(PropGroup::Look),
         ),
         (
-            "Echoes & cuts",
+            tr!("Echoes & cuts"),
             target_colour(Target::Field(FieldProp::Echo)),
             field(PropGroup::Clones),
         ),
         (
-            "Lane",
+            tr!("Lane"),
             target_colour(Target::Lane(0)),
             (0..LANE_SHAPES.len()).map(Target::Lane).collect(),
         ),
         (
-            "Notes",
+            tr!("Notes"),
             target_colour(Target::Notes(None, NoteProp::Dx)),
             NoteProp::ALL
                 .iter()
@@ -65,7 +65,7 @@ pub fn target_columns() -> Vec<(&'static str, u32, Vec<Target>)> {
                 .collect(),
         ),
         (
-            "Copies",
+            tr!("Copies"),
             target_colour(Target::Copy(0, CopyProp::Show)),
             CopyProp::ALL.iter().map(|p| Target::Copy(0, *p)).collect(),
         ),
@@ -86,80 +86,80 @@ pub fn rescale_amount(amount: f64, from: Option<Target>, to: Target) -> f64 {
 /// A clip's target for people.
 pub fn target_label(t: Target) -> String {
     match t {
-        Target::Layer => "Text / picture".into(),
-        Target::Shake => "Shake".into(),
-        Target::Lane(k) => format!(
-            "Lane: {}",
-            match LANE_SHAPES.get(k).copied().unwrap_or("") {
-                "zigzag" => "zigzag",
-                "uturn" => "U-turn",
-                "spiral" => "spiral",
-                "loop" => "loop",
-                "elbow" => "elbow",
-                "meadow" => "meadow",
+        Target::Layer => tr!("Text / picture").into(),
+        Target::Shake => tr!("Shake").into(),
+        Target::Lane(k) => {
+            let shape = match LANE_SHAPES.get(k).copied().unwrap_or("") {
+                "zigzag" => tr!("zigzag"),
+                "uturn" => tr!("U-turn"),
+                "spiral" => tr!("spiral"),
+                "loop" => tr!("loop"),
+                "elbow" => tr!("elbow"),
+                "meadow" => tr!("meadow"),
                 other => other,
-            }
-        ),
+            };
+            tr!("Lane: {shape}"; shape)
+        }
         Target::Field(p) => match p {
-            FieldProp::X => "Move sideways",
-            FieldProp::Y => "Move up / down",
-            FieldProp::Rotation => "Turn",
-            FieldProp::Zoom => "Zoom",
-            FieldProp::Scroll => "Scroll speed",
-            FieldProp::StretchX => "Stretch wide",
-            FieldProp::StretchY => "Stretch tall",
-            FieldProp::Flip => "Turn over",
-            FieldProp::Flash => "Flash",
-            FieldProp::Vignette => "Dark edges",
-            FieldProp::Wash => "Colour wash",
-            FieldProp::WashHue => "Wash colour",
-            FieldProp::Glitch => "Glitch",
-            FieldProp::Chroma => "Colour split",
-            FieldProp::Fade => "See-through",
-            FieldProp::LaneFade => "Lane see-through",
-            FieldProp::Blackout => "Blackout",
-            FieldProp::Backdrop => "Dark backdrop",
-            FieldProp::Echo => "Echoes",
-            FieldProp::EchoX => "Echo spread X",
-            FieldProp::EchoY => "Echo spread Y",
-            FieldProp::EchoRot => "Echo turn",
-            FieldProp::EchoZoom => "Echo size",
-            FieldProp::EchoFade => "Echo fade",
-            FieldProp::Kaleido => "Kaleidoscope",
-            FieldProp::Slices => "Cut in pieces",
-            FieldProp::SliceY => "Pieces up / down",
-            FieldProp::SliceX => "Pieces apart",
-            FieldProp::Drum => "Move the drum",
+            FieldProp::X => tr!("Move sideways"),
+            FieldProp::Y => tr!("Move up / down"),
+            FieldProp::Rotation => tr!("Turn"),
+            FieldProp::Zoom => tr!("Zoom"),
+            FieldProp::Scroll => tr!("Scroll speed"),
+            FieldProp::StretchX => tr!("Stretch wide"),
+            FieldProp::StretchY => tr!("Stretch tall"),
+            FieldProp::Flip => tr!("Turn over"),
+            FieldProp::Flash => tr!("Flash"),
+            FieldProp::Vignette => tr!("Dark edges"),
+            FieldProp::Wash => tr!("Colour wash"),
+            FieldProp::WashHue => tr!("Wash colour"),
+            FieldProp::Glitch => tr!("Glitch"),
+            FieldProp::Chroma => tr!("Colour split"),
+            FieldProp::Fade => tr!("See-through"),
+            FieldProp::LaneFade => tr!("Lane see-through"),
+            FieldProp::Blackout => tr!("Blackout"),
+            FieldProp::Backdrop => tr!("Dark backdrop"),
+            FieldProp::Echo => tr!("Echoes"),
+            FieldProp::EchoX => tr!("Echo spread X"),
+            FieldProp::EchoY => tr!("Echo spread Y"),
+            FieldProp::EchoRot => tr!("Echo turn"),
+            FieldProp::EchoZoom => tr!("Echo size"),
+            FieldProp::EchoFade => tr!("Echo fade"),
+            FieldProp::Kaleido => tr!("Kaleidoscope"),
+            FieldProp::Slices => tr!("Cut in pieces"),
+            FieldProp::SliceY => tr!("Pieces up / down"),
+            FieldProp::SliceX => tr!("Pieces apart"),
+            FieldProp::Drum => tr!("Move the drum"),
         }
         .into(),
         Target::Notes(g, p) => {
             let what = match p {
-                NoteProp::Dx => "move sideways",
-                NoteProp::Dy => "move up / down",
-                NoteProp::Scale => "size",
-                NoteProp::Opacity => "see-through",
-                NoteProp::Hidden => "hidden",
-                NoteProp::Swirl => "swirl",
-                NoteProp::StretchX => "stretch wide",
-                NoteProp::StretchY => "stretch tall",
-                NoteProp::Tint => "tint",
-                NoteProp::TintHue => "tint colour",
+                NoteProp::Dx => tr!("move sideways"),
+                NoteProp::Dy => tr!("move up / down"),
+                NoteProp::Scale => tr!("size"),
+                NoteProp::Opacity => tr!("see-through"),
+                NoteProp::Hidden => tr!("hidden"),
+                NoteProp::Swirl => tr!("swirl"),
+                NoteProp::StretchX => tr!("stretch wide"),
+                NoteProp::StretchY => tr!("stretch tall"),
+                NoteProp::Tint => tr!("tint"),
+                NoteProp::TintHue => tr!("tint colour"),
             };
             match g {
-                None => format!("Notes: {what}"),
-                Some(g) => format!("Group {}: {what}", g + 1),
+                None => tr!("Notes: {what}"; what),
+                Some(g) => tr!("Group {}: {what}", g + 1; what),
             }
         }
         Target::Copy(k, p) => {
             let what = match p {
-                CopyProp::Show => "shows",
-                CopyProp::X => "move sideways",
-                CopyProp::Y => "move up / down",
-                CopyProp::Turn => "turn",
-                CopyProp::Zoom => "size",
-                CopyProp::LaneFade => "lane see-through",
+                CopyProp::Show => tr!("shows"),
+                CopyProp::X => tr!("move sideways"),
+                CopyProp::Y => tr!("move up / down"),
+                CopyProp::Turn => tr!("turn"),
+                CopyProp::Zoom => tr!("size"),
+                CopyProp::LaneFade => tr!("lane see-through"),
             };
-            format!("Copy {}: {what}", k + 1)
+            tr!("Copy {}: {what}", k + 1; what)
         }
     }
 }
@@ -167,16 +167,18 @@ pub fn target_label(t: Target) -> String {
 /// What a target is about, for its tooltip.
 pub fn target_about(t: Target) -> &'static str {
     match t {
-        Target::Layer => {
+        Target::Layer => tr!(
             "Shows text or a picture from the map's folder for the block's length. Repeating, it pulses: the amount is how much bigger, in percent."
-        }
-        Target::Lane(_) => {
+        ),
+        Target::Lane(_) => tr!(
             "Bends the lane into this shape: the notes travel along it. The amount is how far, 0 straight to 1 the whole shape; fade it in and out to morph."
+        ),
+        Target::Shake => {
+            tr!("Jolts the whole playfield in random directions. The amount is how far.")
         }
-        Target::Shake => "Jolts the whole playfield in random directions. The amount is how far.",
         Target::Field(p) => p.about(),
         Target::Notes(_, NoteProp::Opacity) => {
-            "Takes this much away from how solid the notes are: -0.7 leaves them faint."
+            tr!("Takes this much away from how solid the notes are: -0.7 leaves them faint.")
         }
         Target::Notes(_, p) => p.about(),
         Target::Copy(_, p) => p.about(),
@@ -219,19 +221,18 @@ pub fn describe(c: &Clip) -> String {
         Some(clips::Show::Picture { file }) => file.clone(),
         None => c.target().map_or_else(|| c.what.clone(), target_label),
     };
-    let beats = |b: f64| {
-        if b == 1.0 {
-            "beat".to_string()
-        } else {
-            format!("{} beats", trim(b))
-        }
-    };
     match c.when {
         When::Span => what,
-        When::Beats { every } => format!("{what}, every {}", beats(every)),
-        When::Notes { notes } => format!("{what}, on {}", notes.label()),
-        When::Hits { notes } => format!("{what}, on hits of {}", notes.label()),
-        When::Misses => format!("{what}, on misses"),
+        When::Beats { every } => {
+            if every == 1.0 {
+                tr!("{what}, every beat"; what)
+            } else {
+                tr!("{what}, every {} beats", trim(every); what)
+            }
+        }
+        When::Notes { notes } => tr!("{what}, on {}", notes.label(); what),
+        When::Hits { notes } => tr!("{what}, on hits of {}", notes.label(); what),
+        When::Misses => tr!("{what}, on misses"; what),
     }
 }
 
@@ -329,26 +330,26 @@ impl Shelf {
 
     pub fn label(self) -> &'static str {
         match self {
-            Shelf::Move => "Playfield",
-            Shelf::Lane => "Lane",
-            Shelf::Notes => "Notes",
-            Shelf::Look => "Look",
-            Shelf::Copies => "Copies & cuts",
-            Shelf::Text => "Text & pictures",
+            Shelf::Move => tr!("Playfield"),
+            Shelf::Lane => tr!("Lane"),
+            Shelf::Notes => tr!("Notes"),
+            Shelf::Look => tr!("Look"),
+            Shelf::Copies => tr!("Copies & cuts"),
+            Shelf::Text => tr!("Text & pictures"),
         }
     }
 
     /// What its effects do, in a line.
     pub fn about(self) -> &'static str {
         match self {
-            Shelf::Move => "The whole playfield moves: pulses, turns, zooms, shakes.",
-            Shelf::Lane => "The lane bends into a shape.",
-            Shelf::Notes => "The notes themselves: hidden, faded, bigger, wobbling.",
-            Shelf::Look => "Flashes, colours, echoes and glitches.",
+            Shelf::Move => tr!("The whole playfield moves: pulses, turns, zooms, shakes."),
+            Shelf::Lane => tr!("The lane bends into a shape."),
+            Shelf::Notes => tr!("The notes themselves: hidden, faded, bigger, wobbling."),
+            Shelf::Look => tr!("Flashes, colours, echoes and glitches."),
             Shelf::Copies => {
-                "Copies of the playfield moved on their own, and the picture cut in pieces."
+                tr!("Copies of the playfield moved on their own, and the picture cut in pieces.")
             }
-            Shelf::Text => "Words and pictures on screen.",
+            Shelf::Text => tr!("Words and pictures on screen."),
         }
     }
 
@@ -1232,6 +1233,226 @@ pub const PRESETS: &[Preset] = &[
         },
     },
 ];
+
+impl Preset {
+    /// Translated preset name for UI display.
+    pub fn label(&self) -> &'static str {
+        match self.name {
+            "Beat pulse" => tr!("Beat pulse"),
+            "Every 2nd beat" => tr!("Every 2nd beat"),
+            "Sway" => tr!("Sway"),
+            "Tilt" => tr!("Tilt"),
+            "Spin" => tr!("Spin"),
+            "Quarter turns" => tr!("Quarter turns"),
+            "Zoom in" => tr!("Zoom in"),
+            "Zoom out" => tr!("Zoom out"),
+            "Spin + zoom" => tr!("Spin + zoom"),
+            "Turn over" => tr!("Turn over"),
+            "Earthquake" => tr!("Earthquake"),
+            "Big note slam" => tr!("Big note slam"),
+            "Spiral lane" => tr!("Spiral lane"),
+            "Zigzag lane" => tr!("Zigzag lane"),
+            "Loop lane" => tr!("Loop lane"),
+            "Hide the notes" => tr!("Hide the notes"),
+            "Faint notes" => tr!("Faint notes"),
+            "Bouncing notes" => tr!("Bouncing notes"),
+            "Rainbow notes" => tr!("Rainbow notes"),
+            "Squash on the beat" => tr!("Squash on the beat"),
+            "Swirl in" => tr!("Swirl in"),
+            "Speed up" => tr!("Speed up"),
+            "Kat flash" => tr!("Kat flash"),
+            "Drop" => tr!("Drop"),
+            "Build-up" => tr!("Build-up"),
+            "Echo trail" => tr!("Echo trail"),
+            "Kaleidoscope" => tr!("Kaleidoscope"),
+            "Colour wash" => tr!("Colour wash"),
+            "Miss glitch" => tr!("Miss glitch"),
+            "Fade to black" => tr!("Fade to black"),
+            "Blackout" => tr!("Blackout"),
+            "Dark pulse" => tr!("Dark pulse"),
+            "Ghost playfield" => tr!("Ghost playfield"),
+            "Only the notes" => tr!("Only the notes"),
+            "Mirror twin" => tr!("Mirror twin"),
+            "Triple lane" => tr!("Triple lane"),
+            "Shadow clones" => tr!("Shadow clones"),
+            "Spinning ghost" => tr!("Spinning ghost"),
+            "Broken lane" => tr!("Broken lane"),
+            "Shatter on the beat" => tr!("Shatter on the beat"),
+            "Split open" => tr!("Split open"),
+            "Text" => tr!("Text"),
+            "Fly-in text" => tr!("Fly-in text"),
+            "Pulsing text" => tr!("Pulsing text"),
+            "Picture" => tr!("Picture"),
+            "Logo on the beat" => tr!("Logo on the beat"),
+            "Heartbeat" => tr!("Heartbeat"),
+            "Drunk" => tr!("Drunk"),
+            "Barrel roll" => tr!("Barrel roll"),
+            "Vertigo" => tr!("Vertigo"),
+            "Mega drop" => tr!("Mega drop"),
+            "Chaos" => tr!("Chaos"),
+            "Strobe" => tr!("Strobe"),
+            "Neon night" => tr!("Neon night"),
+            "Hyperspace" => tr!("Hyperspace"),
+            "VHS tape" => tr!("VHS tape"),
+            "Spin trail" => tr!("Spin trail"),
+            "Disco notes" => tr!("Disco notes"),
+            "Jelly notes" => tr!("Jelly notes"),
+            "Floating notes" => tr!("Floating notes"),
+            "Blinking notes" => tr!("Blinking notes"),
+            "Clone army" => tr!("Clone army"),
+            "Tunnel" => tr!("Tunnel"),
+            other => other,
+        }
+    }
+
+    /// Translated preset description for UI display.
+    pub fn description(&self) -> &'static str {
+        match self.name {
+            "Beat pulse" => tr!("The playfield breathes: a small zoom kick on every beat."),
+            "Every 2nd beat" => tr!("A bigger zoom kick on every second beat."),
+            "Sway" => tr!("The playfield sways left and right, a beat each way."),
+            "Tilt" => tr!("The playfield rocks, tilting one way then the other every 2 beats."),
+            "Spin" => tr!("One full turn of the playfield across the whole clip."),
+            "Quarter turns" => tr!("A quarter turn more every bar; where it ends up stays."),
+            "Zoom in" => tr!("The playfield grows to half as big again over the whole clip."),
+            "Zoom out" => tr!("The playfield shrinks to two thirds over the whole clip."),
+            "Spin + zoom" => tr!(
+                "One full turn while the playfield grows, over the whole clip: two clips, one row each."
+            ),
+            "Turn over" => {
+                tr!("The playfield turns over like a page: the drum ends up on the right.")
+            }
+            "Earthquake" => tr!("The playfield shakes the whole time."),
+            "Big note slam" => tr!("Every big note shakes the playfield and kicks the zoom."),
+            "Spiral lane" => {
+                tr!("The lane curls into a spiral and back out: the notes ride round it.")
+            }
+            "Zigzag lane" => tr!("The lane bends into a zigzag, and straightens out at the end."),
+            "Loop lane" => tr!("The notes come round a loop before they reach the drum."),
+            "Hide the notes" => tr!(
+                "The notes are hidden: play it by memory and by ear. They are still there to hit."
+            ),
+            "Faint notes" => tr!("The notes fade until they are barely there."),
+            "Bouncing notes" => tr!("The notes bob up and down, a beat each way."),
+            "Rainbow notes" => {
+                tr!("The notes take on a colour that walks all the way round the rainbow.")
+            }
+            "Squash on the beat" => {
+                tr!("On every beat the notes squash flat and wide, then spring back.")
+            }
+            "Swirl in" => tr!("The notes come in curving round the drum."),
+            "Speed up" => tr!(
+                "The notes scroll half again as fast (only what is drawn: the timing is the same)."
+            ),
+            "Kat flash" => tr!("A white flash on every kat."),
+            "Drop" => tr!("One big hit at the start: a flash, a zoom kick and a hard shake."),
+            "Build-up" => {
+                tr!("The zoom and the dark edges grow slowly at first, then fast, to the end.")
+            }
+            "Echo trail" => tr!("The playfield leaves four fading copies behind it."),
+            "Kaleidoscope" => {
+                tr!("Six copies of the playfield turned about the middle of the screen.")
+            }
+            "Colour wash" => {
+                tr!("A colour laid over the playfield, its hue drifting all the way round.")
+            }
+            "Miss glitch" => tr!("A miss tears the picture into slices for a moment."),
+            "Fade to black" => {
+                tr!("The screen sinks into black over the block's length, notes and all.")
+            }
+            "Blackout" => tr!(
+                "The screen goes black at once and comes back over half a beat at the end. Text over the lane still shows."
+            ),
+            "Dark pulse" => tr!("The screen dips towards black on every beat and comes back."),
+            "Ghost playfield" => {
+                tr!("The whole playfield turns faint, notes too. They are still there to hit.")
+            }
+            "Only the notes" => {
+                tr!("Black behind the playfield and the lane gone: notes and drum alone on black.")
+            }
+            "Mirror twin" => tr!(
+                "An upside-down copy of the playfield above it, the drum on the right, its notes coming the other way."
+            ),
+            "Triple lane" => tr!("Two copies slide out above and below the playfield."),
+            "Shadow clones" => {
+                tr!("Two faint copies sway out to either side and back, every two beats.")
+            }
+            "Spinning ghost" => {
+                tr!("A faint, smaller copy of the notes alone turns round behind the playfield.")
+            }
+            "Broken lane" => {
+                tr!("The picture cut into four pieces that sway up and down against each other.")
+            }
+            "Shatter on the beat" => {
+                tr!("Six pieces jump apart on every beat and snap back together.")
+            }
+            "Split open" => tr!(
+                "The playfield splits down the middle and the halves slide apart, then close again."
+            ),
+            "Text" => {
+                tr!("Words on screen in the game's font, fading in and out. Click it to type them.")
+            }
+            "Fly-in text" => tr!("Words that slide in from the left and settle in the middle."),
+            "Pulsing text" => tr!("Words that jump a little bigger on every beat."),
+            "Picture" => tr!(
+                "A picture from the map's folder (put a .png or .jpg there), fading in and out."
+            ),
+            "Logo on the beat" => tr!(
+                "A picture from the map's folder, behind the notes, kicking bigger on every beat."
+            ),
+            "Heartbeat" => tr!(
+                "On every beat the playfield thumps bigger and the edges of the screen darken with it."
+            ),
+            "Drunk" => tr!(
+                "The playfield sways, drifts and bobs out of step with itself, as if the floor moved."
+            ),
+            "Barrel roll" => {
+                tr!("A whole turn every bar, quick in the middle and easing out at the ends.")
+            }
+            "Vertigo" => tr!(
+                "The playfield slowly comes closer and turns, leaving a trail that shrinks away behind it."
+            ),
+            "Mega drop" => tr!(
+                "The drop of drops: a flash, a zoom kick, a hard shake, colour fringes and a tear at the start, then a thump on every beat with a trail."
+            ),
+            "Chaos" => tr!(
+                "Every note tips the playfield one way and the next, kicks the zoom and splits the colours; big notes shake it."
+            ),
+            "Strobe" => tr!("Hard white flashes twice a beat. Use it short: it is a lot."),
+            "Neon night" => tr!(
+                "The background goes dark, a colour lies over the playfield and jumps to a new hue on every beat, with a faint colour fringe."
+            ),
+            "Hyperspace" => tr!(
+                "Six copies trail straight back behind the playfield, each smaller than the last, like a tunnel, with a push on every beat."
+            ),
+            "VHS tape" => {
+                tr!("A worn tape: colour fringes that swim, a cold blue tint and a tear every bar.")
+            }
+            "Spin trail" => tr!(
+                "The playfield makes a whole turn, leaving a fan of copies, each turned a little further back."
+            ),
+            "Disco notes" => {
+                tr!("The notes take a bright colour that jumps to the next one on every beat.")
+            }
+            "Jelly notes" => tr!(
+                "The notes wobble like jelly: taller, then wider, back and forth on every beat."
+            ),
+            "Floating notes" => {
+                tr!("The notes bob gently up and down over the lane as they come in.")
+            }
+            "Blinking notes" => tr!(
+                "The notes all but vanish on every beat and fade back in: read the rhythm, not the lane."
+            ),
+            "Clone army" => {
+                tr!("Four faint copies slide out, two above and two below the playfield.")
+            }
+            "Tunnel" => tr!(
+                "Three ever bigger, ever fainter copies frame the playfield and rock against each other."
+            ),
+            _ => self.about,
+        }
+    }
+}
 
 fn layer(show: clips::Show, s: f64, e: f64) -> Clip {
     let mut c = Clip::new(Target::Layer, s, e);

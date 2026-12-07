@@ -102,26 +102,26 @@ impl View {
     pub(super) fn apply_resnap(&mut self) {
         let opts = self.rs_opts.clone();
         if opts.divisors.is_empty() {
-            self.status = "tick at least one division to snap to".into();
+            self.status = tr!("tick at least one division to snap to").into();
             return;
         }
         let plan = self.ed.resnap(&opts);
         self.modal = None;
         self.rs_plan = None;
         if plan.is_empty() {
-            self.status = "everything is on the grid already".into();
+            self.status = tr!("everything is on the grid already").into();
             return;
         }
         self.mark_stale();
-        let mut said = format!("snapped {} notes", plan.moved);
+        let mut parts = vec![tr!("snapped {} notes", plan.moved)];
         if plan.ends > 0 {
-            said += &format!(", {} ends", plan.ends);
+            parts.push(tr!("{} ends", plan.ends));
         }
         if plan.lines > 0 {
-            said += &format!(", {} green lines", plan.lines);
+            parts.push(tr!("{} green lines", plan.lines));
         }
-        said += " (Ctrl+Z takes it back)";
-        self.status = said;
+        let joined = parts.join(", ");
+        self.status = tr!("{joined} (Ctrl+Z takes it back)"; joined);
     }
 
     pub(super) fn draw_resnap(&mut self, c: &mut Canvas) {
@@ -135,7 +135,9 @@ impl View {
         let about = wrap(
             small,
             inner,
-            "Puts notes that are a little off back on the nearest tick of the divisions ticked, the way Mapping Tools' Map Cleaner does. Notes farther off than the reach were put there on purpose and stay. Green lines on a note go with it; lines close together (SV patterns) stay; no note lands on another.",
+            tr!(
+                "Puts notes that are a little off back on the nearest tick of the divisions ticked, the way Mapping Tools' Map Cleaner does. Notes farther off than the reach were put there on purpose and stay. Green lines on a note go with it; lines close together (SV patterns) stay; no note lands on another."
+            ),
         );
         let summary = self.resnap_summary(&plan);
         // Title, about, then the four sections (heading 14 each): divisions (two rows of buttons
@@ -167,7 +169,7 @@ impl View {
             y + 12.0,
             9.0,
             rgba(0xffffff, 1.0),
-            "Snap notes to the grid",
+            tr!("Snap notes to the grid"),
         );
         let mut ty = y + 27.0;
         for l in &about {
@@ -177,7 +179,7 @@ impl View {
         ty += 8.0;
 
         // Divisions.
-        c.text(x0, ty, 7.5, rgba(accent(), 1.0), "Divisions");
+        c.text(x0, ty, 7.5, rgba(accent(), 1.0), tr!("Divisions"));
         ty += 14.0;
         let mut bx = x0;
         for d in DIVISORS {
@@ -208,11 +210,11 @@ impl View {
             );
             self.tips.push((
                 [bx, ty, bw, 16.0],
-                "Ticks these divisions together, or unticks them when they all are.".into(),
+                tr!("Ticks these divisions together, or unticks them when they all are.").into(),
             ));
             bx += bw + 3.0;
         }
-        let label = "Default (1/16 + 1/12)";
+        let label = tr!("Default (1/16 + 1/12)");
         let bw = look::width(Look::Action, label);
         self.styled(
             c,
@@ -230,9 +232,9 @@ impl View {
             .map(|d| format!("1/{d}"))
             .collect();
         let chosen = if chosen.is_empty() {
-            "none ticked: nothing can snap".to_string()
+            tr!("none ticked: nothing can snap").to_string()
         } else {
-            format!("A note goes to the nearest of: {}", chosen.join(" "))
+            tr!("A note goes to the nearest of: {}", chosen.join(" "))
         };
         c.text(
             x0,
@@ -251,14 +253,14 @@ impl View {
         ty += 18.0;
 
         // Reach.
-        c.text(x0, ty, 7.5, rgba(accent(), 1.0), "Reach");
+        c.text(x0, ty, 7.5, rgba(accent(), 1.0), tr!("Reach"));
         ty += 14.0;
         let mut bx = x0;
         for (i, s) in SHIFTS.iter().enumerate() {
             let label = if s.is_finite() {
                 format!("{s} ms")
             } else {
-                "any".to_string()
+                tr!("any").to_string()
             };
             let bw = look::width(Look::Chip, &label).max(34.0);
             let on = self.rs_opts.max_shift == *s;
@@ -277,21 +279,21 @@ impl View {
             ty + 4.5,
             small,
             rgba(DIM, 1.0),
-            &Canvas::fit(small, x0 + inner - bx - 6.0, "the most a note moves"),
+            &Canvas::fit(small, x0 + inner - bx - 6.0, tr!("the most a note moves")),
         );
         ty += 22.0;
 
         // Where.
-        c.text(x0, ty, 7.5, rgba(accent(), 1.0), "Where");
+        c.text(x0, ty, 7.5, rgba(accent(), 1.0), tr!("Where"));
         ty += 14.0;
         let mut bx = x0;
         let n = self.ed.selection.len();
         let sel_label = if picked {
-            format!("The {n} selected")
+            tr!("The {n} selected"; n)
         } else {
-            "The selected (none)".to_string()
+            tr!("The selected (none)").to_string()
         };
-        for (label, sel) in [(sel_label, true), ("The whole map".to_string(), false)] {
+        for (label, sel) in [(sel_label, true), (tr!("The whole map").to_string(), false)] {
             let bw = look::width(Look::Chip, &label);
             let on = if picked {
                 self.rs_opts.only_selected == sel
@@ -311,21 +313,25 @@ impl View {
         ty += 22.0;
 
         // Also.
-        c.text(x0, ty, 7.5, rgba(accent(), 1.0), "Also");
+        c.text(x0, ty, 7.5, rgba(accent(), 1.0), tr!("Also"));
         ty += 14.0;
         let mut bx = x0;
         for (label, act, on, tip) in [
             (
-                "Drumroll and denden ends",
+                tr!("Drumroll and denden ends"),
                 RsAct::Ends,
                 self.rs_opts.ends,
-                "Snaps where drumrolls and dendens end too (a drumroll never past the next note).",
+                tr!(
+                    "Snaps where drumrolls and dendens end too (a drumroll never past the next note)."
+                ),
             ),
             (
-                "Green lines on no note",
+                tr!("Green lines on no note"),
                 RsAct::Greens,
                 self.rs_opts.greens,
-                "Snaps green lines that aren't on a note. Lines on a note always go with it; a line with another within 10 ms is part of an SV pattern and stays.",
+                tr!(
+                    "Snaps green lines that aren't on a note. Lines on a note always go with it; a line with another within 10 ms is part of an SV pattern and stays."
+                ),
             ),
         ] {
             let bw = look::width(Look::Toggle, label);
@@ -342,7 +348,7 @@ impl View {
             ty += line;
         }
         ty += 12.0;
-        let label = "Snap";
+        let label = tr!("Snap");
         let bw = look::width(Look::Primary, label) + 16.0;
         self.styled(
             c,
@@ -352,11 +358,12 @@ impl View {
             false,
             Look::Primary,
         );
-        let cw = look::width(Look::Ghost, "Cancel");
+        let cancel = tr!("Cancel");
+        let cw = look::width(Look::Ghost, cancel);
         self.styled(
             c,
             [x0 + bw + 6.0, ty, cw, 20.0],
-            "Cancel",
+            cancel,
             Btn::Rs(RsAct::Cancel),
             false,
             Look::Ghost,
@@ -366,70 +373,95 @@ impl View {
             ty + 7.0,
             small,
             rgba(DIM, 1.0),
-            "Enter snaps, Esc closes. One Ctrl+Z takes it all back.",
+            tr!("Enter snaps, Esc closes. One Ctrl+Z takes it all back."),
         );
     }
 
     /// The lines saying what a snap would do.
     fn resnap_summary(&self, p: &SnapPlan) -> Vec<String> {
         let mut out = Vec::new();
-        let scope = if p.selection {
-            "selected"
-        } else {
-            "in the map"
-        };
         out.push(if p.is_empty() {
-            format!(
-                "Nothing to do: {} {scope} {} on the grid.",
-                count(p.looked, "note"),
-                if p.looked == 1 { "is" } else { "are" }
-            )
+            match (p.selection, p.looked) {
+                (true, 1) => tr!("Nothing to do: 1 note selected is on the grid.").into(),
+                (true, n) => tr!("Nothing to do: {n} notes selected are on the grid."; n),
+                (false, 1) => tr!("Nothing to do: 1 note in the map is on the grid.").into(),
+                (false, n) => tr!("Nothing to do: {n} notes in the map are on the grid."; n),
+            }
         } else {
-            let largest = if p.moved > 0 {
-                format!(", by up to {} ms", fmt_ms(p.largest))
+            let moved = p.moved;
+            let looked = count_notes(p.looked);
+            let ends = count_ends(p.ends);
+            let lines = count_green_lines(p.lines);
+            if p.moved > 0 {
+                let ms = fmt_ms(p.largest);
+                if p.selection {
+                    tr!(
+                        "{moved} of {looked} selected move, by up to {ms} ms; {ends} and {lines} snap.";
+                        moved, looked, ms, ends, lines
+                    )
+                } else {
+                    tr!(
+                        "{moved} of {looked} in the map move, by up to {ms} ms; {ends} and {lines} snap.";
+                        moved, looked, ms, ends, lines
+                    )
+                }
+            } else if p.selection {
+                tr!(
+                    "{moved} of {looked} selected move; {ends} and {lines} snap.";
+                    moved, looked, ends, lines
+                )
             } else {
-                String::new()
-            };
-            format!(
-                "{} of {} {scope} move{largest}; {} and {} snap.",
-                p.moved,
-                count(p.looked, "note"),
-                count(p.ends, "end"),
-                count(p.lines, "green line")
-            )
+                tr!(
+                    "{moved} of {looked} in the map move; {ends} and {lines} snap.";
+                    moved, looked, ends, lines
+                )
+            }
         });
         let mut left = Vec::new();
         if p.far > 0 {
-            left.push(format!(
+            left.push(tr!(
                 "{} farther off than the reach (on purpose)",
-                count(p.far, "note")
+                count_notes(p.far)
             ));
         }
         if p.clashes > 0 {
-            left.push(format!(
-                "{} that would land on another",
-                count(p.clashes, "note")
-            ));
+            left.push(tr!("{} that would land on another", count_notes(p.clashes)));
         }
         if p.patterns > 0 {
-            left.push(format!(
-                "{} within {PATTERN_MS} ms of another (SV patterns)",
-                count(p.patterns, "green line")
+            left.push(tr!(
+                "{} within {} ms of another (SV patterns)",
+                count_green_lines(p.patterns),
+                PATTERN_MS
             ));
         }
         if !left.is_empty() {
-            out.push(format!("Left as they are: {}.", left.join(", ")));
+            out.push(tr!("Left as they are: {}.", left.join(", ")));
         }
         out
     }
 }
 
-/// `n` and `what`, plural unless one.
-fn count(n: usize, what: &str) -> String {
+fn count_notes(n: usize) -> String {
     if n == 1 {
-        format!("1 {what}")
+        tr!("1 note").into()
     } else {
-        format!("{n} {what}s")
+        tr!("{n} notes"; n)
+    }
+}
+
+fn count_ends(n: usize) -> String {
+    if n == 1 {
+        tr!("1 end").into()
+    } else {
+        tr!("{n} ends"; n)
+    }
+}
+
+fn count_green_lines(n: usize) -> String {
+    if n == 1 {
+        tr!("1 green line").into()
+    } else {
+        tr!("{n} green lines"; n)
     }
 }
 

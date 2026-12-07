@@ -37,27 +37,33 @@ impl GimmickTool {
 
     pub fn label(self) -> &'static str {
         match self {
-            GimmickTool::BarlineNote => "Barline note",
-            GimmickTool::FakeSlider => "Fake slider",
-            GimmickTool::FakeBig => "Big fake",
-            GimmickTool::Shiny => "Shiny",
-            GimmickTool::FakeNote => "Hidden note",
-            GimmickTool::RedLine => "Red line",
-            GimmickTool::AntiBarline => "Anti-barline",
-            GimmickTool::HiddenAnti => "Hidden anti",
+            GimmickTool::BarlineNote => tr!("Barline note"),
+            GimmickTool::FakeSlider => tr!("Fake slider"),
+            GimmickTool::FakeBig => tr!("Big fake"),
+            GimmickTool::Shiny => tr!("Shiny"),
+            GimmickTool::FakeNote => tr!("Hidden note"),
+            GimmickTool::RedLine => tr!("Red line"),
+            GimmickTool::AntiBarline => tr!("Anti-barline"),
+            GimmickTool::HiddenAnti => tr!("Hidden anti"),
         }
     }
 
     pub fn help(self) -> &'static str {
         match self {
-            GimmickTool::BarlineNote => "a note drawn out of barlines (don: one bar, kat: three)",
-            GimmickTool::FakeSlider => "a slider of negative length: draws, can't be hit",
-            GimmickTool::FakeBig => "the same, as the big (finisher) body",
-            GimmickTool::Shiny => "a white glow of fake sliders beside a note that stays",
-            GimmickTool::FakeNote => "hides the note and leaves only a fake slider (kat: big)",
-            GimmickTool::RedLine => "one red line: a standalone speed change",
-            GimmickTool::AntiBarline => "a solid wall of bars with each note a slit in it",
-            GimmickTool::HiddenAnti => "the same wall drawn by osu!: four lines per note",
+            GimmickTool::BarlineNote => {
+                tr!("a note drawn out of barlines (don: one bar, kat: three)")
+            }
+            GimmickTool::FakeSlider => tr!("a slider of negative length: draws, can't be hit"),
+            GimmickTool::FakeBig => tr!("the same, as the big (finisher) body"),
+            GimmickTool::Shiny => tr!("a white glow of fake sliders beside a note that stays"),
+            GimmickTool::FakeNote => {
+                tr!("hides the note and leaves only a fake slider (kat: big)")
+            }
+            GimmickTool::RedLine => tr!("one red line: a standalone speed change"),
+            GimmickTool::AntiBarline => tr!("a solid wall of bars with each note a slit in it"),
+            GimmickTool::HiddenAnti => {
+                tr!("the same wall drawn by osu!: four lines per note")
+            }
         }
     }
 
@@ -91,12 +97,12 @@ impl Plan {
 
     pub fn summary(&self) -> String {
         let (r, n) = (self.timing.len(), self.objects.len());
-        let gone = if self.remove.is_empty() {
-            String::new()
+        if self.remove.is_empty() {
+            tr!("{r} lines, {n} objects"; r, n)
         } else {
-            format!(", {} SV lines replaced", self.remove.len())
-        };
-        format!("{r} lines, {n} objects{gone}")
+            let gone = self.remove.len();
+            tr!("{r} lines, {n} objects, {gone} SV lines replaced"; r, n, gone)
+        }
     }
 }
 
@@ -140,7 +146,7 @@ impl Editor {
             // Fakes are never hit, so a wall needs no slit for them.
             notes.retain(|o| o.is_circle() && !o.fake);
             if notes.is_empty() {
-                return Err("no notes to build a wall around".into());
+                return Err(tr!("no notes to build a wall around").into());
             }
             let first = notes.iter().map(|o| o.time).fold(f64::INFINITY, f64::min);
             let last = notes
@@ -190,7 +196,7 @@ impl Editor {
                     .collect(),
             };
             if spots.is_empty() {
-                return Err("select a don or kat first".into());
+                return Err(tr!("select a don or kat first").into());
             }
             let on_notes = target == Target::Selection;
             for (t, kat, x, y) in spots {
@@ -282,7 +288,7 @@ impl Editor {
     pub fn apply_gimmick(&mut self, tool: GimmickTool, target: Target) -> Result<String, String> {
         let plan = self.plan_gimmick(tool, target)?;
         if plan.is_empty() {
-            return Err("nothing to write".into());
+            return Err(tr!("nothing to write").into());
         }
         let said = plan.summary();
         if let Some(cmd) = plan_command(plan) {

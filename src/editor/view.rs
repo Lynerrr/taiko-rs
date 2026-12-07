@@ -348,12 +348,14 @@ enum Drag {
 }
 
 /// The tools, in the order of their keys.
-const TOOLS: [(&str, &str, Tool); 4] = [
-    ("1", "Select", Tool::Select),
-    ("2", "Note", Tool::Note),
-    ("3", "Roll", Tool::Roll),
-    ("4", "Denden", Tool::Swell),
-];
+fn tools() -> [(&'static str, &'static str, Tool); 4] {
+    [
+        ("1", tr!("Select"), Tool::Select),
+        ("2", tr!("Note"), Tool::Note),
+        ("3", tr!("Roll"), Tool::Roll),
+        ("4", tr!("Denden"), Tool::Swell),
+    ]
+}
 
 const RATES: [u32; 4] = [25, 50, 75, 100];
 
@@ -1318,7 +1320,7 @@ impl View {
                 }
                 Err(e) => {
                     self.play_when_loaded = false;
-                    self.status = format!("no music: {e}");
+                    self.status = tr!("no music: {e}"; e);
                 }
             }
         }
@@ -1377,14 +1379,14 @@ impl View {
         self.reseek = false;
         if self.track_loading() {
             self.play_when_loaded = true;
-            self.status = format!(
+            self.status = tr!(
                 "getting the music ready at {}%: it plays once it's ready",
                 self.rate
             );
             return;
         }
         let (Some(track), Some(a)) = (&self.track, audio) else {
-            self.status = "the music isn't loaded".into();
+            self.status = tr!("the music isn't loaded").into();
             return;
         };
         let track = track.clone();
@@ -1593,7 +1595,7 @@ impl View {
         } else {
             let why = match &self.game_err {
                 Some(e) => e.clone(),
-                None => "loading...".to_string(),
+                None => tr!("loading...").to_string(),
             };
             c.text_centered(
                 fx + fw / 2.0,
@@ -1652,8 +1654,9 @@ impl View {
             rgba(0x2c2c3c, 1.0),
             1.0,
         );
-        let bh = (h - 4.0) / TOOLS.len() as f32;
-        for (i, (key, name, tool)) in TOOLS.iter().enumerate() {
+        let tools = tools();
+        let bh = (h - 4.0) / tools.len() as f32;
+        for (i, (key, name, tool)) in tools.iter().enumerate() {
             let r = [x + 2.0, y + 2.0 + i as f32 * bh, w - 4.0, bh - 2.0];
             let on = self.ed.tool == *tool;
             let hover = c.hovered(r[0], r[1], r[2], r[3]);
@@ -1725,7 +1728,7 @@ impl View {
         if let Some((ft, fb)) = self.fake_row() {
             c.rect(x + 1.0, ft, w - 2.0, fb - ft, rgba(0x1c1428, 0.55));
             c.rect(x + 1.0, ft, w - 2.0, 1.0, rgba(0x8a5cc4, 0.45));
-            c.text(x + 4.0, ft + 2.0, 5.0, rgba(0xb48ae0, 0.75), "FAKES");
+            c.text(x + 4.0, ft + 2.0, 5.0, rgba(0xb48ae0, 0.75), tr!("FAKES"));
         }
         // The ruler.
         c.rect(x + 1.0, y + 1.0, w - 2.0, RULER - 1.0, rgba(0x1a1a26, 1.0));
@@ -2083,7 +2086,7 @@ impl View {
                 cy - NOTE_R - 8.0,
                 5.5,
                 rgba(0xffffff, 0.9),
-                &format!("{} ({beats:.2} beats)", fmt_time(to)),
+                &tr!("{} ({beats:.2} beats)", fmt_time(to); beats),
             );
         }
         // The group the Motion page shapes, under its notes.
@@ -2098,8 +2101,10 @@ impl View {
         c.clip_since(start, x, y, w, h);
         self.tips.push((
             [x, y, w, RULER],
-            "The ruler\nClick or drag to move the playhead; drag past an edge to scroll on. Alt+wheel zooms, the middle button pans."
-                .to_string(),
+            tr!(
+                "The ruler\nClick or drag to move the playhead; drag past an edge to scroll on. Alt+wheel zooms, the middle button pans."
+            )
+            .to_string(),
         ));
     }
 
@@ -2270,13 +2275,17 @@ impl View {
         c.clip_since(start, x, y, w, h);
         self.draw_line_selection(c);
         let hint = if self.mode == Mode::Timing && self.svt.brush {
-            "Brush: drag from where the curve starts to where it ends   Shift: free time"
+            tr!("Brush: drag from where the curve starts to where it ends   Shift: free time")
         } else if self.mode == Mode::Timing && volume {
-            "Volume   double click: add a line   drag a dot: change it   drag a box: select several   right click: delete"
+            tr!(
+                "Volume   double click: add a line   drag a dot: change it   drag a box: select several   right click: delete"
+            )
         } else if self.mode == Mode::Timing {
-            "Slider velocity   double click: add a line   drag a dot: change it (Alt: add)   drag a box: select   click a curve: edit it"
+            tr!(
+                "Slider velocity   double click: add a line   drag a dot: change it (Alt: add)   drag a box: select   click a curve: edit it"
+            )
         } else {
-            "Slider velocity (read only here: edit it in Timing mode, F3)"
+            tr!("Slider velocity (read only here: edit it in Timing mode, F3)")
         };
         let reserve = if self.mode == Mode::Timing {
             140.0
@@ -2897,7 +2906,7 @@ impl View {
         let next = stack[(i + 1) % stack.len()];
         self.ed.selection = [next].into();
         let at = self.ed.chart.object(next).map_or(0.0, |o| o.time);
-        self.status = format!(
+        self.status = tr!(
             "fake {} of {} at {}: click again for the next",
             (i + 1) % stack.len() + 1,
             stack.len(),
@@ -2965,10 +2974,10 @@ impl View {
                         .filter(|o| o.fake && o.time == at)
                         .count();
                     if n > 1 {
-                        self.status = format!("{n} fakes at {}", fmt_time(at));
+                        self.status = tr!("{n} fakes at {}", fmt_time(at); n);
                     }
                 } else {
-                    self.status = "fakes can't go before 0:00.000".into();
+                    self.status = tr!("fakes can't go before 0:00.000").into();
                 }
             }
             Tool::Select | Tool::Note => {
@@ -2978,7 +2987,7 @@ impl View {
                         self.ed.selection = [id].into();
                         self.select_line(None);
                         self.mark_stale();
-                        self.status = "note recoloured".into();
+                        self.status = tr!("note recoloured").into();
                         return;
                     }
                     self.grab_object(id, t, keys);
@@ -3005,16 +3014,17 @@ impl View {
                         self.select_line(None);
                         self.mark_stale();
                     } else if at < 0.0 {
-                        self.status = "notes can't go before 0:00.000".into();
+                        self.status = tr!("notes can't go before 0:00.000").into();
                     } else {
-                        self.status = format!("there is already a note at {}", fmt_time(at));
+                        self.status = tr!("there is already a note at {}", fmt_time(at));
                     }
                 }
             }
             Tool::Roll | Tool::Swell if self.in_fake_row(y) => {
-                self.status =
+                self.status = tr!(
                     "only dons and kats can be fakes: place them in this row with the Note tool"
-                        .into();
+                )
+                .into();
             }
             Tool::Roll | Tool::Swell => {
                 let at = self.grid_or_free(t, keys);
@@ -3035,7 +3045,7 @@ impl View {
     /// Makes the drumroll or denden from `start` to `end`, saying why if it can't be.
     fn finish_roll(&mut self, start: f64, end: f64, swell: bool) {
         if end <= start {
-            self.status = "a drumroll needs to end after it starts".into();
+            self.status = tr!("a drumroll needs to end after it starts").into();
             return;
         }
         let made = if swell {
@@ -3046,7 +3056,7 @@ impl View {
         if made.is_some() {
             self.mark_stale();
         } else {
-            self.status = format!("there is already a note at {}", fmt_time(start));
+            self.status = tr!("there is already a note at {}", fmt_time(start));
         }
     }
 
@@ -3058,7 +3068,7 @@ impl View {
             return self.clip_rows_down(x, y, keys);
         }
         if self.mode != Mode::Timing {
-            self.status = "slider velocity is edited in Timing mode (F3)".into();
+            self.status = tr!("slider velocity is edited in Timing mode (F3)").into();
             return;
         }
         self.line_graph_down(x, y, keys);
@@ -3198,7 +3208,7 @@ impl View {
                 }
                 let n = self.ed.delete_selected();
                 if n > 1 {
-                    self.status = format!("deleted {n}");
+                    self.status = tr!("deleted {n}"; n);
                 }
                 self.mark_stale();
             }
@@ -3257,12 +3267,13 @@ impl View {
             self.land_seek();
         }
         if keys.ctrl && keys.alt {
-            let at = TOOLS
+            let tools = tools();
+            let at = tools
                 .iter()
                 .position(|(_, _, t)| *t == self.ed.tool)
                 .unwrap_or(0) as i32;
-            let next = (at - notches.signum()).rem_euclid(TOOLS.len() as i32) as usize;
-            self.ed.tool = TOOLS[next].2;
+            let next = (at - notches.signum()).rem_euclid(tools.len() as i32) as usize;
+            self.ed.tool = tools[next].2;
             self.roll_start = None;
         } else if keys.alt {
             self.zoom(if notches > 0 { 0.8 } else { 1.25 }, mx);
@@ -3338,7 +3349,7 @@ impl View {
             let _ = tx.send(crate::custom::export(&folder, &dir));
         });
         self.export_rx = Some(rx);
-        self.status = "packing the map...".into();
+        self.status = tr!("packing the map...").into();
     }
 
     /// Saves what changed before the set is packed. False when the save failed (the status
@@ -3352,7 +3363,7 @@ impl View {
         match self.save_file() {
             Ok(_) => true,
             Err(e) => {
-                self.status = format!("can't save: {e}");
+                self.status = tr!("can't save: {e}"; e);
                 false
             }
         }
@@ -3380,14 +3391,14 @@ impl View {
             .unwrap_or_default();
         if self.ed.path != was {
             self.renamed = Some((was, self.ed.path.clone()));
-            return Ok(format!("saved as {file}"));
+            return Ok(tr!("saved as {file}"; file));
         }
         let saved = match kept {
-            Some(why) => format!("saved {} ({why})", self.ed.path.display()),
-            None => format!("saved {}", self.ed.path.display()),
+            Some(why) => tr!("saved {} ({why})", self.ed.path.display(); why),
+            None => tr!("saved {}", self.ed.path.display()),
         };
         Ok(if others > 0 {
-            format!("{saved} and {others} other difficulties of the session")
+            tr!("{saved} and {others} other difficulties of the session"; saved, others)
         } else {
             saved
         })
@@ -3397,7 +3408,7 @@ impl View {
         let Some(rx) = &self.export_rx else { return };
         let got = match rx.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("the packing stopped unexpectedly".to_string()),
+            Err(_) => Err(tr!("the packing stopped unexpectedly").to_string()),
             Ok(got) => got,
         };
         self.export_rx = None;
@@ -3408,9 +3419,9 @@ impl View {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.show = Some(file);
-                format!("exported {name}")
+                tr!("exported {name}"; name)
             }
-            Err(e) => format!("can't export: {e}"),
+            Err(e) => tr!("can't export: {e}"; e),
         };
     }
 
@@ -3420,7 +3431,7 @@ impl View {
                 self.saves += 1;
                 said
             }
-            Err(e) => format!("can't save: {e}"),
+            Err(e) => tr!("can't save: {e}"; e),
         };
     }
 
@@ -3518,9 +3529,9 @@ impl View {
     fn copy_time(&mut self, ms: f64) {
         let stamp = time_stamp(ms);
         self.status = if crate::clipboard::set(&stamp) {
-            format!("copied {stamp}")
+            tr!("copied {stamp}"; stamp)
         } else {
-            "can't reach the clipboard".into()
+            tr!("can't reach the clipboard").into()
         };
     }
 
@@ -3535,7 +3546,7 @@ impl View {
         let stamp = time_stamp(first);
         self.copied_stamp = crate::clipboard::set(&stamp).then(|| stamp.clone());
         self.status = match self.copied_stamp {
-            Some(_) => format!("{verb} {n} ({stamp}on the clipboard)"),
+            Some(_) => tr!("{verb} {n} ({stamp}on the clipboard)"; verb, n, stamp),
             None => format!("{verb} {n}"),
         };
     }
@@ -3566,11 +3577,11 @@ impl View {
                 Some(ms) => {
                     self.ed.time = ms;
                     self.follow(true);
-                    self.status = format!("at {}", fmt_time(ms));
+                    self.status = tr!("at {}", fmt_time(ms));
                 }
                 None => {
                     self.status =
-                        "not a time: write it like 1:23.456, 01:23:456 or in ms (83456)".into()
+                        tr!("not a time: write it like 1:23.456, 01:23:456 or in ms (83456)").into()
                 }
             }
             return;
@@ -3587,34 +3598,34 @@ impl View {
         if let Field::Key(kf) = f {
             match text.trim().parse::<f64>() {
                 Ok(v) => self.key_typed(kf, v),
-                Err(_) => self.status = "not a number".into(),
+                Err(_) => self.status = tr!("not a number").into(),
             }
             return;
         }
         if let Field::Fx(cf) = f {
             match text.trim().parse::<f64>() {
                 Ok(v) => self.clip_set(cf, v),
-                Err(_) => self.status = "not a number".into(),
+                Err(_) => self.status = tr!("not a number").into(),
             }
             return;
         }
         if let Field::S(s) = f {
             match text.trim().parse::<f64>() {
                 Ok(v) => self.svt_set(s, v),
-                Err(_) => self.status = "not a number".into(),
+                Err(_) => self.status = tr!("not a number").into(),
             }
             return;
         }
         if f == Field::SvTimes {
             match text.trim().parse::<f64>() {
                 Ok(v) if v.is_finite() && v > 0.0 => self.multiply_sv(v),
-                Ok(_) => self.status = "the multiplier has to be above 0".into(),
-                Err(_) => self.status = "not a number".into(),
+                Ok(_) => self.status = tr!("the multiplier has to be above 0").into(),
+                Err(_) => self.status = tr!("not a number").into(),
             }
             return;
         }
         let Ok(v) = text.trim().parse::<f64>() else {
-            self.status = "not a number".into();
+            self.status = tr!("not a number").into();
             return;
         };
         let ids = self.edit_targets(f);
@@ -3692,7 +3703,7 @@ impl View {
             Btn::CopyTime => self.copy_time(self.ed.time),
             Btn::Resnap => {
                 let n = self.ed.resnap_selected();
-                self.status = format!("resnapped {n}");
+                self.status = tr!("resnapped {n}"; n);
                 self.mark_stale();
             }
             Btn::AddRed => {
@@ -3784,7 +3795,7 @@ impl View {
             Btn::S(a) => self.press_svt(a),
             Btn::GBase => {
                 self.ed.reset_base();
-                self.status = "base timing is now the current chart".into();
+                self.status = tr!("base timing is now the current chart").into();
             }
         }
     }
@@ -4035,11 +4046,11 @@ impl View {
             }
             if !self.fx_live.is_empty() {
                 self.fx_live.clear();
-                self.status = "live recording dropped".into();
+                self.status = tr!("live recording dropped").into();
                 return KeyResult::Handled;
             }
             if self.clip_mode() && self.fx_armed.take().is_some() {
-                self.status = "nothing to place".into();
+                self.status = tr!("nothing to place").into();
                 return KeyResult::Handled;
             }
             if self.sheet {
@@ -4054,7 +4065,7 @@ impl View {
             if matches!(self.mode, Mode::Compose | Mode::Gimmicks) && !self.ed.selection.is_empty()
             {
                 self.ed.select_none();
-                self.status = "selection cleared".into();
+                self.status = tr!("selection cleared").into();
                 return KeyResult::Handled;
             }
         }

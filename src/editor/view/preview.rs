@@ -10,9 +10,9 @@ impl View {
     /// Why the preview point can't change now, if it can't: a mapping session's ops carry Song
     /// setup's other keys only (`mapping::KEYS`), which older servers and games hold to.
     fn preview_locked(&self) -> Option<&'static str> {
-        self.collab
-            .is_some()
-            .then_some("the preview point can't change in a mapping session yet")
+        self.collab.is_some().then_some(tr!(
+            "the preview point can't change in a mapping session yet"
+        ))
     }
 
     /// Timing > Set preview point here.
@@ -22,12 +22,12 @@ impl View {
             return;
         }
         self.status = if self.ed.set_preview(Some(t)) {
-            format!(
+            tr!(
                 "preview point at {}: song select plays the song from here",
                 fmt_time(t.max(0.0).round())
             )
         } else {
-            "the preview point is already here".into()
+            tr!("the preview point is already here").into()
         };
     }
 
@@ -38,9 +38,9 @@ impl View {
             return;
         }
         self.status = if self.ed.set_preview(None) {
-            "no preview point: song select picks one".into()
+            tr!("no preview point: song select picks one").into()
         } else {
-            "no preview point set".into()
+            tr!("no preview point set").into()
         };
     }
 
@@ -52,19 +52,19 @@ impl View {
             y,
             small,
             rgba(DIM, 1.0),
-            "Preview point (where song select plays the song from)",
+            tr!("Preview point (where song select plays the song from)"),
         );
         let by = y + 9.0;
         let locked = self.preview_locked().is_some();
         let at = self.ed.preview_time();
         let mut buttons: Vec<(&str, Cmd)> = Vec::new();
         if !locked {
-            buttons.push(("Set to playhead", Cmd::PreviewHere));
+            buttons.push((tr!("Set to playhead"), Cmd::PreviewHere));
         }
         if at.is_some() {
-            buttons.push(("Go to", Cmd::PreviewJump));
+            buttons.push((tr!("Go to"), Cmd::PreviewJump));
             if !locked {
-                buttons.push(("Clear", Cmd::PreviewClear));
+                buttons.push((tr!("Clear"), Cmd::PreviewClear));
             }
         }
         let widths: Vec<f32> = buttons
@@ -84,12 +84,12 @@ impl View {
         let (text, colour) = match at {
             Some(t) => (fmt_time(t), PREVIEW_COL),
             None => (
-                "not set: song select picks a point itself".to_string(),
+                tr!("not set: song select picks a point itself").to_string(),
                 0x60607a,
             ),
         };
         let text = if locked {
-            format!("{text} (can't change in a mapping session)")
+            tr!("{text} (can't change in a mapping session)"; text)
         } else {
             text
         };

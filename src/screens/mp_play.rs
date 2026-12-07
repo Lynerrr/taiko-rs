@@ -141,7 +141,7 @@ impl Screen for MpPlay {
                     let shop = game.defense().is_some_and(|d| d.rules.shop);
                     let act = match (item, code) {
                         (Some(_), _) if !shop => {
-                            state.toast("the host turned the shop off".into());
+                            state.toast(tr!("the host turned the shop off").into());
                             None
                         }
                         (Some(item), _) if team.gold < item.price(&team) => {
@@ -156,11 +156,11 @@ impl Screen for MpPlay {
                         (Some(net::DefenseItem::DonTower | net::DefenseItem::KatTower), _)
                             if game.tower_active(t) =>
                         {
-                            state.toast("a tower is already up".into());
+                            state.toast(tr!("a tower is already up").into());
                             None
                         }
                         (Some(net::DefenseItem::Heal), _) if team.lives >= team.max => {
-                            state.toast("the team has all its lives".into());
+                            state.toast(tr!("the team has all its lives").into());
                             None
                         }
                         (Some(item), _) => {
@@ -203,7 +203,7 @@ impl Screen for MpPlay {
                         state.scene = MpResults::scene();
                     } else {
                         *quit_armed = Some(Instant::now());
-                        state.toast("press Esc again to forfeit".into());
+                        state.toast(tr!("press Esc again to forfeit").into());
                     }
                 }
                 _ => {}

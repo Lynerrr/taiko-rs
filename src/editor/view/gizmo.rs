@@ -107,18 +107,18 @@ impl View {
             c.rect(px - 0.5, py - 13.0, 1.0, 26.0, rgba(accent(), a * 0.8));
             let hint: &[&str] = if self.picked_layer().is_some() {
                 &[
-                    "drag: place it",
-                    "Shift: straight",
-                    "Alt: turn",
-                    "Ctrl: size",
+                    tr!("drag: place it"),
+                    tr!("Shift: straight"),
+                    tr!("Alt: turn"),
+                    tr!("Ctrl: size"),
                 ]
             } else {
                 &[
-                    "drag: move",
-                    "Shift: straight",
-                    "Alt: turn",
-                    "Ctrl: zoom",
-                    "(keys at the playhead)",
+                    tr!("drag: move"),
+                    tr!("Shift: straight"),
+                    tr!("Alt: turn"),
+                    tr!("Ctrl: zoom"),
+                    tr!("(keys at the playhead)"),
                 ]
             };
             draw_preview_hint(c, self.layout.preview, hint);
@@ -153,7 +153,7 @@ impl View {
             let (x, y) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
             c.rect(x - 0.6, y - 0.6, 1.2, 1.2, rgba(0xffffff, 0.45));
         }
-        for (p, label, lit) in [(&from, "start", !end), (&to, "end", end)] {
+        for (p, label, lit) in [(&from, tr!("start"), !end), (&to, tr!("end"), end)] {
             let (x, y) = at(p);
             let (w, h) = size(p);
             let colour = if lit { accent() } else { 0xffffff };
@@ -302,7 +302,7 @@ impl View {
             y + (h - 5.5) / 2.0,
             5.5,
             rgba(0x6a6a80, 1.0),
-            "MOTION",
+            tr!("MOTION"),
         );
         let cy = y + h / 2.0;
         for t in self.motion_keys() {
