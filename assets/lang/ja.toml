@@ -87,6 +87,7 @@
 "Tap the tempo  [T]" = "テンポをタップ  [T]"
 "The Last Man in {hours}h {minutes}m" = "The Last Man まで {hours}時間{minutes}分"
 "The Last Man in {minutes}m" = "The Last Man まで {minutes}分"
+"The Last Man is in progress" = "The Last Man 進行中"
 "The Last Man is on: join it from Multiplayer" = "The Last Man 開催中: マルチから参加"
 "The Last Man is open" = "The Last Man が始まりました"
 "The tempo and the first beat are found for you, and you can time it by ear" = "テンポと最初の拍を自動検出し、耳で微調整できます"

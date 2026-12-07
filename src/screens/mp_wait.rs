@@ -217,7 +217,7 @@ impl Screen for MpWait {
             if let Some(t) = self.from {
                 game.start_from(t, sound(&state.audio), state.play_offset);
             }
-            game.set_record(self.event.is_none());
+            game.set_record(true);
             let defense_match = self.defense || defense.is_some();
             let eligible = self.event.is_none()
                 && !self.gone

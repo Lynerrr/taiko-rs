@@ -307,6 +307,17 @@ impl Screen for MpPlay {
                 finished = done || health.lives == 0;
                 event.report(game, finished, false);
                 event.flush_report(&room.client, now);
+                if room.last_live.elapsed() >= Duration::from_millis(100) {
+                    room.last_live = now;
+                    if game.inputs().len() > room.inputs_sent {
+                        let inputs = game.inputs()[room.inputs_sent..].to_vec();
+                        room.inputs_sent = game.inputs().len();
+                        room.client.send(net::ClientMsg::Inputs {
+                            inputs,
+                            anti_mash: true,
+                        });
+                    }
+                }
             }
             if finished {
                 state.stop_audio();
