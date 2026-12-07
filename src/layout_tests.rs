@@ -2882,6 +2882,7 @@ fn audit_client_screens_translations_layout() {
         s.scene_since = Instant::now() - Duration::from_secs(5);
         s.toast = None;
         s.build_frame(&mut c, Instant::now(), w);
+        s.select.set_cursor(0);
         s.build_frame(&mut c, Instant::now() + Duration::from_millis(16), w);
         c
     };
