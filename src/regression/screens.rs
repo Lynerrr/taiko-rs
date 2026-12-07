@@ -125,6 +125,13 @@ fn main_menu_counts_down_to_the_last_man_and_opens_multiplayer() {
     assert_snapshot("screen-main-menu-last-man", &shown);
     s.event_clock = Some(1_797_087_600 + 45 * 60);
     assert!(!shot(&mut s, &mut now).contains("The Last Man"));
+    s.event_clock = Some(1_797_087_600 + 15 * 60);
+    let underway = shot(&mut s, &mut now);
+    assert!(
+        underway.contains("The Last Man is in progress"),
+        "{underway}"
+    );
+    assert!(underway.contains("IN PROGRESS"), "{underway}");
     s.event_clock = Some(1_797_087_600 + 60);
     assert!(shot(&mut s, &mut now).contains("The Last Man is on"));
     s.click(crate::hit::Hit::LastManBanner, None);
