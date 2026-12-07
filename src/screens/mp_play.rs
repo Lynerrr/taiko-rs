@@ -113,6 +113,10 @@ impl Screen for MpPlay {
                         state.toast(tr!("press Esc again to forfeit").into());
                     }
                     KeyCode::KeyO => state.apply_live_offset(),
+                    KeyCode::Tab => {
+                        let label = event.cycle_overlay();
+                        state.toast(label.into());
+                    }
                     _ => {}
                 }
                 return;
@@ -276,6 +280,10 @@ impl Screen for MpPlay {
             .as_ref()
             .and_then(|room| room.last_man.as_ref())
             .map_or(0.0, |event| event.hp_flash(now));
+        game.view.event_hit_delta = mp
+            .as_ref()
+            .and_then(|room| room.last_man.as_ref())
+            .and_then(|event| event.hit_delta(now));
         game.draw_hud_with_intro(canvas, touch_controls);
         if event_game {
             let mut finished = false;
@@ -284,7 +292,18 @@ impl Screen for MpPlay {
                 && let Some(health) = game.event_health()
             {
                 let hp = (game.hp() * f64::from(taiko_proto::last_man::FULL_HP)).round() as u16;
-                last_man::draw_play(canvas, event, room.client.id, Some((hp, health.lives)), now);
+                event.tick_visuals(canvas.dt_ms, room.client.id, Some((hp, health.lives)));
+                if !hidden.has(hud::Part::Scoreboard) && event.overlay_visible() {
+                    game.placed_from(canvas, hud::Part::Scoreboard, [12.0, 276.0], |c| {
+                        last_man::draw_play(
+                            c,
+                            event,
+                            room.client.id,
+                            Some((hp, health.lives)),
+                            now,
+                        );
+                    });
+                }
                 finished = done || health.lives == 0;
                 event.report(game, finished, false);
                 event.flush_report(&room.client, now);

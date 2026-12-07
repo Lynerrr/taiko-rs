@@ -558,6 +558,12 @@ pub struct EventHealth {
     pub streak_hits: u32,
 }
 
+impl EventHealth {
+    pub fn combo_step(self) -> u32 {
+        self.rules.combo_step
+    }
+}
+
 pub struct Game {
     /// Random's configured colouring, kept with the replay so it plays back the same;
     /// 0 is the one per map from before seeds.

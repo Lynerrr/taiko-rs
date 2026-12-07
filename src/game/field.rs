@@ -58,6 +58,7 @@ pub struct View {
     /// Draw the HP bar (not in calibration).
     pub show_hp: bool,
     pub event_hp_flash: f32,
+    pub event_hit_delta: Option<(u8, f32)>,
     /// Show the live offset suggestion under the hit error meter.
     pub show_offset_hint: bool,
     /// The key that applies it, if it has one.
@@ -135,6 +136,7 @@ impl View {
             visible: Vec::new(),
             show_hp: true,
             event_hp_flash: 0.0,
+            event_hit_delta: None,
             show_offset_hint: false,
             offset_key: None,
             kiai_effects: true,
