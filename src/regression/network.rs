@@ -6224,6 +6224,26 @@ fn the_last_man_play_overlay_cycles_with_tab_and_respects_scoreboard_hud() {
 }
 
 #[test]
+fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
+    let (mut s, mut now, room) = ghost_lobby(true);
+    s.mp.as_mut().unwrap().have_map = true;
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2 && mp.last_man.as_ref().unwrap().snapshot.round == 6
+        })
+    }));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Watch live  (W)"));
+
+    press(&mut s, KeyCode::KeyW, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Spectate(true)
+    )));
+}
+
+#[test]
 fn a_last_man_ghost_on_an_older_server_gets_no_strikes_or_votes() {
     let (mut s, mut now, room) = ghost_lobby(false);
     room.send(&ServerMsg::LastManState(ghost_snapshot(false)));

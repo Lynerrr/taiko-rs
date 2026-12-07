@@ -1867,6 +1867,7 @@
 "The BPM of the red line. \"base\" keeps the map's own." = "The BPM of the red line. \"base\" keeps the map's own."
 "The Last Man in {hours}h {minutes}m" = "The Last Man in {hours}h {minutes}m"
 "The Last Man in {minutes}m" = "The Last Man in {minutes}m"
+"The Last Man is in progress" = "The Last Man is in progress"
 "The Last Man is on: join it from Multiplayer" = "The Last Man is on: join it from Multiplayer"
 "The Last Man is open" = "The Last Man is open"
 "The animated intro when taiko.rs starts (any key or click skips it)." = "The animated intro when taiko.rs starts (any key or click skips it)."

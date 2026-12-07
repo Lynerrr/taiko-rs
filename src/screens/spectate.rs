@@ -146,6 +146,12 @@ impl Screen for Spectate {
             KeyCode::KeyA | KeyCode::Tab if !repeat => {
                 v.focus = if v.focus.is_some() { None } else { Some(0) }
             }
+            KeyCode::KeyS if !repeat => {
+                if let Some((id, _)) = v.focus.and_then(|k| v.games.get(k)) {
+                    let target = *id;
+                    state.last_man_strike(target);
+                }
+            }
             KeyCode::Escape if !repeat => {
                 if let Some(s) = &state.mp {
                     s.client.send(net::ClientMsg::Spectate(false));
@@ -173,13 +179,28 @@ impl Screen for Spectate {
             None => {}
             Some(None) => next = Some(Lobby::scene()),
         }
+        if state
+            .mp
+            .as_ref()
+            .and_then(|s| s.last_man.as_ref())
+            .is_some_and(|event| event.snapshot.finished)
+        {
+            if let Some(a) = &state.audio {
+                a.stop();
+            }
+            return Some(Lobby::scene());
+        }
         if v.ended
             .is_some_and(|t| frame.now >= t + SPECTATE_DELAY + Duration::from_millis(500))
         {
             if let Some(a) = &state.audio {
                 a.stop();
             }
-            next = Some(MpResults::scene());
+            next = Some(if state.mp.as_ref().is_some_and(|s| s.last_man.is_some()) {
+                Lobby::scene()
+            } else {
+                MpResults::scene()
+            });
         }
         // Start once the map is ready and the delay has passed: the music where the
         // players were SPECTATE_DELAY ago, every player's game snapping to it.
@@ -297,6 +318,19 @@ impl Screen for Spectate {
                     rgba(0x9a9ab0, 1.0),
                     "Left/Right: other player   A: everyone   Esc: leave",
                 );
+                if let Some(s) = &state.mp
+                    && let Some(event) = &s.last_man
+                {
+                    let watched = v.games.get(k).map(|(id, _)| *id);
+                    crate::last_man::draw_spectate_bar(
+                        canvas,
+                        s,
+                        event,
+                        watched,
+                        state.last_man_ghosts,
+                        frame.now,
+                    );
+                }
             }
             _ if !v.games.is_empty() => {
                 let dt = v.zones_at.map_or(0.0, |at| {

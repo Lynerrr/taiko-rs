@@ -804,6 +804,7 @@
 "Tempo of the calibration click track. Pick one close to the maps you play." = "校准节拍器的速度。请选择接近常玩谱面的速度。"
 "The Last Man in {hours}h {minutes}m" = "The Last Man 还有 {hours} 小时 {minutes} 分钟"
 "The Last Man in {minutes}m" = "The Last Man 还有 {minutes} 分钟"
+"The Last Man is in progress" = "The Last Man 进行中"
 "The Last Man is on: join it from Multiplayer" = "The Last Man 进行中：从多人游戏加入"
 "The Last Man is open" = "The Last Man 已开放"
 "The animated intro when taiko.rs starts (any key or click skips it)." = "taiko.rs 启动时播放的动画片头（按任意键或点击可跳过）。"

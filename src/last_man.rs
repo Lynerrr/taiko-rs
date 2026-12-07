@@ -29,8 +29,10 @@ pub(crate) const OPEN_COLOUR: u32 = 0xffcf76;
 /// starts on a Thursday).
 const WEEKLY_START: u64 = 2 * 86_400 + 15 * 3_600;
 const WEEK: u64 = 7 * 86_400;
-/// How long before the start the main menu counts down, and how long after it says it's on.
+/// How long before the start the main menu counts down, how long the lobby stays open for joins,
+/// and how long the banner shows the event as in progress.
 const COUNTDOWN_LEAD: u64 = 86_400;
+const LOBBY_OPEN_FOR: u64 = 10 * 60;
 const LIVE_FOR: u64 = 45 * 60;
 
 static BANNER_EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -172,7 +174,10 @@ const ICON_PRECISION: Icon = [
 pub(crate) enum Countdown {
     /// Seconds to the start.
     Starts(u64),
+    /// First 10 minutes after start: lobby open for players to join Round 1.
     Live,
+    /// Rounds already underway: latecomers cannot join the roster.
+    InProgress,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,8 +192,11 @@ pub(crate) enum PlayOverlay {
 /// and the event's first 45 minutes.
 pub(crate) fn countdown(unix: u64) -> Option<Countdown> {
     let since = (unix + WEEK - WEEKLY_START) % WEEK;
-    if since < LIVE_FOR {
+    if since < LOBBY_OPEN_FOR {
         return Some(Countdown::Live);
+    }
+    if since < LIVE_FOR {
+        return Some(Countdown::InProgress);
     }
     let left = WEEK - since;
     (left <= COUNTDOWN_LEAD).then_some(Countdown::Starts(left))
@@ -197,6 +205,7 @@ pub(crate) fn countdown(unix: u64) -> Option<Countdown> {
 pub(crate) fn countdown_text(countdown: Countdown) -> String {
     match countdown {
         Countdown::Live => tr!("The Last Man is on: join it from Multiplayer").to_string(),
+        Countdown::InProgress => tr!("The Last Man is in progress").to_string(),
         Countdown::Starts(left) => {
             let minutes = left.div_ceil(60);
             let (hours, minutes) = (minutes / 60, minutes % 60);
@@ -213,12 +222,25 @@ pub(crate) fn countdown_text(countdown: Countdown) -> String {
 pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
     let text = countdown_text(countdown);
     let live = matches!(countdown, Countdown::Live);
+    let in_progress = matches!(countdown, Countdown::InProgress);
     let animate = render::animations();
     let pulse = style::pulse();
     let kiai = style::kiai();
 
-    let badge = if live { "LIVE NOW" } else { "WEEKLY EVENT" };
-    let action = if live { "JOIN >" } else { "SAT 15:00 UTC" };
+    let badge = if live {
+        "LOBBY OPEN"
+    } else if in_progress {
+        "IN PROGRESS"
+    } else {
+        "WEEKLY EVENT"
+    };
+    let action = if live {
+        "JOIN >"
+    } else if in_progress {
+        "VIEW >"
+    } else {
+        "SAT 15:00 UTC"
+    };
     let text_size = 8.0;
     let badge_size = 6.0;
     let text_w = Canvas::text_width(text_size, &text);
@@ -232,7 +254,13 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
     let [x, y] = [(c.width - width) / 2.0, 18.0];
     let hover = c.hovered(x, y, width, height);
 
-    let accent = if live { RED } else { OPEN_COLOUR };
+    let accent = if live {
+        RED
+    } else if in_progress {
+        GHOST
+    } else {
+        OPEN_COLOUR
+    };
     let fill_col = if hover { 0x241d29 } else { style::tone::PANEL };
     let edge_alpha = if hover {
         1.0
@@ -296,7 +324,16 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
         [tile_x, tile_y],
         [tile_s, tile_s],
         style::radius::SMALL,
-        rgba(if live { 0x351822 } else { 0x2b2218 }, 0.95),
+        rgba(
+            if live {
+                0x351822
+            } else if in_progress {
+                0x221b33
+            } else {
+                0x2b2218
+            },
+            0.95,
+        ),
         rgba(accent, 0.45),
         1.0,
     );
@@ -333,7 +370,13 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
         );
         c.text(tx + 8.0, top_y, badge_size, rgba(RED, 1.0), badge);
     } else {
-        c.text(tx, top_y, badge_size, rgba(OPEN_COLOUR, 0.82), badge);
+        c.text(
+            tx,
+            top_y,
+            badge_size,
+            rgba(if in_progress { GHOST } else { OPEN_COLOUR }, 0.88),
+            badge,
+        );
     }
     c.text_right(
         x + width - right_pad,
@@ -648,6 +691,10 @@ impl State {
     }
 
     pub(crate) fn last_man_stop(&mut self, round: u8) {
+        if self.scene.screen_is::<crate::screens::spectate::Spectate>() {
+            self.stop_audio();
+            self.scene = Lobby::scene();
+        }
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
         };
@@ -1322,6 +1369,138 @@ pub(crate) fn draw_waiting(
     }
 }
 
+/// Whether the local player can spectate the round currently in progress.
+pub(crate) fn can_watch(room: &multiplayer::Session, event: &Session) -> bool {
+    round_live(room)
+        && !event.snapshot.finished
+        && (event.ghost(room.client.id) || room.me().is_some_and(|p| p.spectator))
+}
+
+/// Compact ghost control bar drawn at the bottom of the `Spectate` screen during a Last Man round:
+/// shows round/alive status, lets a ghost strike the currently watched player, and vote for the
+/// next round's twist without leaving spectate.
+pub(crate) fn draw_spectate_bar(
+    c: &mut Canvas,
+    room: &multiplayer::Session,
+    event: &Session,
+    watched_id: Option<u32>,
+    ghosts: bool,
+    now: Instant,
+) {
+    let snapshot = &event.snapshot;
+    let me = room.client.id;
+    let is_ghost = ghosts && event.ghost(me);
+    let can_strike = is_ghost
+        && event.can_strike(me, true)
+        && watched_id.is_some_and(|id| {
+            Some(id) != me
+                && snapshot
+                    .players
+                    .iter()
+                    .any(|p| p.id == id && p.eliminated.is_none())
+        });
+    let show_votes = is_ghost && !snapshot.twists.is_empty();
+
+    let bar_w = (c.width - 40.0).clamp(320.0, 620.0);
+    let bar_h = 30.0;
+    let x = (c.width - bar_w) / 2.0;
+    let y = 432.0;
+
+    c.round_rect(
+        [x, y],
+        [bar_w, bar_h],
+        style::radius::PANEL,
+        rgba(style::PANEL_COLD, 0.88),
+        rgba(if is_ghost { GHOST } else { style::tone::EDGE }, 0.65),
+        1.0,
+    );
+
+    let (alive, total) = alive_count(snapshot);
+    let mut cx = x + 10.0;
+    let py = y + 7.5;
+    let round_str = format!("R{}/{}", snapshot.round, snapshot.rounds);
+    cx += draw_status_pill(c, cx, py, &round_str, OPEN_COLOUR, None) + 5.0;
+    let alive_str = format!("{alive}/{total}");
+    cx += draw_status_pill(c, cx, py, &alive_str, GREEN, None) + 8.0;
+
+    if let Some(hit) = event.cue(now) {
+        let (text, ink) = hit_cue_text(snapshot, hit);
+        c.text(
+            cx,
+            y + 11.5,
+            7.0,
+            rgba(ink, 1.0),
+            &Canvas::fit(7.0, 150.0, &text),
+        );
+    } else if can_strike && let Some(target_id) = watched_id {
+        let label = "STRIKE  (S)";
+        let bw = Canvas::text_width(7.0, label) + 26.0;
+        let bh = 18.0;
+        let by = y + 6.0;
+        let hover = c.hovered(cx, by, bw, bh);
+        c.round_rect(
+            [cx, by],
+            [bw, bh],
+            style::radius::CONTROL,
+            rgba(if hover { 0x452460 } else { 0x2f1c45 }, 0.96),
+            rgba(GHOST, if hover { 1.0 } else { 0.85 }),
+            1.25,
+        );
+        style::icon(c, &ICON_TARGET, [cx + 10.0, by + bh / 2.0], 9.0, GHOST, 1.0);
+        c.text(
+            cx + 18.0,
+            by + 5.5,
+            7.0,
+            rgba(style::ink::PRIMARY, 1.0),
+            label,
+        );
+        c.hit(cx, by, bw, bh, Hit::LastManStrike(target_id));
+    } else if is_ghost {
+        c.text(cx, y + 11.5, 6.5, rgba(GHOST, 0.8), "Ghost mode");
+    }
+
+    if show_votes {
+        let round = snapshot.round;
+        let mut rx = x + bar_w - 8.0;
+        for (index, &twist) in snapshot.twists.iter().enumerate().rev() {
+            let chosen = event.voted == Some((round, twist));
+            let (_, col, _) = twist_meta(twist);
+            let name = twist_name(twist);
+            let tw = Canvas::text_width(6.5, name) + 14.0;
+            let th = 18.0;
+            let tx = rx - tw;
+            let ty = y + 6.0;
+            let hover = c.hovered(tx, ty, tw, th);
+            c.round_rect(
+                [tx, ty],
+                [tw, th],
+                style::radius::CONTROL,
+                rgba(
+                    if chosen {
+                        0x2a2140
+                    } else if hover {
+                        style::tone::CONTROL_HOVER
+                    } else {
+                        style::tone::CONTROL
+                    },
+                    0.95,
+                ),
+                rgba(if chosen { col } else { style::tone::EDGE }, 0.9),
+                if chosen { 1.25 } else { 1.0 },
+            );
+            c.text_centered(
+                tx + tw / 2.0,
+                ty + 5.5,
+                6.5,
+                rgba(if chosen { style::ink::PRIMARY } else { col }, 1.0),
+                name,
+            );
+            c.hit(tx, ty, tw, th, Hit::LastManVote(index));
+            rx = tx - 5.0;
+        }
+    }
+}
+
 pub(crate) fn draw_lobby(
     c: &mut Canvas,
     room: &multiplayer::Session,
@@ -1374,7 +1553,7 @@ pub(crate) fn draw_lobby(
     // Map / download bar cleanly docked below the board & chat.
     let strip_y = top + total_h + 6.0;
     let strip_h = 24.0;
-    if let Some((status, progress)) = downloading {
+    if let Some((ref status, progress)) = downloading {
         style::surface(
             c,
             [12.0, strip_y, w - 24.0, strip_h],
@@ -1386,7 +1565,7 @@ pub(crate) fn draw_lobby(
             strip_y + 4.0,
             6.5,
             rgba(style::ink::SECONDARY, 1.0),
-            &Canvas::fit(6.5, w - 44.0, &status),
+            &Canvas::fit(6.5, w - 44.0, status),
         );
         multiplayer::draw_fetch_bar(c, 20.0, strip_y + 14.0, (w - 44.0).min(280.0), progress);
     } else if let Some(map) = &room.map
@@ -1432,6 +1611,26 @@ pub(crate) fn draw_lobby(
                 leave,
             ],
         );
+    } else if can_watch(room, event) {
+        if room.have_map {
+            c.button_row(
+                btn_y,
+                &[
+                    ("Watch live  (W)", Hit::Key(crate::KeyCode::KeyW), true),
+                    leave,
+                ],
+            );
+        } else if room.map.is_some() && downloading.is_none() {
+            c.button_row(
+                btn_y,
+                &[
+                    ("Download map  (D)", Hit::Key(crate::KeyCode::KeyD), false),
+                    leave,
+                ],
+            );
+        } else {
+            c.button_row(btn_y, &[leave]);
+        }
     } else {
         c.button_row(btn_y, &[leave]);
     }
@@ -2192,7 +2391,9 @@ mod tests {
         assert_eq!(countdown(START - 86_400), Some(Countdown::Starts(86_400)));
         assert_eq!(countdown(START - 8_040), Some(Countdown::Starts(8_040)));
         assert_eq!(countdown(START), Some(Countdown::Live));
-        assert_eq!(countdown(START + 45 * 60 - 1), Some(Countdown::Live));
+        assert_eq!(countdown(START + 10 * 60 - 1), Some(Countdown::Live));
+        assert_eq!(countdown(START + 10 * 60), Some(Countdown::InProgress));
+        assert_eq!(countdown(START + 45 * 60 - 1), Some(Countdown::InProgress));
         assert_eq!(countdown(START + 45 * 60), None);
         assert_eq!(
             countdown(START + 7 * 86_400 - 60),
