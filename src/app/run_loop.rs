@@ -1395,6 +1395,7 @@ impl State {
             submit_keys: false,
             tja_boards: false,
             journey_supported: false,
+            wanted_charts: wanted_charts::WantedChartsSync::default(),
             play_marks: false,
             play_mark: None,
             pp_prepared: Job::idle(),

@@ -286,6 +286,18 @@ pub enum Request {
         #[serde(default)]
         preview_secs: f64,
     },
+    /// Asks the server for recent ranked/loved osu!taiko `(set_id, md5)` pairs missing from the
+    /// Journey chart pool (`Reply::WantedCharts`).
+    WantedCharts {
+        token: String,
+    },
+    /// Uploads a local `.osu` chart file (base64-encoded raw bytes) matching a wanted MD5
+    /// (`Reply::ChartAccepted`).
+    ContributeChart {
+        token: String,
+        md5: String,
+        osu_b64: String,
+    },
 }
 
 /// A crash, as the game sends it in: the build and system, and the report (the panic or the
@@ -1413,6 +1425,10 @@ pub const TJA_BOARDS_FEATURE: &str = "tja-boards/1";
 /// Listed in `Reply::Account::features` when the server serves Journey v1 playlists.
 pub const JOURNEY_FEATURE: &str = "journey/1";
 
+/// Listed in `Reply::Account::features` when the server accepts background `.osu` chart
+/// contributions (`Request::WantedCharts` / `Request::ContributeChart`).
+pub const WANTED_CHARTS_FEATURE: &str = "wanted-charts/1";
+
 /// Listed in `Reply::Account::features` when the server takes `Request::PlayMark` as a solo
 /// play starts, and its answer back with the play's score.
 pub const PLAY_MARK_FEATURE: &str = "play-mark/1";
@@ -1547,6 +1563,10 @@ pub enum Reply {
     },
     /// Recommended next maps for a Journey v1 session.
     Journey(JourneyBatch),
+    /// Recent ranked/loved osu!taiko `(set_id, md5)` pairs the server is missing.
+    WantedCharts(Vec<(u32, String)>),
+    /// A contributed `.osu` chart was accepted (or already known).
+    ChartAccepted,
     LoggedOut,
     Rooms(Vec<RoomInfo>),
     /// In the room: from here on this connection speaks the room protocol. Send Hello with
