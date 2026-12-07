@@ -2873,6 +2873,7 @@ fn the_results_fit_on_one_screen_at_every_width_and_on_a_phone() {
 fn audit_client_screens_translations_layout() {
     use crate::lang::{self, Lang};
     let build = |s: &mut State, lang: Lang, w: f32| -> Canvas {
+        s.play_when_scanned = false;
         s.cfg.language = lang;
         lang::set(lang);
         let mut c = Canvas {
