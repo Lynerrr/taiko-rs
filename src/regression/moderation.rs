@@ -511,6 +511,7 @@ fn panel_actions_ask_first_and_the_question_blocks_whats_behind_it() {
         locked: false,
         slots: 16,
         defense: false,
+        last_man: false,
     });
     s.social.set_overview(o, false);
     select_player(&mut s, "bob");
