@@ -17,6 +17,10 @@ fn lang_tables() {
             .file_stem()
             .and_then(|s| s.to_str())
             .expect("a language code");
+        // English is the source template for Weblate; inline tr! strings are already English.
+        if code == "en" {
+            continue;
+        }
         let android = path
             .with_file_name("android")
             .join(path.file_name().unwrap());
