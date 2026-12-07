@@ -6069,8 +6069,9 @@ fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(event_text.contains("Kuro"));
+        assert!(event_text.contains("Maeko"));
         assert!(event_text.contains("> Rin"));
+        assert!(!event_text.contains("Kuro"));
         assert_eq!(event_text.matches("> ").count(), 1);
         writeln!(audit, "{event_text}").unwrap();
     }
@@ -6141,7 +6142,9 @@ fn a_last_man_ghost_strikes_an_alive_player_and_votes_for_the_next_twist() {
     }));
     let c = frame(&mut s, now);
     assert!(shows(&c, "click a player to strike"));
-    assert!(shows(&c, "The Last Man  ·  6/10  ·  Sprint"));
+    assert!(shows(&c, "The Last Man"));
+    assert!(shows(&c, "R6/10"));
+    assert!(shows(&c, "Sprint"));
     // Alive players only, never ourselves.
     assert_eq!(strike_targets(&c), [1, 3, 4, 5]);
     assert_snapshot("last-man-ghost", &screen(&c, &["fps"]));
@@ -6178,6 +6181,46 @@ fn a_last_man_ghost_strikes_an_alive_player_and_votes_for_the_next_twist() {
     let c = frame(&mut s, now);
     assert!(strike_targets(&c).is_empty());
     assert!(shows(&c, "you strike once in each round"));
+}
+
+#[test]
+fn the_last_man_play_overlay_cycles_with_tab_and_respects_scoreboard_hud() {
+    let songs = Songs::new("last-man-tab", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8200));
+
+    // Compact mode (default): shows neighbors around Rin, hides distant eliminated Kuro.
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "R6/10"));
+    assert!(shows(&c, "> Rin"));
+    assert!(!shows(&c, "Kuro"));
+
+    // Tab -> Minimal: keeps round/alive pill, drops individual rows.
+    press(&mut s, KeyCode::Tab, now);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "R6/10"));
+    assert!(!shows(&c, "> Rin"));
+
+    // Tab -> Hidden: hides the overlay completely.
+    press(&mut s, KeyCode::Tab, now);
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "R6/10"));
+    assert!(!shows(&c, "> Rin"));
+
+    // Tab -> Compact again.
+    press(&mut s, KeyCode::Tab, now);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "R6/10"));
+    assert!(shows(&c, "> Rin"));
+
+    // Shift+Tab (interface hidden) hides the overlay via Part::Scoreboard.
+    s.cfg.interface_hidden = true;
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "R6/10"));
+    assert!(!shows(&c, "> Rin"));
 }
 
 #[test]

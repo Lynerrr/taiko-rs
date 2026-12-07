@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use taiko_proto::last_man::{
@@ -5,16 +7,24 @@ use taiko_proto::last_man::{
 };
 
 use crate::hit::{Canvas, Hit};
+use crate::render::{self, rgba};
 use crate::screens::{lobby::Lobby, mp_wait::MpWait};
-use crate::{Game, State, multiplayer, net, render::rgba};
+use crate::style::{self, Icon};
+use crate::{Game, State, multiplayer, net};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(220);
 const HIT_TIME: Duration = Duration::from_millis(1100);
+const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
+
 const RED: u32 = 0xff5575;
+const AMBER: u32 = 0xf5a95c;
 const GREEN: u32 = 0x6fe0a0;
 const LOCAL_NAME: u32 = 0xa3e8ff;
 const GHOST: u32 = 0xb59cff;
+const SILVER: u32 = 0xd6dceb;
+const BRONZE: u32 = 0xd99b66;
 pub(crate) const OPEN_COLOUR: u32 = 0xffcf76;
+
 /// Saturday 15:00 UTC, when the event starts every week, in seconds into a Unix week (which
 /// starts on a Thursday).
 const WEEKLY_START: u64 = 2 * 86_400 + 15 * 3_600;
@@ -23,11 +33,154 @@ const WEEK: u64 = 7 * 86_400;
 const COUNTDOWN_LEAD: u64 = 86_400;
 const LIVE_FOR: u64 = 45 * 60;
 
+static BANNER_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+const ICON_CROWN: Icon = [
+    "................",
+    "................",
+    ".......##.......",
+    "..#...####...#..",
+    ".##...####...##.",
+    ".###..####..###.",
+    ".####.####.####.",
+    ".##############.",
+    ".##############.",
+    "..############..",
+    "..############..",
+    "..############..",
+    "................",
+    "..############..",
+    "..############..",
+    "................",
+];
+
+const ICON_HEART: Icon = [
+    "................",
+    "................",
+    "..####....####..",
+    ".######..######.",
+    "################",
+    "################",
+    "################",
+    "################",
+    ".##############.",
+    "..############..",
+    "...##########...",
+    "....########....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
+    "................",
+];
+
+const ICON_GHOST: Icon = [
+    "................",
+    ".....######.....",
+    "...##########...",
+    "..############..",
+    "..############..",
+    ".##############.",
+    ".###..####..###.",
+    ".###..####..###.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".###..####..###.",
+    ".##....##....##.",
+    "................",
+];
+
+const ICON_TARGET: Icon = [
+    ".......##.......",
+    ".......##.......",
+    "....########....",
+    "...###.##.###...",
+    "..##...##...##..",
+    "..##........##..",
+    ".##..........##.",
+    "#####..##..#####",
+    "#####..##..#####",
+    ".##..........##.",
+    "..##........##..",
+    "..##...##...##..",
+    "...###.##.###...",
+    "....########....",
+    ".......##.......",
+    ".......##.......",
+];
+
+const ICON_HIDDEN: Icon = [
+    ".............##.",
+    "............##..",
+    ".....######.##..",
+    "...#########....",
+    "..#####.###.##..",
+    ".####..##..####.",
+    "###...##.....###",
+    "###..##......###",
+    ".###.##....####.",
+    "..####....####..",
+    "...##.#######...",
+    "..##..######....",
+    ".##.............",
+    "##..............",
+    "................",
+    "................",
+];
+
+const ICON_SPRINT: Icon = [
+    "........####....",
+    ".......####.....",
+    "......####......",
+    ".....####.......",
+    "....####........",
+    "...###########..",
+    "..############..",
+    "..###########...",
+    ".......####.....",
+    "......####......",
+    ".....####.......",
+    "....####........",
+    "...####.........",
+    "..####..........",
+    "..##............",
+    "................",
+];
+
+const ICON_PRECISION: Icon = [
+    ".......##.......",
+    "......####......",
+    ".....######.....",
+    "....###..###....",
+    "...###....###...",
+    "..###..##..###..",
+    ".###..####..###.",
+    "###..######..###",
+    "###..######..###",
+    ".###..####..###.",
+    "..###..##..###..",
+    "...###....###...",
+    "....###..###....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Countdown {
     /// Seconds to the start.
     Starts(u64),
     Live,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PlayOverlay {
+    #[default]
+    Compact,
+    Minimal,
+    Hidden,
 }
 
 /// The main menu's countdown at `unix` seconds (UTC): none outside the day before the start
@@ -56,28 +209,171 @@ pub(crate) fn countdown_text(countdown: Countdown) -> String {
     }
 }
 
-/// The countdown at the top of the main menu; a click opens Multiplayer.
+/// The countdown card at the top of the main menu; a click opens Multiplayer.
 pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
     let text = countdown_text(countdown);
-    let size = 8.0;
-    let width = Canvas::text_width(size, &text) + 24.0;
-    let [x, y, height] = [(c.width - width) / 2.0, 24.0, 18.0];
+    let live = matches!(countdown, Countdown::Live);
+    let animate = render::animations();
+    let pulse = style::pulse();
+    let kiai = style::kiai();
+
+    let badge = if live { "LIVE NOW" } else { "WEEKLY EVENT" };
+    let action = if live { "JOIN >" } else { "SAT 15:00 UTC" };
+    let text_size = 8.0;
+    let badge_size = 6.0;
+    let text_w = Canvas::text_width(text_size, &text);
+    let top_w =
+        Canvas::text_width(badge_size, badge) + Canvas::text_width(badge_size, action) + 24.0;
+    let icon_pad = 36.0;
+    let right_pad = 14.0;
+    let width =
+        (text_w.max(top_w) + icon_pad + right_pad).clamp(224.0, (c.width - 300.0).max(224.0));
+    let height = 34.0;
+    let [x, y] = [(c.width - width) / 2.0, 18.0];
     let hover = c.hovered(x, y, width, height);
+
+    let accent = if live { RED } else { OPEN_COLOUR };
+    let fill_col = if hover { 0x241d29 } else { style::tone::PANEL };
+    let edge_alpha = if hover {
+        1.0
+    } else if live {
+        0.78 + 0.22 * pulse
+    } else {
+        0.55 + 0.25 * pulse
+    };
+
     c.round_rect(
         [x, y],
         [width, height],
-        5.0,
-        rgba(0x2b1a17, if hover { 1.0 } else { 0.9 }),
-        rgba(OPEN_COLOUR, if hover { 1.0 } else { 0.75 }),
+        style::radius::PANEL,
+        rgba(fill_col, 0.95),
+        rgba(accent, edge_alpha),
+        if hover { 1.5 } else { 1.0 },
+    );
+
+    // Subtle sweeping sheen across the card while the event is live.
+    if live && animate {
+        let now = render::frame_now();
+        let epoch = *BANNER_EPOCH.get_or_init(|| now);
+        let cycle = 3.2;
+        let phase = (now.saturating_duration_since(epoch).as_secs_f32() % cycle) / 0.85;
+        if phase < 1.0 {
+            let band = 48.0;
+            let mid = x - band + phase * (width + band * 2.0);
+            let start = c.shapes.len();
+            const STEPS: usize = 6;
+            let step = band / STEPS as f32;
+            for k in 0..STEPS {
+                let d = (k as f32 + 0.5) / STEPS as f32 * 2.0 - 1.0;
+                let a = 0.11 * (1.0 - d.abs());
+                c.rect(
+                    mid - band / 2.0 + k as f32 * step,
+                    y,
+                    step,
+                    height,
+                    rgba(OPEN_COLOUR, a),
+                );
+            }
+            c.clip_since(start, x, y, width, height);
+        }
+    }
+
+    // Left accent stripe.
+    c.round_rect(
+        [x + 1.0, y + 4.0],
+        [3.0, height - 8.0],
+        1.5,
+        rgba(accent, if hover { 1.0 } else { 0.85 + 0.15 * pulse }),
+        rgba(0, 0.0),
+        0.0,
+    );
+
+    // Left pixel-art crown tile with subtle kiai glitch split.
+    let tile_x = x + 9.0;
+    let tile_y = y + 6.0;
+    let tile_s = 22.0;
+    c.round_rect(
+        [tile_x, tile_y],
+        [tile_s, tile_s],
+        style::radius::SMALL,
+        rgba(if live { 0x351822 } else { 0x2b2218 }, 0.95),
+        rgba(accent, 0.45),
         1.0,
     );
-    c.text_centered(
-        x + width / 2.0,
-        y + (height - size) / 2.0,
-        size,
-        rgba(OPEN_COLOUR, 1.0),
-        &text,
+    let [icx, icy] = [tile_x + tile_s / 2.0, tile_y + tile_s / 2.0];
+    let split = if animate { kiai * pulse * 1.4 } else { 0.0 };
+    if split > 0.2 {
+        style::icon(c, &ICON_CROWN, [icx - split, icy], 14.0, 0x9f2137, 0.85);
+        style::icon(c, &ICON_CROWN, [icx + split, icy], 14.0, 0x2a9fb5, 0.85);
+    }
+    style::icon(c, &ICON_CROWN, [icx, icy], 14.0, OPEN_COLOUR, 1.0);
+
+    // Top metadata line: badge + schedule/action hint.
+    let tx = x + icon_pad;
+    let max_text_w = width - icon_pad - right_pad;
+    let top_y = y + 6.0;
+    if live {
+        let dot_alpha = if animate {
+            let now = render::frame_now();
+            let epoch = *BANNER_EPOCH.get_or_init(|| now);
+            0.45 + 0.55
+                * (now.saturating_duration_since(epoch).as_secs_f32() * 4.5)
+                    .sin()
+                    .abs()
+        } else {
+            1.0
+        };
+        c.round_rect(
+            [tx, top_y + 1.0],
+            [4.5, 4.5],
+            2.25,
+            rgba(RED, dot_alpha),
+            rgba(0, 0.0),
+            0.0,
+        );
+        c.text(tx + 8.0, top_y, badge_size, rgba(RED, 1.0), badge);
+    } else {
+        c.text(tx, top_y, badge_size, rgba(OPEN_COLOUR, 0.82), badge);
+    }
+    c.text_right(
+        x + width - right_pad,
+        top_y,
+        badge_size,
+        rgba(
+            if live || hover {
+                OPEN_COLOUR
+            } else {
+                style::ink::CAPTION
+            },
+            1.0,
+        ),
+        action,
     );
+
+    // Main countdown text.
+    let fitted = Canvas::fit(text_size, max_text_w, &text);
+    style::title(
+        c,
+        tx,
+        y + 17.5,
+        text_size,
+        if live || hover {
+            style::ink::PRIMARY
+        } else {
+            OPEN_COLOUR
+        },
+        &fitted,
+    );
+
+    if hover {
+        style::brackets_in(
+            c,
+            [x - 2.0, y - 2.0, width + 4.0, height + 4.0],
+            1.0,
+            accent,
+        );
+    }
+
     c.hit(x, y, width, height, Hit::LastManBanner);
 }
 
@@ -106,6 +402,14 @@ fn twist_name(twist: Twist) -> &'static str {
     }
 }
 
+fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
+    match twist {
+        Twist::Hidden => (&ICON_HIDDEN, GHOST, "fade out"),
+        Twist::Sprint => (&ICON_SPRINT, AMBER, "speed up"),
+        Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, "tight OD"),
+    }
+}
+
 /// A round is being played in the room (a ghost's strike counts only then).
 fn round_live(room: &multiplayer::Session) -> bool {
     room.players
@@ -125,6 +429,12 @@ pub(crate) struct Session {
     hit: Option<HitCue>,
     /// Our ghost vote: its round and twist.
     voted: Option<(u8, Twist)>,
+    /// In-game overlay density, cycled with Tab.
+    overlay: PlayOverlay,
+    /// Per-player smoothed HP and damage trail `(current, trail)` in `0.0..=1.0`.
+    visual_hp: HashMap<u32, (f32, f32)>,
+    /// When the local player became a ghost during an active event.
+    ghost_since: Option<Instant>,
 }
 
 struct HitCue {
@@ -147,6 +457,66 @@ impl Session {
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
+    }
+
+    pub fn cycle_overlay(&mut self) -> &'static str {
+        self.overlay = match self.overlay {
+            PlayOverlay::Compact => PlayOverlay::Minimal,
+            PlayOverlay::Minimal => PlayOverlay::Hidden,
+            PlayOverlay::Hidden => PlayOverlay::Compact,
+        };
+        match self.overlay {
+            PlayOverlay::Compact => "event overlay: compact (Tab)",
+            PlayOverlay::Minimal => "event overlay: minimal (Tab)",
+            PlayOverlay::Hidden => "event overlay: hidden (Tab)",
+        }
+    }
+
+    pub fn overlay_visible(&self) -> bool {
+        self.overlay != PlayOverlay::Hidden
+    }
+
+    #[cfg(test)]
+    pub(crate) fn overlay_mode(&self) -> PlayOverlay {
+        self.overlay
+    }
+
+    pub fn tick_visuals(
+        &mut self,
+        dt_ms: f32,
+        local_id: Option<u32>,
+        local_health: Option<(u16, u8)>,
+    ) {
+        let animate = render::animations();
+        let fast = 1.0 - (-dt_ms / 60.0).exp();
+        let slow = 1.0 - (-dt_ms / 340.0).exp();
+        for p in &self.snapshot.players {
+            let raw_hp = if Some(p.id) == local_id {
+                local_health.map_or(p.hp, |(hp, _)| hp)
+            } else {
+                p.hp
+            };
+            let target = fraction(raw_hp) as f32;
+            let entry = self.visual_hp.entry(p.id).or_insert((target, target));
+            if !animate {
+                *entry = (target, target);
+            } else {
+                entry.0 += (target - entry.0) * fast;
+                if target > entry.1 {
+                    entry.1 = entry.0;
+                } else {
+                    entry.1 += (target - entry.1) * slow;
+                }
+            }
+        }
+    }
+
+    fn smoothed_hp(&self, id: u32, raw_hp: u16) -> (f32, f32) {
+        let raw = fraction(raw_hp) as f32;
+        if !render::animations() {
+            return (raw, raw);
+        }
+        self.visual_hp.get(&id).copied().unwrap_or((raw, raw))
     }
 
     pub fn apply_loading_hits(&mut self, game: &mut Game) {
@@ -227,6 +597,15 @@ impl Session {
             1.0 - now.saturating_duration_since(hit.at).as_secs_f32() / HIT_TIME.as_secs_f32()
         })
     }
+
+    pub fn hit_delta(&self, now: Instant) -> Option<(u8, f32)> {
+        let hit = self.cue(now).filter(|hit| hit.incoming)?;
+        let progress = (now.saturating_duration_since(hit.at).as_secs_f32()
+            / HIT_TIME.as_secs_f32())
+        .clamp(0.0, 1.0);
+        let pct = (fraction(hit.amount) * 100.0).round().clamp(1.0, 100.0) as u8;
+        Some((pct, progress))
+    }
 }
 
 impl State {
@@ -294,6 +673,7 @@ impl State {
         if snapshot.round < event.snapshot.round {
             return;
         }
+        let was_ghost = event.ghost(room.client.id);
         let me = snapshot
             .players
             .iter()
@@ -307,6 +687,11 @@ impl State {
                 || me.is_some_and(|p| p.eliminated.is_some())
         });
         event.snapshot = snapshot;
+        if !was_ghost && event.ghost(room.client.id) {
+            event.ghost_since = Some(Instant::now());
+        } else if event.snapshot.finished {
+            event.ghost_since = None;
+        }
         if let Some(round) = stop {
             self.last_man_stop(round);
         }
@@ -415,6 +800,59 @@ impl State {
     }
 }
 
+fn hit_cue_text(snapshot: &Snapshot, hit: &HitCue) -> (String, u32) {
+    let name = snapshot
+        .players
+        .iter()
+        .find(|p| p.id == hit.other)
+        .map_or("player", |p| p.name.as_str());
+    let percent = fraction(hit.amount) * 100.0;
+    let text = if hit.incoming {
+        format!("Hit by {name}  -{percent:.0}%")
+    } else {
+        format!("Hit {name}  -{percent:.0}%")
+    };
+    let ink = if hit.incoming { RED } else { OPEN_COLOUR };
+    (text, ink)
+}
+
+fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
+    let total = snapshot.players.len();
+    let alive = snapshot
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none() && p.lives > 0)
+        .count();
+    (alive, total)
+}
+
+/// Focused neighborhood around `local_id` for the in-game overlay: up to 5 players (2 above,
+/// self, 2 below) plus the index of the alive target directly above the local player.
+fn play_neighborhood(
+    players: &[Standing],
+    local_id: Option<u32>,
+) -> (std::ops::Range<usize>, Option<usize>) {
+    let n = players.len();
+    if n == 0 {
+        return (0..0, None);
+    }
+    let me_idx = local_id.and_then(|id| players.iter().position(|p| p.id == id));
+    let target_idx = me_idx.and_then(|idx| {
+        (0..idx)
+            .rev()
+            .find(|&i| players[i].eliminated.is_none() && players[i].lives > 0)
+    });
+    let max_rows = 5;
+    if n <= max_rows {
+        return (0..n, target_idx);
+    }
+    let anchor = me_idx.unwrap_or(0);
+    let start = anchor.saturating_sub(2).min(n - max_rows);
+    (start..start + max_rows, target_idx)
+}
+
+/// Compact, translucent in-game event overlay anchored to `Part::Scoreboard` (`[12, 276]`) so it
+/// never crowds the playfield or obscures notes.
 pub(crate) fn draw_play(
     c: &mut Canvas,
     event: &Session,
@@ -422,17 +860,466 @@ pub(crate) fn draw_play(
     local_health: Option<(u16, u8)>,
     now: Instant,
 ) {
-    let columns = event.snapshot.players.len().clamp(1, 30).div_ceil(12);
-    let width = (164.0 * columns as f32).min(c.width * 0.62);
-    draw_board(
-        c,
-        event,
-        [c.width - width - 12.0, 264.0, width, 150.0],
-        local_id,
-        local_health,
-        Ghost::default(),
-        now,
+    let snapshot = &event.snapshot;
+    let (alive, total) = alive_count(snapshot);
+    let (x, y) = (12.0, 276.0);
+    let width = 168.0;
+
+    if event.overlay == PlayOverlay::Minimal {
+        let height = 22.0;
+        c.round_rect(
+            [x, y],
+            [width, height],
+            style::radius::CONTROL,
+            rgba(style::PANEL_COLD, 0.56),
+            rgba(style::tone::EDGE, 0.42),
+            1.0,
+        );
+        if let Some(hit) = event.cue(now) {
+            let (text, ink) = hit_cue_text(snapshot, hit);
+            c.text(
+                x + 7.0,
+                y + 7.0,
+                7.0,
+                rgba(ink, 0.95),
+                &Canvas::fit(7.0, width - 14.0, &text),
+            );
+        } else {
+            let left = format!(
+                "R{}/{}  ·  {alive}/{total}",
+                snapshot.round, snapshot.rounds
+            );
+            c.text(x + 7.0, y + 7.0, 7.0, rgba(0xf1f1fa, 0.9), &left);
+            if let Some(twist) = snapshot.twist {
+                let (_, col, _) = twist_meta(twist);
+                c.text_right(
+                    x + width - 7.0,
+                    y + 7.0,
+                    6.5,
+                    rgba(col, 0.95),
+                    twist_name(twist),
+                );
+            }
+        }
+        return;
+    }
+
+    let (range, target_idx) = play_neighborhood(&snapshot.players, local_id);
+    let row_count = range.len().max(1);
+    let has_minimap = snapshot.players.len() > 5;
+    let row_h = 17.0;
+    let header_h = 20.0;
+    let minimap_h = if has_minimap { 14.0 } else { 4.0 };
+    let height = header_h + row_count as f32 * row_h + minimap_h + 6.0;
+
+    c.round_rect(
+        [x, y],
+        [width, height],
+        style::radius::PANEL,
+        rgba(style::PANEL_COLD, 0.56),
+        rgba(style::tone::EDGE, 0.38),
+        1.0,
     );
+
+    // Header: round + alive count + twist badge (or active hit callout).
+    if let Some(hit) = event.cue(now) {
+        let (text, ink) = hit_cue_text(snapshot, hit);
+        c.text(
+            x + 7.0,
+            y + 6.0,
+            7.0,
+            rgba(ink, 0.98),
+            &Canvas::fit(7.0, width - 14.0, &text),
+        );
+    } else {
+        let round_str = format!("R{}/{}", snapshot.round, snapshot.rounds);
+        c.text(x + 7.0, y + 6.0, 7.0, rgba(OPEN_COLOUR, 0.92), &round_str);
+        let alive_str = format!("{alive}/{total}");
+        let rx = x + 12.0 + Canvas::text_width(7.0, &round_str);
+        c.text(rx, y + 6.0, 6.5, rgba(GREEN, 0.85), &alive_str);
+        if let Some(twist) = snapshot.twist {
+            let (icon, col, _) = twist_meta(twist);
+            let name = twist_name(twist);
+            let nw = Canvas::text_width(6.0, name);
+            style::icon(c, icon, [x + width - nw - 14.0, y + 9.5], 8.0, col, 0.9);
+            c.text_right(x + width - 7.0, y + 6.5, 6.0, rgba(col, 0.95), name);
+        }
+    }
+    c.rect(
+        x + 6.0,
+        y + header_h - 1.0,
+        width - 12.0,
+        1.0,
+        rgba(style::tone::EDGE, 0.35),
+    );
+
+    // Focused neighborhood rows.
+    let cue = event.cue(now);
+    for (slot, index) in range.enumerate() {
+        let row = &snapshot.players[index];
+        let own = Some(row.id) == local_id;
+        let is_target = target_idx == Some(index);
+        let ry = y + header_h + 2.0 + slot as f32 * row_h;
+        draw_play_row(
+            c,
+            event,
+            row,
+            [x + 5.0, ry, width - 10.0, row_h - 2.0],
+            own,
+            is_target,
+            local_health.filter(|_| own),
+            cue,
+            now,
+        );
+    }
+
+    // Peripheral battle-royale minimap strip of all players' HP bars.
+    if has_minimap {
+        let my = y + header_h + 4.0 + row_count as f32 * row_h;
+        draw_minimap_strip(
+            c,
+            event,
+            &snapshot.players,
+            local_id,
+            [x + 6.0, my, width - 12.0, 8.0],
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_play_row(
+    c: &mut Canvas,
+    event: &Session,
+    row: &Standing,
+    [x, y, width, height]: [f32; 4],
+    own: bool,
+    is_target: bool,
+    local_health: Option<(u16, u8)>,
+    cue: Option<&HitCue>,
+    now: Instant,
+) {
+    let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
+    let out = row.eliminated.is_some() || lives == 0;
+    let flash = cue.is_some_and(|hit| {
+        if hit.incoming {
+            own
+        } else {
+            hit.other == row.id
+        }
+    });
+    let shake = if flash && render::animations() {
+        cue.map_or(0.0, |hit| {
+            let t = now.saturating_duration_since(hit.at).as_secs_f32();
+            (t * 48.0).sin() * 1.8 * (1.0 - t / HIT_TIME.as_secs_f32()).max(0.0)
+        })
+    } else {
+        0.0
+    };
+    let rx = x + shake;
+
+    if own {
+        c.round_rect(
+            [rx, y],
+            [width, height],
+            3.0,
+            rgba(LOCAL_NAME, 0.11),
+            rgba(0, 0.0),
+            0.0,
+        );
+        c.rect(rx, y + 2.0, 2.0, height - 4.0, rgba(LOCAL_NAME, 0.9));
+    } else if flash {
+        c.round_rect(
+            [rx, y],
+            [width, height],
+            3.0,
+            rgba(RED, 0.18),
+            rgba(0, 0.0),
+            0.0,
+        );
+    }
+
+    let name_x = rx + if is_target { 13.0 } else { 4.0 };
+    if is_target {
+        style::icon(c, &ICON_TARGET, [rx + 6.5, y + 5.0], 7.5, OPEN_COLOUR, 0.95);
+    }
+
+    let label = if own {
+        format!("> {}", row.name)
+    } else {
+        row.name.clone()
+    };
+    let name_ink = if own {
+        LOCAL_NAME
+    } else if out {
+        0x7a7e96
+    } else if is_target {
+        OPEN_COLOUR
+    } else {
+        0xe8eaf6
+    };
+    let detail = if out {
+        "OUT".to_string()
+    } else {
+        format!("{lives}L {:.0}%", fraction(hp) * 100.0)
+    };
+    let size = 6.5;
+    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45);
+    c.text(
+        name_x,
+        y + 1.5,
+        size,
+        rgba(name_ink, if out { 0.7 } else { 0.95 }),
+        &Canvas::fit(
+            size,
+            (width - (name_x - rx) - detail_w - 6.0).max(16.0),
+            &label,
+        ),
+    );
+    c.text_right(
+        rx + width - 3.0,
+        y + 1.5,
+        size,
+        rgba(
+            if out || flash { RED } else { 0xc8d2e8 },
+            if out { 0.75 } else { 0.92 },
+        ),
+        &detail,
+    );
+
+    // Smooth HP bar with damage trail.
+    let bar_y = y + size + 3.5;
+    let bar_h = 2.5;
+    let bar_w = width - 6.0;
+    c.round_rect(
+        [rx + 3.0, bar_y],
+        [bar_w, bar_h],
+        1.25,
+        rgba(0x282c3f, 0.75),
+        rgba(0, 0.0),
+        0.0,
+    );
+    if !out {
+        let (cur, trail) = event.smoothed_hp(row.id, hp);
+        if trail > cur + 0.005 {
+            c.round_rect(
+                [rx + 3.0, bar_y],
+                [bar_w * trail.clamp(0.0, 1.0), bar_h],
+                1.25,
+                rgba(RED, 0.75),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+        let bar_col = if flash {
+            RED
+        } else if cur < 0.25 {
+            AMBER
+        } else {
+            GREEN
+        };
+        if cur > 0.0 {
+            c.round_rect(
+                [rx + 3.0, bar_y],
+                [bar_w * cur.clamp(0.0, 1.0), bar_h],
+                1.25,
+                rgba(bar_col, 0.95),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+    }
+}
+
+fn draw_minimap_strip(
+    c: &mut Canvas,
+    event: &Session,
+    players: &[Standing],
+    local_id: Option<u32>,
+    [x, y, w, h]: [f32; 4],
+) {
+    let count = players.len().min(48);
+    if count == 0 {
+        return;
+    }
+    let gap = 1.5;
+    let bar_w = ((w - gap * (count.saturating_sub(1)) as f32) / count as f32).clamp(1.5, 8.0);
+    let used_w = bar_w * count as f32 + gap * (count.saturating_sub(1)) as f32;
+    let start_x = x + (w - used_w) / 2.0;
+    for (i, p) in players.iter().take(count).enumerate() {
+        let bx = start_x + i as f32 * (bar_w + gap);
+        let own = Some(p.id) == local_id;
+        let out = p.eliminated.is_some() || p.lives == 0;
+        c.rect(bx, y, bar_w, h, rgba(0x232638, 0.65));
+        if out {
+            c.rect(bx, y + h - 1.5, bar_w, 1.5, rgba(GHOST, 0.45));
+        } else {
+            let (cur, _) = event.smoothed_hp(p.id, p.hp);
+            let fill_h = (h * cur.clamp(0.08, 1.0)).max(1.5);
+            let col = if own {
+                LOCAL_NAME
+            } else if cur < 0.25 {
+                AMBER
+            } else {
+                GREEN
+            };
+            c.rect(
+                bx,
+                y + h - fill_h,
+                bar_w,
+                fill_h,
+                rgba(col, if own { 1.0 } else { 0.8 }),
+            );
+        }
+    }
+}
+
+/// Round intro / waiting screen before a Last Man round begins.
+pub(crate) fn draw_waiting(
+    c: &mut Canvas,
+    room: &multiplayer::Session,
+    event: &Session,
+    start: Option<Instant>,
+    loaded: bool,
+    now: Instant,
+) {
+    let snapshot = &event.snapshot;
+    let (alive, total) = alive_count(snapshot);
+    let card_w = (c.width - 48.0).clamp(280.0, 420.0);
+    let card_h = 200.0;
+    let card_x = (c.width - card_w) / 2.0;
+    let card_y = 92.0;
+
+    style::panel(c, card_x, card_y, card_w, card_h);
+
+    // Top badges row: round, rate, twist, alive count.
+    let mut px = card_x + 14.0;
+    let py = card_y + 14.0;
+    let round_num = event.playing.unwrap_or(snapshot.round).max(1);
+    let round_label = if snapshot.rounds > 0 {
+        format!("ROUND {round_num}/{}", snapshot.rounds)
+    } else {
+        format!("ROUND {round_num}")
+    };
+    px += draw_status_pill(c, px, py, &round_label, OPEN_COLOUR, None) + 6.0;
+
+    if let Some(m) = &room.map
+        && (m.rate - 1.0).abs() > 0.005
+    {
+        let rate = format!("{:.2}x", m.rate);
+        px += draw_status_pill(c, px, py, &rate, LOCAL_NAME, None) + 6.0;
+    }
+
+    if let Some(twist) = snapshot.twist {
+        let (icon, col, _) = twist_meta(twist);
+        draw_status_pill(c, px, py, twist_name(twist), col, Some(icon));
+    }
+
+    if total > 0 {
+        let alive_label = format!("{alive}/{total} ALIVE");
+        let aw = Canvas::text_width(6.5, &alive_label) + 12.0;
+        draw_status_pill(
+            c,
+            card_x + card_w - 14.0 - aw,
+            py,
+            &alive_label,
+            GREEN,
+            None,
+        );
+    }
+
+    style::rule(c, card_x + 14.0, card_y + 38.0, card_w - 28.0);
+
+    // Map label.
+    if let Some(m) = &room.map {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + 52.0,
+            9.5,
+            rgba(style::ink::SECONDARY, 1.0),
+            &Canvas::fit(9.5, card_w - 32.0, &m.label()),
+        );
+    }
+
+    // Countdown or loading status.
+    let (big, size, col, split) = match start {
+        Some(at) if at > now => {
+            let rem = (at - now).as_secs_f64();
+            let secs = rem.ceil() as u32;
+            let frac = rem.fract() as f32;
+            let pop = if render::animations() {
+                (1.0 - frac).powi(3) * 3.0
+            } else {
+                0.0
+            };
+            (format!("{secs}"), 46.0 + pop * 2.0, OPEN_COLOUR, pop * 1.2)
+        }
+        Some(_) => (
+            "GO".into(),
+            48.0,
+            GREEN,
+            if render::animations() { 2.0 } else { 0.0 },
+        ),
+        None if loaded => (
+            "waiting for players...".into(),
+            12.0,
+            style::ink::PRIMARY,
+            0.0,
+        ),
+        None => ("loading chart...".into(), 12.0, style::ink::SECONDARY, 0.0),
+    };
+    let text_w = Canvas::text_width(size, &big);
+    style::glitch_text(
+        c,
+        c.width / 2.0 - text_w / 2.0,
+        card_y + if start.is_some() { 94.0 } else { 112.0 },
+        size,
+        col,
+        &big,
+        split,
+    );
+
+    // Subtitle / tip at the bottom of the card.
+    if let Some(twist) = snapshot.twist {
+        let (_, tcol, hint) = twist_meta(twist);
+        let note = format!("Twist active: {} ({hint})", twist_name(twist));
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.5,
+            rgba(tcol, 0.92),
+            &Canvas::fit(7.5, card_w - 28.0, &note),
+        );
+    } else {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.0,
+            rgba(style::ink::CAPTION, 1.0),
+            "Every 100 combo strikes the player above you",
+        );
+    }
+
+    // Compact lobby HP strip below the intro card.
+    if !snapshot.players.is_empty() {
+        let strip_w = card_w.min(340.0);
+        let strip_x = (c.width - strip_w) / 2.0;
+        let strip_y = card_y + card_h + 14.0;
+        c.round_rect(
+            [strip_x, strip_y],
+            [strip_w, 26.0],
+            style::radius::CONTROL,
+            rgba(style::PANEL_COLD, 0.72),
+            rgba(style::tone::EDGE, 0.5),
+            1.0,
+        );
+        draw_minimap_strip(
+            c,
+            event,
+            &snapshot.players,
+            room.client.id,
+            [strip_x + 10.0, strip_y + 7.0, strip_w - 20.0, 12.0],
+        );
+    }
 }
 
 pub(crate) fn draw_lobby(
@@ -445,11 +1332,12 @@ pub(crate) fn draw_lobby(
     now: Instant,
 ) {
     let w = c.width - crate::social::TAB_ROOM;
-    let sidebar = (w * 0.34).clamp(106.0, 260.0);
-    let board = w - sidebar - 38.0;
+    let sidebar = (w * 0.33).clamp(112.0, 252.0);
+    let board_w = w - sidebar - 36.0;
     let me = room.client.id;
     let ghost = ghosts && event.ghost(me);
     let strike = ghost && event.can_strike(me, round_live(room));
+    let show_vote = ghost && !event.snapshot.twists.is_empty();
     let hint = ghost.then(|| {
         if strike {
             tr!("You're a ghost: click a player to strike them once this round")
@@ -457,48 +1345,84 @@ pub(crate) fn draw_lobby(
             tr!("You're a ghost: you strike once in each round")
         }
     });
+
+    let top = 46.0;
+    let total_h = 336.0;
+    let vote_h = if show_vote { 48.0 } else { 0.0 };
+    let board_h = if show_vote {
+        total_h - vote_h - 6.0
+    } else {
+        total_h
+    };
+
     draw_board(
         c,
         event,
-        [12.0, 55.0, board, 335.0],
+        [12.0, top, board_w, board_h],
         me,
         None,
         Ghost { hint, strike },
         now,
     );
-    if ghost && !event.snapshot.twists.is_empty() {
-        draw_vote(c, event, w);
+
+    if show_vote {
+        draw_vote(c, event, [12.0, top + board_h + 6.0, board_w, vote_h]);
     }
-    multiplayer::draw_room_chat(c, room, [24.0 + board, 55.0, sidebar, 335.0]);
-    let y = 402.0;
+
+    multiplayer::draw_room_chat(c, room, [24.0 + board_w, top, sidebar, total_h]);
+
+    // Map / download bar cleanly docked below the board & chat.
+    let strip_y = top + total_h + 6.0;
+    let strip_h = 24.0;
     if let Some((status, progress)) = downloading {
-        c.text(
-            16.0,
-            y,
-            7.0,
-            rgba(0xbcbecf, 1.0),
-            &Canvas::fit(7.0, w - 28.0, &status),
+        style::surface(
+            c,
+            [12.0, strip_y, w - 24.0, strip_h],
+            style::radius::CONTROL,
+            style::Surface::Raised,
         );
-        multiplayer::draw_fetch_bar(c, 16.0, y + 12.0, (w - 28.0).min(250.0), progress);
+        c.text(
+            20.0,
+            strip_y + 4.0,
+            6.5,
+            rgba(style::ink::SECONDARY, 1.0),
+            &Canvas::fit(6.5, w - 44.0, &status),
+        );
+        multiplayer::draw_fetch_bar(c, 20.0, strip_y + 14.0, (w - 44.0).min(280.0), progress);
     } else if let Some(map) = &room.map
         && !event.snapshot.finished
     {
-        let label = format!(
-            "{} - {} [{}]  ·  {:.2}x",
-            map.artist, map.title, map.version, map.rate
+        style::surface(
+            c,
+            [12.0, strip_y, w - 24.0, strip_h],
+            style::radius::CONTROL,
+            style::Surface::Raised,
         );
+        let rate_str = format!("{:.2}x", map.rate);
+        let rate_w = Canvas::text_width(7.0, &rate_str) + 12.0;
+        let label = format!("{} - {} [{}]", map.artist, map.title, map.version);
         c.text(
-            16.0,
-            y,
-            8.0,
-            rgba(0xbcbecf, 1.0),
-            &Canvas::fit(8.0, w - 28.0, &label),
+            20.0,
+            strip_y + 8.0,
+            7.5,
+            rgba(style::ink::PRIMARY, 0.92),
+            &Canvas::fit(7.5, w - 52.0 - rate_w, &label),
+        );
+        draw_status_pill(
+            c,
+            w - 20.0 - rate_w,
+            strip_y + 4.5,
+            &rate_str,
+            OPEN_COLOUR,
+            None,
         );
     }
+
     let leave = ("Leave  (Esc)", Hit::Key(crate::KeyCode::Escape), false);
+    let btn_y = 420.0;
     if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
         c.button_row(
-            432.0,
+            btn_y,
             &[
                 (
                     "Start event  (Enter)",
@@ -509,7 +1433,7 @@ pub(crate) fn draw_lobby(
             ],
         );
     } else {
-        c.button_row(432.0, &[leave]);
+        c.button_row(btn_y, &[leave]);
     }
 }
 
@@ -520,28 +1444,118 @@ struct Ghost {
     strike: bool,
 }
 
-/// The ghosts' vote for the next round's twist, above the lobby's buttons.
-fn draw_vote(c: &mut Canvas, event: &Session, w: f32) {
-    let y = 413.0;
+/// Dedicated ghost vote panel for the next round's twist.
+fn draw_vote(c: &mut Canvas, event: &Session, [x, y, w, h]: [f32; 4]) {
+    style::panel(c, x, y, w, h);
     let label = tr!("Next round's twist:");
-    c.text(16.0, y + 4.0, 7.0, rgba(GHOST, 1.0), label);
-    let mut x = 24.0 + Canvas::text_width(7.0, label);
-    let width = ((w - x - 16.0) / event.snapshot.twists.len() as f32 - 6.0).min(70.0);
+    style::icon(c, &ICON_GHOST, [x + 15.0, y + h / 2.0], 11.0, GHOST, 0.95);
+    c.text(x + 25.0, y + (h - 7.0) / 2.0, 7.0, rgba(GHOST, 1.0), label);
+
+    let cards_x = x + 32.0 + Canvas::text_width(7.0, label);
+    let avail = (x + w - 10.0 - cards_x).max(60.0);
+    let count = event.snapshot.twists.len().max(1);
+    let gap = 6.0;
+    let card_w = ((avail - gap * (count - 1) as f32) / count as f32).clamp(48.0, 118.0);
+    let card_h = h - 12.0;
+    let card_y = y + 6.0;
     let round = event.snapshot.round;
+
     for (index, &twist) in event.snapshot.twists.iter().enumerate() {
+        let cx = cards_x + index as f32 * (card_w + gap);
         let chosen = event.voted == Some((round, twist));
-        c.button(
-            x,
-            y,
-            width,
-            15.0,
-            twist_name(twist),
-            7.0,
-            Hit::LastManVote(index),
-            chosen,
+        let hover = c.hovered(cx, card_y, card_w, card_h);
+        let (icon, col, desc) = twist_meta(twist);
+
+        let bg = if chosen {
+            0x2a2140
+        } else if hover {
+            style::tone::CONTROL_HOVER
+        } else {
+            style::tone::CONTROL
+        };
+        let edge = if chosen {
+            col
+        } else if hover {
+            style::tone::EDGE_HOVER
+        } else {
+            style::tone::EDGE
+        };
+        c.round_rect(
+            [cx, card_y],
+            [card_w, card_h],
+            style::radius::CONTROL,
+            rgba(bg, 0.96),
+            rgba(edge, if chosen { 1.0 } else { 0.8 }),
+            if chosen { 1.5 } else { 1.0 },
         );
-        x += width + 6.0;
+
+        let show_icon = card_w >= 68.0;
+        let tx = if show_icon {
+            style::icon(c, icon, [cx + 12.0, card_y + card_h / 2.0], 10.0, col, 0.95);
+            cx + 22.0
+        } else {
+            cx + 6.0
+        };
+        let max_tw = (cx + card_w - tx - 5.0).max(16.0);
+        c.text(
+            tx,
+            card_y + 7.0,
+            7.0,
+            rgba(if chosen { style::ink::PRIMARY } else { col }, 1.0),
+            &Canvas::fit(7.0, max_tw, twist_name(twist)),
+        );
+        if card_w >= 76.0 {
+            c.text(
+                tx,
+                card_y + 19.0,
+                5.8,
+                rgba(style::ink::CAPTION, 0.95),
+                &Canvas::fit(5.8, max_tw, desc),
+            );
+        }
+        if chosen {
+            style::brackets_in(
+                c,
+                [cx - 1.0, card_y - 1.0, card_w + 2.0, card_h + 2.0],
+                0.95,
+                col,
+            );
+        }
+        c.hit(cx, card_y, card_w, card_h, Hit::LastManVote(index));
     }
+}
+
+fn draw_status_pill(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    text: &str,
+    col: u32,
+    icon: Option<&'static Icon>,
+) -> f32 {
+    let size = 6.5;
+    let icon_w = if icon.is_some() { 11.0 } else { 0.0 };
+    let w = Canvas::text_width(size, text) + icon_w + 12.0;
+    let h = 15.0;
+    style::pill(c, x, y, w, h, col);
+    if let Some(ic) = icon {
+        style::icon(
+            c,
+            ic,
+            [x + 8.5, y + h / 2.0],
+            8.5,
+            style::badge_ink(col),
+            0.95,
+        );
+    }
+    c.text(
+        x + 6.0 + icon_w,
+        y + (h - size) / 2.0,
+        size,
+        rgba(style::badge_ink(col), 1.0),
+        text,
+    );
+    w
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -555,119 +1569,413 @@ fn draw_board(
     now: Instant,
 ) {
     let snapshot = &event.snapshot;
+    style::panel(c, x, y, width, height);
+
+    // Hero header.
     let title = if snapshot.finished {
         "Final standings".to_string()
-    } else if snapshot.started {
-        let round = format!("The Last Man  ·  {}/{}", snapshot.round, snapshot.rounds);
-        match snapshot.twist {
-            Some(twist) => format!("{round}  ·  {}", twist_name(twist)),
-            None => round,
-        }
     } else {
         "The Last Man".to_string()
     };
-    c.round_rect(
-        [x, y],
-        [width, height],
-        7.0,
-        rgba(0x11131e, 0.94),
-        rgba(0x59627a, 0.85),
-        1.0,
+    style::icon(
+        c,
+        &ICON_CROWN,
+        [x + 17.0, y + 17.0],
+        13.0,
+        OPEN_COLOUR,
+        0.95,
     );
-    c.text(
-        x + 8.0,
-        y + 8.0,
-        8.0,
-        rgba(0xf4f5fd, 1.0),
-        &Canvas::fit(8.0, width - 16.0, &title),
+    style::title(
+        c,
+        x + 28.0,
+        y + 12.0,
+        10.0,
+        style::ink::PRIMARY,
+        &Canvas::fit(10.0, (width - 140.0).max(80.0), &title),
     );
+
+    // Right-aligned header pills.
+    let mut rx = x + width - 10.0;
+    let py = y + 9.5;
+    if snapshot.started && !snapshot.finished {
+        let (alive, total) = alive_count(snapshot);
+        let ghosts_n = total.saturating_sub(alive);
+        if let Some(twist) = snapshot.twist {
+            let (icon, col, _) = twist_meta(twist);
+            let pw = Canvas::text_width(6.5, twist_name(twist)) + 23.0;
+            if rx - pw > x + 130.0 {
+                rx -= pw;
+                draw_status_pill(c, rx, py, twist_name(twist), col, Some(icon));
+                rx -= 5.0;
+            }
+        }
+        if ghosts_n > 0 {
+            let gl = format!("{ghosts_n}");
+            let pw = Canvas::text_width(6.5, &gl) + 23.0;
+            if rx - pw > x + 120.0 {
+                rx -= pw;
+                draw_status_pill(c, rx, py, &gl, GHOST, Some(&ICON_GHOST));
+                rx -= 5.0;
+            }
+        }
+        let al = format!("{alive} ALIVE");
+        let pw = Canvas::text_width(6.5, &al) + 12.0;
+        if rx - pw > x + 110.0 {
+            rx -= pw;
+            draw_status_pill(c, rx, py, &al, GREEN, None);
+            rx -= 5.0;
+        }
+        let rl = format!("R{}/{}", snapshot.round, snapshot.rounds);
+        let pw = Canvas::text_width(6.5, &rl) + 12.0;
+        if rx - pw > x + 100.0 {
+            rx -= pw;
+            draw_status_pill(c, rx, py, &rl, OPEN_COLOUR, None);
+        }
+    } else if !snapshot.started {
+        let count_label = format!("{} READY", snapshot.players.len());
+        let pw = Canvas::text_width(6.5, &count_label) + 12.0;
+        if rx - pw > x + 110.0 {
+            draw_status_pill(c, rx - pw, py, &count_label, LOCAL_NAME, None);
+        }
+    }
+
+    // Sub-header line (hit cue, schedule minimum, or ghost hint).
+    let sub_y = y + 29.0;
     if let Some(hit) = event.cue(now) {
-        let name = snapshot
-            .players
-            .iter()
-            .find(|p| p.id == hit.other)
-            .map_or("player", |p| p.name.as_str());
-        let percent = fraction(hit.amount) * 100.0;
-        let text = if hit.incoming {
-            format!("Hit by {name}  -{percent:.0}%")
-        } else {
-            format!("Hit {name}  -{percent:.0}%")
-        };
-        let ink = if hit.incoming { RED } else { 0xffcf76 };
-        c.text_right(
-            x + width - 8.0,
-            y + 20.0,
+        let (text, ink) = hit_cue_text(snapshot, hit);
+        c.text(
+            x + 12.0,
+            sub_y,
             7.0,
             rgba(ink, 1.0),
-            &Canvas::fit(7.0, width - 16.0, &text),
+            &Canvas::fit(7.0, width - 24.0, &text),
         );
     } else if !snapshot.started {
         c.text(
-            x + 8.0,
-            y + 20.0,
+            x + 12.0,
+            sub_y,
             7.0,
-            rgba(0xa6abc4, 1.0),
+            rgba(style::ink::SECONDARY, 0.9),
             &Canvas::fit(
                 7.0,
-                width - 16.0,
+                width - 24.0,
                 tr!("Saturday 15:00 UTC · 2 players minimum"),
             ),
         );
     } else if let Some(hint) = ghost.hint {
         c.text(
-            x + 8.0,
-            y + 20.0,
+            x + 12.0,
+            sub_y,
             7.0,
             rgba(GHOST, 1.0),
-            &Canvas::fit(7.0, width - 16.0, hint),
+            &Canvas::fit(7.0, width - 24.0, hint),
         );
     }
-    let rows = snapshot.players.len().min(30);
-    let rows_per_column = if height < 200.0 { 12 } else { 15 };
+
+    let mut content_y = y + 42.0;
+    style::rule(c, x + 10.0, content_y - 3.0, width - 20.0);
+
+    // Animated ghost transition banner right after local player is eliminated.
+    if let Some(since) = event.ghost_since
+        && render::animations()
+        && !snapshot.finished
+    {
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed < GHOST_INTRO_TIME {
+            let t = elapsed.as_secs_f32() / GHOST_INTRO_TIME.as_secs_f32();
+            let enter = style::motion::out_quint((t / 0.12).min(1.0));
+            let fade = if t > 0.8 {
+                ((1.0 - t) / 0.2).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let bh = 22.0 * enter;
+            let bx = x + 10.0;
+            let bw = width - 20.0;
+            c.round_rect(
+                [bx, content_y],
+                [bw, bh],
+                style::radius::SMALL,
+                rgba(0x281c3f, 0.92 * fade),
+                rgba(GHOST, 0.85 * fade),
+                1.0,
+            );
+            if t < 0.16 {
+                style::glitch_bars(c, [bx, content_y, bw, bh], t / 0.16);
+            }
+            if enter > 0.5 {
+                style::icon(
+                    c,
+                    &ICON_GHOST,
+                    [bx + 12.0, content_y + bh / 2.0],
+                    10.0,
+                    GHOST,
+                    fade,
+                );
+                c.text(
+                    bx + 22.0,
+                    content_y + (bh - 7.0) / 2.0,
+                    7.0,
+                    rgba(style::ink::PRIMARY, fade),
+                    &Canvas::fit(
+                        7.0,
+                        bw - 30.0,
+                        "ELIMINATED  ·  You're now a ghost: strike & vote!",
+                    ),
+                );
+            }
+            content_y += bh + 5.0;
+        }
+    }
+
+    let avail_h = (y + height - content_y - 8.0).max(24.0);
+
+    // Final standings podium for Top-3 + remaining rows below.
+    if snapshot.finished && !snapshot.players.is_empty() && avail_h >= 120.0 {
+        let podium_h = (avail_h * 0.42).clamp(78.0, 102.0);
+        draw_podium(
+            c,
+            &snapshot.players,
+            local_id,
+            [x + 10.0, content_y, width - 20.0, podium_h],
+        );
+        let rest = &snapshot.players[snapshot.players.len().min(3)..];
+        if !rest.is_empty() {
+            let list_y = content_y + podium_h + 6.0;
+            let list_h = (y + height - list_y - 8.0).max(20.0);
+            draw_player_grid(
+                c,
+                event,
+                rest,
+                3,
+                [x + 8.0, list_y, width - 16.0, list_h],
+                local_id,
+                local_health,
+                Ghost::default(),
+                true,
+                now,
+            );
+        }
+        return;
+    }
+
+    draw_player_grid(
+        c,
+        event,
+        &snapshot.players,
+        0,
+        [x + 8.0, content_y, width - 16.0, avail_h],
+        local_id,
+        local_health,
+        ghost,
+        snapshot.finished,
+        now,
+    );
+}
+
+fn draw_podium(
+    c: &mut Canvas,
+    players: &[Standing],
+    local_id: Option<u32>,
+    [x, y, w, h]: [f32; 4],
+) {
+    // Visual order: 2nd (left), 1st (center, taller), 3rd (right).
+    let slots: [(usize, f32, u32, &str); 3] = [
+        (1, 12.0, SILVER, "#2"),
+        (0, 0.0, OPEN_COLOUR, "#1"),
+        (2, 18.0, BRONZE, "#3"),
+    ];
+    let present: Vec<_> = slots
+        .into_iter()
+        .filter(|(idx, _, _, _)| *idx < players.len())
+        .collect();
+    let count = present.len();
+    if count == 0 {
+        return;
+    }
+    let gap = 8.0;
+    let card_w = ((w - gap * (count - 1) as f32) / count as f32).max(60.0);
+
+    for (slot_i, (rank_idx, top_drop, col, _)) in present.into_iter().enumerate() {
+        let row = &players[rank_idx];
+        let own = Some(row.id) == local_id;
+        let cx = x + slot_i as f32 * (card_w + gap);
+        let cy = y + top_drop;
+        let ch = (h - top_drop).max(48.0);
+        let rank = rank_idx + 1;
+
+        let fill = if rank == 1 {
+            0x241f18
+        } else if own {
+            0x192332
+        } else {
+            style::tone::CONTROL
+        };
+        c.round_rect(
+            [cx, cy],
+            [card_w, ch],
+            style::radius::CONTROL,
+            rgba(fill, 0.96),
+            rgba(
+                if own { LOCAL_NAME } else { col },
+                if rank == 1 { 0.95 } else { 0.65 },
+            ),
+            if rank == 1 || own { 1.5 } else { 1.0 },
+        );
+
+        // Top color bar.
+        c.round_rect(
+            [cx + 6.0, cy + 1.0],
+            [card_w - 12.0, 2.5],
+            1.25,
+            rgba(col, 0.9),
+            rgba(0, 0.0),
+            0.0,
+        );
+
+        if rank == 1 {
+            style::icon(
+                c,
+                &ICON_CROWN,
+                [cx + card_w / 2.0, cy + 15.0],
+                13.0,
+                OPEN_COLOUR,
+                1.0,
+            );
+        }
+
+        let name_y = cy + if rank == 1 { 26.0 } else { 11.0 };
+        let marker = if own { "> " } else { "" };
+        let label = format!("{marker}{rank}. {}", row.name);
+        c.text_centered(
+            cx + card_w / 2.0,
+            name_y,
+            if rank == 1 { 8.5 } else { 7.5 },
+            rgba(if own { LOCAL_NAME } else { style::ink::PRIMARY }, 1.0),
+            &Canvas::fit(if rank == 1 { 8.5 } else { 7.5 }, card_w - 12.0, &label),
+        );
+
+        let stat = match row.eliminated {
+            Some(r) => format!("R{r} OUT · {:.1}%", fraction(row.accuracy) * 100.0),
+            None if ch >= 66.0 => format!(
+                "{:.0}% HP · {:.1}%",
+                fraction(row.hp) * 100.0,
+                fraction(row.accuracy) * 100.0
+            ),
+            None => format!(
+                "{}L · {:.0}% · {:.1}%",
+                row.lives,
+                fraction(row.hp) * 100.0,
+                fraction(row.accuracy) * 100.0
+            ),
+        };
+        c.text_centered(
+            cx + card_w / 2.0,
+            name_y + 15.0,
+            6.5,
+            rgba(
+                if row.eliminated.is_some() {
+                    style::ink::CAPTION
+                } else {
+                    col
+                },
+                0.95,
+            ),
+            &Canvas::fit(6.5, card_w - 8.0, &stat),
+        );
+
+        // Lives hearts row on podium card if alive.
+        if row.eliminated.is_none() && ch >= 66.0 {
+            draw_hearts(c, cx + card_w / 2.0 - 15.0, cy + ch - 14.0, row.lives, 8.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_player_grid(
+    c: &mut Canvas,
+    event: &Session,
+    players: &[Standing],
+    rank_offset: usize,
+    [x, y, width, height]: [f32; 4],
+    local_id: Option<u32>,
+    local_health: Option<(u16, u8)>,
+    ghost: Ghost,
+    finished: bool,
+    now: Instant,
+) {
+    let rows = players.len().min(30);
+    if rows == 0 {
+        return;
+    }
+    let rows_per_column = if height < 180.0 { 9 } else { 13 };
     let columns = rows.div_ceil(rows_per_column).max(1);
     let per_column = rows.div_ceil(columns).max(1);
-    let col_width = (width - 12.0) / columns as f32;
-    let row_height = ((height - 32.0) / per_column as f32).min(21.0);
-    for (index, row) in snapshot.players.iter().take(rows).enumerate() {
+    let col_gap = 6.0;
+    let col_width = (width - col_gap * (columns - 1) as f32) / columns as f32;
+    let row_height = ((height) / per_column as f32).min(24.0);
+    let cue = event.cue(now);
+
+    for (index, row) in players.iter().take(rows).enumerate() {
         let col = index / per_column;
-        let left = x + 6.0 + col_width * col as f32;
-        let top = y + 30.0 + row_height * (index % per_column) as f32;
-        let rank = snapshot.finished.then_some(index + 1);
+        let left = x + (col_width + col_gap) * col as f32;
+        let top = y + row_height * (index % per_column) as f32;
+        let rank = finished.then_some(rank_offset + index + 1);
         let own = Some(row.id) == local_id;
-        let area = [left, top, col_width - 3.0, row_height];
-        draw_row(
+        let area = [left, top, col_width, (row_height - 2.0).max(12.0)];
+        let can_strike_row = ghost.strike && !own && row.eliminated.is_none();
+        draw_lobby_row(
             c,
+            event,
             row,
             rank,
             area,
             own,
             local_health.filter(|_| own),
-            event.cue(now),
+            cue,
+            can_strike_row,
+            now,
         );
-        if ghost.strike && !own && row.eliminated.is_none() {
-            let [left, top, w, h] = area;
-            let hover = c.hovered(left, top, w, h);
-            c.round_rect(
-                [left - 1.0, top - 1.0],
-                [w + 2.0, h + 1.0],
-                3.0,
-                rgba(GHOST, if hover { 0.18 } else { 0.0 }),
-                rgba(GHOST, if hover { 1.0 } else { 0.45 }),
-                1.0,
-            );
-            c.hit(left, top, w, h, Hit::LastManStrike(row.id));
+        if can_strike_row {
+            let [rx, ry, rw, rh] = area;
+            c.hit(rx, ry, rw, rh, Hit::LastManStrike(row.id));
         }
     }
 }
 
-fn draw_row(
+fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
+    let total = lives.clamp(3, 5);
+    let step = size + 2.0;
+    for i in 0..total {
+        let alive = i < lives;
+        let col = if alive {
+            if lives == 1 { RED } else { OPEN_COLOUR }
+        } else {
+            0x36394e
+        };
+        style::icon(
+            c,
+            &ICON_HEART,
+            [x + i as f32 * step + size / 2.0, y + size / 2.0],
+            size,
+            col,
+            if alive { 0.95 } else { 0.55 },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lobby_row(
     c: &mut Canvas,
+    event: &Session,
     row: &Standing,
     rank: Option<usize>,
     [x, y, width, height]: [f32; 4],
     own: bool,
     local_health: Option<(u16, u8)>,
     cue: Option<&HitCue>,
+    strikeable: bool,
+    now: Instant,
 ) {
     let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
     let out = row.eliminated.is_some() || lives == 0;
@@ -678,13 +1986,60 @@ fn draw_row(
             hit.other == row.id
         }
     });
-    let bar = if flash {
-        RED
-    } else if hp < FULL_HP / 4 {
-        0xf5a95c
+    let hover = strikeable && c.hovered(x, y, width, height);
+
+    let shake = if flash && render::animations() {
+        cue.map_or(0.0, |hit| {
+            let t = now.saturating_duration_since(hit.at).as_secs_f32();
+            (t * 48.0).sin() * 2.0 * (1.0 - t / HIT_TIME.as_secs_f32()).max(0.0)
+        })
     } else {
-        GREEN
+        0.0
     };
+    let rx = x + shake;
+
+    // Row card background.
+    let bg = if flash {
+        rgba(RED, 0.22)
+    } else if hover {
+        rgba(GHOST, 0.22)
+    } else if own {
+        rgba(LOCAL_NAME, 0.12)
+    } else if out {
+        rgba(0x131520, 0.55)
+    } else {
+        rgba(style::tone::CONTROL, 0.62)
+    };
+    let edge = if hover {
+        rgba(GHOST, 0.95)
+    } else if strikeable {
+        rgba(GHOST, 0.42)
+    } else if own {
+        rgba(LOCAL_NAME, 0.45)
+    } else {
+        rgba(0, 0.0)
+    };
+    c.round_rect(
+        [rx, y],
+        [width, height],
+        4.0,
+        bg,
+        edge,
+        if hover { 1.25 } else { 0.75 },
+    );
+
+    if own {
+        c.rect(rx + 1.0, y + 3.0, 2.5, height - 6.0, rgba(LOCAL_NAME, 0.95));
+    }
+    if hover {
+        style::brackets_in(
+            c,
+            [rx - 1.0, y - 1.0, width + 2.0, height + 2.0],
+            0.95,
+            GHOST,
+        );
+    }
+
     let marker = if own { "> " } else { "" };
     let label = match rank {
         Some(rank) => format!("{marker}{rank}. {}", row.name),
@@ -693,10 +2048,35 @@ fn draw_row(
     let name_ink = if own {
         LOCAL_NAME
     } else if out {
-        0x9da1b6
+        0x7f849c
     } else {
         0xf1f1fa
     };
+
+    let size = (height - 9.0).clamp(5.5, 7.8);
+    let mut name_x = rx + 6.0;
+    if out {
+        style::icon(
+            c,
+            &ICON_GHOST,
+            [rx + 10.0, y + height / 2.0],
+            8.5,
+            GHOST,
+            0.75,
+        );
+        name_x = rx + 18.0;
+    } else if hover {
+        style::icon(
+            c,
+            &ICON_TARGET,
+            [rx + 10.0, y + size / 2.0 + 2.5],
+            8.5,
+            GHOST,
+            1.0,
+        );
+        name_x = rx + 18.0;
+    }
+
     let detail = match (rank, row.eliminated) {
         (Some(_), Some(round)) => format!("R{round} OUT  {:.1}%", fraction(row.accuracy) * 100.0),
         (Some(_), None) => format!(
@@ -704,36 +2084,98 @@ fn draw_row(
             fraction(hp) * 100.0,
             fraction(row.accuracy) * 100.0
         ),
+        (_, Some(round)) => format!("R{round} OUT"),
         (_, _) if out => "OUT".into(),
-        _ => format!("{lives}L  {:.0}%", fraction(hp) * 100.0),
+        _ if hover => "STRIKE".into(),
+        _ => format!("{:.0}%", fraction(hp) * 100.0),
     };
-    let size = (height - 4.0).clamp(5.0, 8.0);
-    let detail_width = Canvas::text_width(size, &detail).min(width * 0.57);
+
+    let show_hearts = !out && rank.is_none() && !hover && width >= 120.0;
+    let hearts_w = if show_hearts { 28.0 } else { 0.0 };
+    let detail_w = Canvas::text_width(size, &detail).min(width * 0.55);
+
+    let text_y = if out {
+        y + (height - size) / 2.0
+    } else {
+        y + 2.5
+    };
     c.text(
-        x + 2.0,
-        y,
+        name_x,
+        text_y,
         size,
         rgba(name_ink, 1.0),
-        &Canvas::fit(size, width - detail_width - 8.0, &label),
+        &Canvas::fit(
+            size,
+            (width - (name_x - rx) - detail_w - hearts_w - 10.0).max(16.0),
+            &label,
+        ),
     );
-    c.text_right(
-        x + width - 2.0,
-        y,
-        size,
-        rgba(if out || flash { RED } else { 0xc8d2e8 }, 1.0),
-        &Canvas::fit(size, detail_width + 0.1, &detail),
-    );
-    let bar_y = y + size + 1.5;
-    let bar_h = (height - size - 2.5).clamp(1.0, 3.0);
-    c.rect(x + 2.0, bar_y, width - 4.0, bar_h, rgba(0x35394e, 1.0));
-    if !out {
-        c.rect(
-            x + 2.0,
-            bar_y,
-            (width - 4.0) * fraction(hp) as f32,
-            bar_h,
-            rgba(bar, 1.0),
+    if show_hearts {
+        draw_hearts(
+            c,
+            rx + width - detail_w - hearts_w - 6.0,
+            text_y,
+            lives,
+            6.5,
         );
+    }
+    c.text_right(
+        rx + width - 5.0,
+        text_y,
+        size,
+        rgba(
+            if hover {
+                GHOST
+            } else if out || flash {
+                RED
+            } else {
+                0xc8d2e8
+            },
+            1.0,
+        ),
+        &Canvas::fit(size, detail_w + 0.1, &detail),
+    );
+
+    if !out {
+        let bar_y = y + height - 5.0;
+        let bar_h = 3.0;
+        let bar_w = width - 10.0;
+        c.round_rect(
+            [rx + 5.0, bar_y],
+            [bar_w, bar_h],
+            1.5,
+            rgba(0x2a2e42, 0.9),
+            rgba(0, 0.0),
+            0.0,
+        );
+        let (cur, trail) = event.smoothed_hp(row.id, hp);
+        if trail > cur + 0.005 {
+            c.round_rect(
+                [rx + 5.0, bar_y],
+                [bar_w * trail.clamp(0.0, 1.0), bar_h],
+                1.5,
+                rgba(RED, 0.8),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+        let bar_col = if flash {
+            RED
+        } else if cur < 0.25 {
+            AMBER
+        } else {
+            GREEN
+        };
+        if cur > 0.0 {
+            c.round_rect(
+                [rx + 5.0, bar_y],
+                [bar_w * cur.clamp(0.0, 1.0), bar_h],
+                1.5,
+                rgba(bar_col, 1.0),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
     }
 }
 
@@ -767,5 +2209,52 @@ mod tests {
             );
             assert_eq!(countdown_text(Countdown::Starts(61)), "The Last Man in 2m");
         });
+    }
+
+    #[test]
+    fn play_neighborhood_focuses_on_neighbors_and_picks_alive_target_above() {
+        let mk = |id: u32, eliminated: Option<u8>| Standing {
+            id,
+            name: format!("P{id}"),
+            hp: 8000,
+            lives: if eliminated.is_some() { 0 } else { 3 },
+            accuracy: 9500,
+            eliminated,
+            done: false,
+            struck: false,
+        };
+        let players = vec![
+            mk(1, None),
+            mk(2, Some(1)),
+            mk(3, None),
+            mk(4, None),
+            mk(5, None),
+            mk(6, None),
+            mk(7, None),
+        ];
+        // Local player is P3 (index 2): P2 is eliminated, so target above is P1 (index 0).
+        let (range, target) = play_neighborhood(&players, Some(3));
+        assert_eq!(range, 0..5);
+        assert_eq!(target, Some(0));
+
+        // Local player is P6 (index 5): window shifts to 2..7, target above is P5 (index 4).
+        let (range, target) = play_neighborhood(&players, Some(6));
+        assert_eq!(range, 2..7);
+        assert_eq!(target, Some(4));
+    }
+
+    #[test]
+    fn overlay_cycles_compact_minimal_hidden_and_back() {
+        let mut s = Session::default();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Compact);
+        assert!(s.overlay_visible());
+        s.cycle_overlay();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Minimal);
+        assert!(s.overlay_visible());
+        s.cycle_overlay();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Hidden);
+        assert!(!s.overlay_visible());
+        s.cycle_overlay();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Compact);
     }
 }
