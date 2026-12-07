@@ -271,6 +271,11 @@ pub enum Hit {
     ChatMap(u32),
     /// An invite's card in a conversation: join the mapping session (true), or decline it.
     MappingInvite(u64, bool),
+    /// The Last Man: a ghost's strike at this player (id), a ghost's vote for the next round's
+    /// twist (index into the snapshot's `twists`), and the main menu's countdown.
+    LastManStrike(u32),
+    LastManVote(usize),
+    LastManBanner,
     /// The menus' bar of the mapping session left: back into it, or forget it.
     BackToSession,
     ForgetSession,

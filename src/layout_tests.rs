@@ -102,6 +102,8 @@ pub(crate) fn state() -> State {
     s.window_w = 1920.0;
     s.window_h = 1080.0;
     s.mouse = (-1000.0, -1000.0);
+    // The Last Man's countdown is up (2h 14m before it), so the main menu is checked with it.
+    s.event_clock = Some(1_797_087_600 - 8_040);
     s
 }
 
