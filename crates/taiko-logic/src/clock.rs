@@ -282,32 +282,48 @@ pub struct FrameRate {
     /// Since when frames are counted, and how many so far.
     window: Option<(Instant, u32)>,
     fast: bool,
-    /// The queue is on but its rate isn't counted yet.
-    trying: bool,
-    /// The screen the queue was last tried on (when it came up): one try a screen, as each
-    /// rebuilds the swapchain.
-    tried_on: Option<Instant>,
-    /// The frame cap of the last frame. A change of it (the focus lost or back, the pause menu)
-    /// earns a new try: the rate under a cap turns the queue off without saying it doesn't pay.
+    /// The queue is on for a trial in this screen kind (`in_play`) and its rate isn't counted yet.
+    trying: Option<bool>,
+    /// Whether the queue has already been tried outside gameplay (`[0]`) or in gameplay (`[1]`)
+    /// for the current window/cap configuration. Keeping this per screen kind (not per map start)
+    /// avoids rebuilding the swapchain on every map entry or retry when a try didn't pay off.
+    tried: [bool; 2],
+    /// The frame cap of the last frame. A change of it earns a new try: the rate under a cap turns
+    /// the queue off without saying it doesn't pay.
     cap: u32,
 }
 
 impl FrameRate {
-    /// Counts a frame of the screen that came up at `screen`, drawn under frame cap `cap`
-    /// (0 = none); `held` is true while a temporary cap (pause menu, unfocused window) is
-    /// holding the rate down. Returns the new answer when it changes.
+    /// Allows a fresh queue trial after the window surface, size or resolution scale changes.
+    pub fn on_surface_change(&mut self) {
+        self.window = None;
+        self.tried = [false; 2];
+    }
+
+    /// Counts a frame (`in_play` = gameplay vs menus), drawn under frame cap `cap` (0 = none);
+    /// `held` is true while a temporary cap (pause menu, unfocused window) is holding the rate
+    /// down. Returns the new answer when it changes.
     pub fn frame(
         &mut self,
         now: Instant,
         uncapped: bool,
-        screen: Instant,
+        in_play: bool,
         cap: u32,
         held: bool,
     ) -> Option<bool> {
         if !uncapped {
             self.window = None;
-            self.trying = false;
-            return std::mem::take(&mut self.fast).then_some(false);
+            if let Some(slot) = self.trying.take() {
+                // Left uncapped mode before the trial finished: drop the unproven queue and allow
+                // a fresh try next time.
+                self.fast = false;
+                self.tried[usize::from(slot)] = false;
+                return Some(false);
+            }
+            // In Fifo the swapchain already uses its own queue (`swapchain_frame_latency` ignores
+            // `fast_frames`), so keeping a proven `fast` avoids rebuilding the swapchain 500 ms
+            // into the next uncapped map.
+            return None;
         }
         if held {
             // A temporary cap (pause menu or unfocused window) shouldn't tear down the frame
@@ -318,11 +334,11 @@ impl FrameRate {
         if cap != self.cap {
             self.cap = cap;
             self.window = None;
-            self.tried_on = None;
+            self.tried = [false; 2];
         }
         if cap > 0 && (cap as f64) < FAST_FPS {
             self.window = None;
-            self.trying = false;
+            self.trying = None;
             return std::mem::take(&mut self.fast).then_some(false);
         }
         let (start, frames) = self.window.get_or_insert((now, 0));
@@ -333,7 +349,7 @@ impl FrameRate {
         }
         let fps = *frames as f64 / span.as_secs_f64();
         self.window = None;
-        let limit = if std::mem::take(&mut self.trying) {
+        let limit = if self.trying.take().is_some() {
             FAST_FPS
         } else {
             NOT_FAST_FPS
@@ -345,10 +361,11 @@ impl FrameRate {
             }
             return None;
         }
-        if fps >= NOT_FAST_FPS && self.tried_on != Some(screen) {
-            self.tried_on = Some(screen);
+        let slot = usize::from(in_play);
+        if fps >= NOT_FAST_FPS && !self.tried[slot] {
+            self.tried[slot] = true;
             self.fast = true;
-            self.trying = true;
+            self.trying = Some(in_play);
             return Some(true);
         }
         None
@@ -603,27 +620,25 @@ mod tests {
         assert!((prev - (-1_534.0 + 100.0)).abs() < 1.5, "converged: {prev}");
     }
 
-    /// `fps` frames a second for `secs`, from `t`, on a screen that comes up then: every answer
-    /// it gave.
+    /// `fps` frames a second for `secs`, from `t`, in gameplay: every answer it gave.
     fn run(r: &mut FrameRate, t: &mut Instant, fps: f64, secs: f64, uncapped: bool) -> Vec<bool> {
-        let screen = *t;
-        on_screen(r, t, fps, secs, uncapped, screen)
+        on_screen(r, t, fps, secs, uncapped, true)
     }
 
-    /// The same on the screen that came up at `screen`.
+    /// The same in gameplay (`in_play = true`) or menus (`in_play = false`).
     fn on_screen(
         r: &mut FrameRate,
         t: &mut Instant,
         fps: f64,
         secs: f64,
         uncapped: bool,
-        screen: Instant,
+        in_play: bool,
     ) -> Vec<bool> {
         let step = Duration::from_secs_f64(1.0 / fps);
         (0..(fps * secs) as u32)
             .filter_map(|_| {
                 *t += step;
-                r.frame(*t, uncapped, screen, 0, false)
+                r.frame(*t, uncapped, in_play, 0, false)
             })
             .collect()
     }
@@ -642,17 +657,25 @@ mod tests {
     }
 
     #[test]
-    fn a_try_of_the_queue_that_does_not_pay_waits_for_the_next_screen() {
+    fn a_failed_try_in_play_does_not_retry_on_next_map_until_surface_changes() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        let song = t;
         assert_eq!(
-            on_screen(&mut r, &mut t, 1900.0, 1.2, true, song),
+            on_screen(&mut r, &mut t, 1900.0, 1.2, true, true),
             [true, false]
         );
-        assert!(on_screen(&mut r, &mut t, 1900.0, 30.0, true, song).is_empty());
-        let results = t;
+        // Subsequent maps and retries in gameplay don't rebuild the swapchain again.
+        assert!(on_screen(&mut r, &mut t, 1900.0, 30.0, true, true).is_empty());
+        // Menus still get their own single try if uncapped.
         assert_eq!(
-            on_screen(&mut r, &mut t, 1900.0, 1.2, true, results),
+            on_screen(&mut r, &mut t, 1900.0, 1.2, true, false),
+            [true, false]
+        );
+        assert!(on_screen(&mut r, &mut t, 1900.0, 5.0, true, false).is_empty());
+        // Returning to gameplay still does not retry until the surface/size/scale changes.
+        assert!(on_screen(&mut r, &mut t, 1900.0, 5.0, true, true).is_empty());
+        r.on_surface_change();
+        assert_eq!(
+            on_screen(&mut r, &mut t, 1900.0, 1.2, true, true),
             [true, false]
         );
     }
@@ -660,63 +683,59 @@ mod tests {
     #[test]
     fn a_cap_for_a_while_gives_the_queue_a_new_try() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        let song = t;
-        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, song), [true]);
+        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, true), [true]);
         let step = Duration::from_secs_f64(1.0 / 30.0);
         let unfocused: Vec<bool> = (0..60)
             .filter_map(|_| {
                 t += step;
-                r.frame(t, true, song, 30, false)
+                r.frame(t, true, true, 30, false)
             })
             .collect();
         assert_eq!(unfocused, [false]);
-        assert_eq!(on_screen(&mut r, &mut t, 4000.0, 1.2, true, song), [true]);
+        assert_eq!(on_screen(&mut r, &mut t, 4000.0, 1.2, true, true), [true]);
     }
 
     #[test]
     fn temporary_cap_pause_keeps_queue_without_rebuilding_on_resume() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        let song = t;
-        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, song), [true]);
+        assert_eq!(on_screen(&mut r, &mut t, 5400.0, 1.2, true, true), [true]);
         let step = Duration::from_secs_f64(1.0 / 144.0);
         let paused: Vec<bool> = (0..288)
             .filter_map(|_| {
                 t += step;
-                r.frame(t, true, song, 144, true)
+                r.frame(t, true, true, 144, true)
             })
             .collect();
         assert!(paused.is_empty());
-        assert!(on_screen(&mut r, &mut t, 4000.0, 2.0, true, song).is_empty());
+        assert!(on_screen(&mut r, &mut t, 4000.0, 2.0, true, true).is_empty());
     }
 
     #[test]
     fn temporary_cap_after_failed_try_does_not_retry_on_resume() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        let song = t;
         assert_eq!(
-            on_screen(&mut r, &mut t, 1500.0, 1.2, true, song),
+            on_screen(&mut r, &mut t, 1500.0, 1.2, true, true),
             [true, false]
         );
         let step = Duration::from_secs_f64(1.0 / 144.0);
         let paused: Vec<bool> = (0..288)
             .filter_map(|_| {
                 t += step;
-                r.frame(t, true, song, 144, true)
+                r.frame(t, true, true, 144, true)
             })
             .collect();
         assert!(paused.is_empty());
-        assert!(on_screen(&mut r, &mut t, 1500.0, 5.0, true, song).is_empty());
+        assert!(on_screen(&mut r, &mut t, 1500.0, 5.0, true, true).is_empty());
     }
 
     #[test]
     fn configured_cap_below_fast_fps_never_tries_queue() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        let song = t;
         let step = Duration::from_secs_f64(1.0 / 1200.0);
         let changes: Vec<bool> = (0..3600)
             .filter_map(|_| {
                 t += step;
-                r.frame(t, true, song, 1200, false)
+                r.frame(t, true, true, 1200, false)
             })
             .collect();
         assert!(changes.is_empty());
@@ -731,10 +750,24 @@ mod tests {
     }
 
     #[test]
-    fn vsync_ends_it_at_once() {
+    fn vsync_keeps_proven_queue_across_menu_and_next_map() {
         let (mut r, mut t) = (FrameRate::default(), Instant::now());
-        assert_eq!(run(&mut r, &mut t, 8000.0, 2.0, true), [true]);
-        assert_eq!(run(&mut r, &mut t, 165.0, 1.0, false), [false]);
+        assert_eq!(on_screen(&mut r, &mut t, 8000.0, 2.0, true, true), [true]);
+        // Returning to song select with menu_vsync (Fifo) keeps the proven queue state.
+        assert!(on_screen(&mut r, &mut t, 165.0, 1.0, false, false).is_empty());
+        // Entering the next map starts with the queue already on, with no 500 ms rebuild.
+        assert!(on_screen(&mut r, &mut t, 4000.0, 2.0, true, true).is_empty());
+    }
+
+    #[test]
+    fn vsync_during_unproven_trial_drops_queue_and_rearms_try() {
+        let (mut r, mut t) = (FrameRate::default(), Instant::now());
+        // 0.6 s into map 1: trial starts, not yet confirmed.
+        assert_eq!(on_screen(&mut r, &mut t, 1900.0, 0.6, true, true), [true]);
+        // Quit to menu_vsync before the second 500 ms window finishes: drop unproven queue.
+        assert_eq!(on_screen(&mut r, &mut t, 165.0, 0.2, false, false), [false]);
+        // Next map gets a clean trial.
+        assert_eq!(on_screen(&mut r, &mut t, 4000.0, 1.2, true, true), [true]);
     }
 
     #[test]

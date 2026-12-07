@@ -208,7 +208,7 @@ pub(super) fn render_loop(
             held_cap,
             compensate_vsync,
             refresh_hz,
-            screen_since,
+            in_play,
             surface,
             size,
             atlas,
@@ -250,7 +250,7 @@ pub(super) fn render_loop(
                 held_cap,
                 s.cfg.vsync_compensation,
                 s.refresh_hz,
-                s.scene_since,
+                s.scene.is_play(),
                 surface,
                 size,
                 s.sprites_upload.take(),
@@ -265,9 +265,11 @@ pub(super) fn render_loop(
         // GPU waits and uploads never hold the input/state mutex.
         if let Some((surface, w, h)) = surface {
             renderer.set_surface(surface, w, h);
+            frame_rate.on_surface_change();
         }
         if let Some((w, h)) = size {
             renderer.resize(w, h);
+            frame_rate.on_surface_change();
         }
         renderer.letterbox = letterbox;
         renderer.safe = safe;
@@ -277,7 +279,10 @@ pub(super) fn render_loop(
             lock(&state).present = renderer.present;
         }
         let present = renderer.present;
-        renderer.pixel_scale = pixel_scale;
+        if renderer.pixel_scale != pixel_scale {
+            renderer.pixel_scale = pixel_scale;
+            frame_rate.on_surface_change();
+        }
         // What goes up to the GPU this frame, for a new background to wait its turn behind
         // (`UPLOAD_BUDGET`).
         let mut uploaded = 0;
@@ -634,7 +639,7 @@ pub(super) fn render_loop(
         if let Some(fast) = frame_rate.frame(
             acquired,
             present != PresentChoice::Fifo,
-            screen_since,
+            in_play,
             cap,
             held_cap,
         ) {
