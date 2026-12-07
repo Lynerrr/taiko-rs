@@ -205,14 +205,14 @@ impl Screen for Lobby {
         }
         match code {
             KeyCode::Space | KeyCode::KeyR if s.me().is_some_and(|p| p.spectator) => {
-                state.toast("you're spectating: S to play instead".into());
+                state.toast(tr!("you're spectating: S to play instead").into());
             }
             KeyCode::Space | KeyCode::KeyR => {
                 if s.me().is_some_and(|p| p.has_map) {
                     s.ready = !s.me().is_some_and(|p| p.ready);
                     s.client.send(net::ClientMsg::Ready(s.ready));
                 } else {
-                    state.toast("you don't have this map".into());
+                    state.toast(tr!("you don't have this map").into());
                 }
             }
             KeyCode::BracketLeft | KeyCode::BracketRight if s.is_host() && !s.in_match => {
@@ -248,7 +248,7 @@ impl Screen for Lobby {
                 if s.is_host() && !s.in_match =>
             {
                 let Some(mut m) = s.map.clone() else {
-                    state.toast("pick a map first (M)".into());
+                    state.toast(tr!("pick a map first (M)").into());
                     return;
                 };
                 let option = match code {
@@ -309,7 +309,7 @@ impl Screen for Lobby {
             // starting from the ones the host had).
             KeyCode::KeyF if s.is_host() && !s.in_match => {
                 let Some(mut m) = s.map.clone() else {
-                    state.toast("pick a map first (M)".into());
+                    state.toast(tr!("pick a map first (M)").into());
                     return;
                 };
                 if m.defense.is_some() {
@@ -347,7 +347,7 @@ impl Screen for Lobby {
             // host's for all.
             KeyCode::KeyV if s.is_host() && !s.in_match => {
                 let Some(mut m) = s.map.clone() else {
-                    state.toast("pick a map first (M)".into());
+                    state.toast(tr!("pick a map first (M)").into());
                     return;
                 };
                 if m.defense.is_some() {
@@ -405,7 +405,7 @@ impl Screen for Lobby {
                 if s.have_map {
                     s.client.send(net::ClientMsg::Spectate(true));
                 } else {
-                    state.toast("you need the map to spectate".into());
+                    state.toast(tr!("you need the map to spectate").into());
                 }
             }
             // Before a match: watch it (and the next ones) instead of playing.
@@ -437,7 +437,7 @@ impl Screen for Lobby {
                     s.client.send(net::ClientMsg::RequestMap);
                     state.host_map_asked = true;
                     state.host_asked_at = Some(Instant::now());
-                    state.toast("getting the map from the host...".into());
+                    state.toast(tr!("getting the map from the host...").into());
                 }
             }
             KeyCode::KeyM if s.is_host() && !s.in_match => {
@@ -448,7 +448,7 @@ impl Screen for Lobby {
                 if s.players.iter().any(|p| p.ready && p.has_map) {
                     s.client.send(net::ClientMsg::StartMatch);
                 } else {
-                    state.toast("nobody is ready yet".into());
+                    state.toast(tr!("nobody is ready yet").into());
                 }
             }
             KeyCode::Tab => state.scene = SongSelect::scene(),

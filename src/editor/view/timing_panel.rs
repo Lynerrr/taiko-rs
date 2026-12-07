@@ -113,12 +113,15 @@ impl View {
             + 2.0
             + 2.0 * ROW
             + 6.0
-            + look::width(Look::Toggle, "Kiai")
-            + look::width(Look::Toggle, "Omit bar")
+            + look::width(Look::Toggle, tr!("Kiai"))
+            + look::width(Look::Toggle, tr!("Omit bar"))
             + 6.0;
-        let need = steps
-            .max(meter)
-            .max(row(&["-1 bar", "+1 bar", "-1 beat", "+1 beat"]));
+        let need = steps.max(meter).max(row(&[
+            tr!("-1 bar"),
+            tr!("+1 bar"),
+            tr!("-1 beat"),
+            tr!("+1 beat"),
+        ]));
         let two = w >= 2.0 * need + 16.0;
         let col = if two { (w - 16.0) / 2.0 } else { w };
         let (lx, rx) = (x, if two { x + col + 16.0 } else { x });
@@ -126,27 +129,29 @@ impl View {
         // Position: where the line sits, and moving it along the grid. The toggle on its heading
         // says whether the notes go with it.
         let follow = self.ed.follow_timing;
-        let mut ly = self.heading(c, lx, y, col, "Position");
-        let label = "Notes follow";
+        let mut ly = self.heading(c, lx, y, col, tr!("Position"));
+        let label = tr!("Notes follow");
         let tw = look::width(Look::Toggle, label);
         let r = [lx + col - tw, y - 3.0, tw, 12.0];
         self.styled(c, r, label, Btn::C(Cmd::FollowTiming), follow, Look::Toggle);
         self.tips.push((r, Cmd::FollowTiming.tip()));
         let notes = if follow {
-            "Its notes and green lines move with it."
+            tr!("Its notes and green lines move with it.")
         } else {
-            "The notes stay where they are."
+            tr!("The notes stay where they are.")
         };
-        let bar_back =
-            format!("Move the line one bar (its meter's worth of beats) earlier. {notes}");
-        let bar_on = format!("Move the line one bar later. {notes}");
-        let beat_back = format!("Move the line one beat earlier. {notes}");
-        let beat_on = format!("Move the line one beat later. {notes}");
+        let bar_back = tr!(
+            "Move the line one bar (its meter's worth of beats) earlier. {notes}";
+            notes
+        );
+        let bar_on = tr!("Move the line one bar later. {notes}"; notes);
+        let beat_back = tr!("Move the line one beat earlier. {notes}"; notes);
+        let beat_on = tr!("Move the line one beat later. {notes}"; notes);
         self.number(
             c,
             lx,
             ly,
-            "Time",
+            tr!("Time"),
             Field::Time,
             &format!("{} ms", fmt_num(p.time)),
             70.0,
@@ -156,12 +161,12 @@ impl View {
             c,
             lx,
             ly,
-            "Nudge",
+            tr!("Nudge"),
             &[
-                ("-10", TAct::Ms(-10), "Move the line 10 ms earlier"),
-                ("-1", TAct::Ms(-1), "Move the line 1 ms earlier"),
-                ("+1", TAct::Ms(1), "Move the line 1 ms later"),
-                ("+10", TAct::Ms(10), "Move the line 10 ms later"),
+                ("-10", TAct::Ms(-10), tr!("Move the line 10 ms earlier")),
+                ("-1", TAct::Ms(-1), tr!("Move the line 1 ms earlier")),
+                ("+1", TAct::Ms(1), tr!("Move the line 1 ms later")),
+                ("+10", TAct::Ms(10), tr!("Move the line 10 ms later")),
             ],
         );
         ly += ROW + 3.0;
@@ -169,24 +174,24 @@ impl View {
             c,
             lx,
             ly,
-            "Move",
+            tr!("Move"),
             &[
-                ("-1 bar", TAct::Bars(-1), bar_back.as_str()),
-                ("+1 bar", TAct::Bars(1), bar_on.as_str()),
-                ("-1 beat", TAct::Beats(-1), beat_back.as_str()),
-                ("+1 beat", TAct::Beats(1), beat_on.as_str()),
+                (tr!("-1 bar"), TAct::Bars(-1), bar_back.as_str()),
+                (tr!("+1 bar"), TAct::Bars(1), bar_on.as_str()),
+                (tr!("-1 beat"), TAct::Beats(-1), beat_back.as_str()),
+                (tr!("+1 beat"), TAct::Beats(1), beat_on.as_str()),
             ],
         );
         ly += ROW + 3.0;
 
         // Tempo.
         let mut ry = if two { y } else { ly + 2.0 };
-        ry = self.heading(c, rx, ry, col, "Tempo");
+        ry = self.heading(c, rx, ry, col, tr!("Tempo"));
         self.number(
             c,
             rx,
             ry,
-            "BPM",
+            tr!("BPM"),
             Field::Bpm,
             &format!("{:.3}", p.bpm().unwrap_or(0.0)),
             70.0,
@@ -196,22 +201,30 @@ impl View {
             c,
             rx,
             ry,
-            "Step",
+            tr!("Step"),
             &[
-                ("-1", TAct::Bpm(-100), "1 BPM slower"),
-                ("+1", TAct::Bpm(100), "1 BPM faster"),
-                ("-0.01", TAct::Bpm(-1), "0.01 BPM slower"),
-                ("+0.01", TAct::Bpm(1), "0.01 BPM faster"),
-                ("x2", TAct::BpmTimes(true), "Twice the BPM"),
-                ("/2", TAct::BpmTimes(false), "Half the BPM"),
+                ("-1", TAct::Bpm(-100), tr!("1 BPM slower")),
+                ("+1", TAct::Bpm(100), tr!("1 BPM faster")),
+                ("-0.01", TAct::Bpm(-1), tr!("0.01 BPM slower")),
+                ("+0.01", TAct::Bpm(1), tr!("0.01 BPM faster")),
+                ("x2", TAct::BpmTimes(true), tr!("Twice the BPM")),
+                ("/2", TAct::BpmTimes(false), tr!("Half the BPM")),
             ],
         );
         ry += ROW + 3.0;
-        let after = self.number(c, rx, ry, "Meter", Field::Meter, &p.meter.to_string(), 40.0);
+        let after = self.number(
+            c,
+            rx,
+            ry,
+            tr!("Meter"),
+            Field::Meter,
+            &p.meter.to_string(),
+            40.0,
+        );
         let mut bx = after + 6.0;
         for (label, b, on) in [
-            ("Kiai", Btn::Kiai, p.kiai()),
-            ("Omit bar", Btn::Omit, p.omits_barline()),
+            (tr!("Kiai"), Btn::Kiai, p.kiai()),
+            (tr!("Omit bar"), Btn::Omit, p.omits_barline()),
         ] {
             let bw = look::width(Look::Toggle, label);
             if bx + bw <= rx + col {
@@ -223,15 +236,23 @@ impl View {
 
         // Hitsounds, and the line itself.
         let mut y2 = ly.max(ry) + 2.0;
-        y2 = self.heading(c, x, y2, w, "Sound");
+        y2 = self.heading(c, x, y2, w, tr!("Sound"));
         let third = (w - 8.0) / 3.0;
         let fw = (third - CAPTION - 2.0 - 2.0 * ROW).max(24.0);
-        self.number(c, x, y2, "Volume", Field::Volume, &p.volume.to_string(), fw);
+        self.number(
+            c,
+            x,
+            y2,
+            tr!("Volume"),
+            Field::Volume,
+            &p.volume.to_string(),
+            fw,
+        );
         self.number(
             c,
             x + third + 4.0,
             y2,
-            "Sample",
+            tr!("Sample"),
             Field::Sample,
             sample_name(p.sample_set),
             fw,
@@ -240,7 +261,7 @@ impl View {
             c,
             x + 2.0 * (third + 4.0),
             y2,
-            "Index",
+            tr!("Index"),
             Field::Index,
             &p.sample_index.to_string(),
             fw,
@@ -249,18 +270,18 @@ impl View {
         let mut bx = x;
         for (label, b, how, tip) in [
             (
-                "At playhead",
+                tr!("At playhead"),
                 Btn::T(TAct::Here),
                 Look::Action,
-                "Move the line to the playhead",
+                tr!("Move the line to the playhead"),
             ),
             (
-                "Clone here",
+                tr!("Clone here"),
                 Btn::T(TAct::CloneHere),
                 Look::Action,
-                "Copy the line to the playhead",
+                tr!("Copy the line to the playhead"),
             ),
-            ("Delete", Btn::C(Cmd::DeleteLine), Look::Danger, ""),
+            (tr!("Delete"), Btn::C(Cmd::DeleteLine), Look::Danger, ""),
         ] {
             let bw = look::width(how, label);
             self.styled(c, [bx, y2, bw, ROW], label, b, false, how);

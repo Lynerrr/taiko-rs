@@ -933,14 +933,23 @@ impl State {
         let tab_w = 104.0;
         let (ty, inner) = (y + 8.0, w - 16.0);
         let local = Hit::BoardTab(false);
-        c.button(x + 8.0, ty, tab_w, TAB_H, "Local", SMALL, local, !online);
+        c.button(
+            x + 8.0,
+            ty,
+            tab_w,
+            TAB_H,
+            tr!("Local"),
+            SMALL,
+            local,
+            !online,
+        );
         let net = Hit::BoardTab(true);
         c.button(
             x + 16.0 + tab_w,
             ty,
             tab_w,
             TAB_H,
-            "Online",
+            tr!("Online"),
             SMALL,
             net,
             online,
@@ -952,7 +961,7 @@ impl State {
             ty,
             site_w,
             TAB_H,
-            "Website",
+            tr!("Website"),
             SMALL,
             site,
             false,
@@ -1296,8 +1305,8 @@ impl State {
     /// Settings: the sections down the side and the rows of the one open, or the search's.
     pub(crate) fn draw_mobile_settings(&mut self, c: &mut Canvas) {
         let w = c.width;
-        let x = back_button(c, "< BACK", Hit::Key(KeyCode::Escape));
-        crate::style::title(c, x + 6.0, 12.0, MEDIUM, 0xffffff, "SETTINGS");
+        let x = back_button(c, tr!("< BACK"), Hit::Key(KeyCode::Escape));
+        crate::style::title(c, x + 6.0, 12.0, MEDIUM, 0xffffff, tr!("SETTINGS"));
         let box_w = (w * 0.34).min(340.0);
         let search = self.settings_ui.search.clone();
         search_box(
@@ -1678,7 +1687,7 @@ impl State {
                 false,
             );
         }
-        crate::style::title(c, 6.0, 12.0, MEDIUM, 0xffffff, "MODS");
+        crate::style::title(c, 6.0, 12.0, MEDIUM, 0xffffff, tr!("MODS"));
         let unsaved = if picked.unranked() {
             tr!("  (not saved)")
         } else if picked.in_rework() {
@@ -1771,7 +1780,7 @@ impl State {
     ) {
         use crate::browse::Source;
         let (w, dt) = (c.width - self.tab_room(), c.dt_ms);
-        let x = back_button(c, "< BACK", Hit::Key(KeyCode::Escape));
+        let x = back_button(c, tr!("< BACK"), Hit::Key(KeyCode::Escape));
         let (source_w, status_w, sort_w) = (120.0, 192.0, 180.0);
         let search_w = w - x - source_w - status_w - sort_w - 24.0;
         let query = self.browse.query.clone();

@@ -77,7 +77,7 @@ impl View {
     pub fn menu_end() -> f32 {
         4.0 + menu::MENUS
             .iter()
-            .map(|m| Canvas::text_width(7.0, m.name) + 14.0)
+            .map(|m| Canvas::text_width(7.0, m.label()) + 14.0)
             .sum::<f32>()
     }
 
@@ -87,7 +87,8 @@ impl View {
         c.rect(0.0, h - 1.0, w, 1.0, rgba(EDGE, 1.0));
         let mut x = 4.0;
         for (i, m) in menu::MENUS.iter().enumerate() {
-            let tw = Canvas::text_width(7.0, m.name) + 14.0;
+            let label = m.label();
+            let tw = Canvas::text_width(7.0, label) + 14.0;
             let open = self.menu == Some(i);
             if open || c.hovered(x, 0.0, tw, h) {
                 c.rect(
@@ -98,7 +99,7 @@ impl View {
                     rgba(if open { 0x3a3a52 } else { 0x23232f }, 1.0),
                 );
             }
-            c.text(x + 7.0, 3.5, 7.0, rgba(0xffffff, 1.0), m.name);
+            c.text(x + 7.0, 3.5, 7.0, rgba(0xffffff, 1.0), label);
             self.buttons.push(([x, 0.0, tw, h], Btn::Menu(i)));
             x += tw;
         }
@@ -107,7 +108,7 @@ impl View {
             right = x - 8.0;
         }
         if self.ed.modified() {
-            let mark = "unsaved changes";
+            let mark = tr!("unsaved changes");
             c.text_right(right, 3.5, 7.0, rgba(WARN, 1.0), mark);
             right -= Canvas::text_width(7.0, mark) + 12.0;
         }
@@ -232,7 +233,11 @@ impl View {
         let end = bx + bw - 4.0;
         // Right edge first, so what doesn't fit is what matters least.
         let mut right = end;
-        let save = if self.ed.modified() { "Save *" } else { "Save" };
+        let save = if self.ed.modified() {
+            tr!("Save *")
+        } else {
+            tr!("Save")
+        };
         let sw = Canvas::text_width(7.0, save) + 14.0;
         right -= sw;
         self.button(
@@ -242,7 +247,7 @@ impl View {
             Btn::C(Cmd::Save),
             self.ed.modified(),
         );
-        for (label, cmd) in [("Redo", Cmd::Redo), ("Undo", Cmd::Undo)] {
+        for (label, cmd) in [(tr!("Redo"), Cmd::Redo), (tr!("Undo"), Cmd::Undo)] {
             let w = Canvas::text_width(7.0, label) + 14.0;
             right -= w + 3.0;
             if right > x + 220.0 {
@@ -256,7 +261,7 @@ impl View {
         self.button(
             c,
             [x, by + 3.0, pw, bh - 6.0],
-            if playing { "Pause" } else { "Play" },
+            if playing { tr!("Pause") } else { tr!("Play") },
             Btn::C(Cmd::Play),
             playing,
         );
@@ -281,10 +286,10 @@ impl View {
         self.buttons.push((r, Btn::Clock));
         self.tips.push((
             r,
-            "Click to type a time to jump to, then Enter: 1:23.456, 01:23:456 or ms. Ctrl+V pastes one, Ctrl+C copies it.".to_string(),
+            tr!("Click to type a time to jump to, then Enter: 1:23.456, 01:23:456 or ms. Ctrl+V pastes one, Ctrl+C copies it.").to_string(),
         ));
         x += tw + 5.0;
-        let label = "copy";
+        let label = tr!("copy");
         let cw = Canvas::text_width(5.5, label) + 6.0;
         let cr = [x, by + 7.0, cw, 9.0];
         let hot = c.hovered(cr[0], cr[1], cr[2], cr[3]);
@@ -306,18 +311,20 @@ impl View {
         self.buttons.push((cr, Btn::CopyTime));
         self.tips.push((
             cr,
-            "Copies the time as osu! writes it for modding (01:23:456 - ); in a session's chat it is a link.".to_string(),
+            tr!("Copies the time as osu! writes it for modding (01:23:456 - ); in a session's chat it is a link.").to_string(),
         ));
         x += cw + 10.0;
         if x + 100.0 < right {
             let snap = format!("1/{}", self.ed.snap);
-            let tip = "Click to pick a snap or make your own snap presets; the wheel then steps only through the preset's snaps.";
+            let tip = tr!(
+                "Click to pick a snap or make your own snap presets; the wheel then steps only through the preset's snaps."
+            );
             let open = Some((Btn::Snap(SnapAct::Open), tip));
             x = self.stepper(
                 c,
                 x,
                 y,
-                "Snap",
+                tr!("Snap"),
                 &snap,
                 Cmd::SnapStep(-1),
                 Cmd::SnapStep(1),
@@ -330,7 +337,7 @@ impl View {
                 c,
                 x,
                 y,
-                "Speed",
+                tr!("Speed"),
                 &rate,
                 Cmd::RateStep(-1),
                 Cmd::RateStep(1),
@@ -338,8 +345,9 @@ impl View {
             );
         }
         if x + 90.0 < right {
-            c.text(x, y + 6.5, 6.0, rgba(FAINT, 1.0), "Zoom");
-            x += Canvas::text_width(6.0, "Zoom") + 5.0;
+            let zoom = tr!("Zoom");
+            c.text(x, y + 6.5, 6.0, rgba(FAINT, 1.0), zoom);
+            x += Canvas::text_width(6.0, zoom) + 5.0;
             self.button(
                 c,
                 [x, y + 2.0, 14.0, 16.0],
@@ -357,7 +365,7 @@ impl View {
             self.button(
                 c,
                 [x + 32.0, y + 2.0, 22.0, 16.0],
-                "Fit",
+                tr!("Fit"),
                 Btn::C(Cmd::ZoomFit),
                 false,
             );
@@ -368,24 +376,24 @@ impl View {
 
     fn tool_hint(&self) -> &'static str {
         match self.ed.tool {
-            Tool::Select => {
+            Tool::Select => tr!(
                 "Click a note to select it; drag empty space to select a box. Drag a note to move it, drag the end of a roll to stretch it."
-            }
-            Tool::Note => {
+            ),
+            Tool::Note => tr!(
                 "Click the lane to place a note on the grid. W makes the note in hand a kat (or a don again), E a big one. Click a placed note to give it that colour. Right click deletes."
-            }
-            Tool::Roll => {
+            ),
+            Tool::Roll => tr!(
                 "Press where the drumroll starts and drag to where it ends, or click the start and then the end."
-            }
-            Tool::Swell => {
+            ),
+            Tool::Swell => tr!(
                 "Press where the denden starts and drag to where it ends, or click the start and then the end."
-            }
+            ),
         }
     }
 
     pub(super) fn draw_compose_panel(&mut self, c: &mut Canvas) {
         let r = self.layout.inspector;
-        let (x, mut y) = self.panel_frame(c, r, "NOTES");
+        let (x, mut y) = self.panel_frame(c, r, tr!("NOTES"));
         // The numbers about the difficulty take the right side when there is room.
         let side = r[2] > 380.0;
         let w = if side {
@@ -396,23 +404,30 @@ impl View {
         let white = rgba(0xffffff, 1.0);
         let sel: Vec<HitObject> = self.selected_objects().into_iter().cloned().collect();
         let head = match sel.as_slice() {
-            [] => "Nothing selected".to_string(),
+            [] => tr!("Nothing selected").to_string(),
             [o] => {
                 let what = match o.taiko() {
-                    Taiko::Don => "don",
-                    Taiko::Kat => "kat",
-                    Taiko::Roll => "drumroll",
-                    Taiko::Swell => "denden",
+                    Taiko::Don => tr!("don"),
+                    Taiko::Kat => tr!("kat"),
+                    Taiko::Roll => tr!("drumroll"),
+                    Taiko::Swell => tr!("denden"),
                 };
                 let end = self.ed.end_of(o);
-                let big = if o.big() { "big " } else { "" };
+                let start = fmt_time(o.time);
                 if end > o.time {
-                    format!("{big}{what}  {} - {}", fmt_time(o.time), fmt_time(end))
+                    let end_s = fmt_time(end);
+                    if o.big() {
+                        tr!("big {what}  {start} - {end_s}"; what, start, end_s)
+                    } else {
+                        tr!("{what}  {start} - {end_s}"; what, start, end_s)
+                    }
+                } else if o.big() {
+                    tr!("big {what}  {start}"; what, start)
                 } else {
-                    format!("{big}{what}  {}", fmt_time(o.time))
+                    tr!("{what}  {start}"; what, start)
                 }
             }
-            many => format!("{} notes selected", many.len()),
+            many => tr!("{} notes selected", many.len()),
         };
         c.text(x, y, 7.5, white, &Canvas::fit(7.5, w, &head));
         y += 14.0;
@@ -432,16 +447,17 @@ impl View {
                 sel.iter().all(|o| o.big()),
             )
         };
-        let who = if !on_sel { "New notes:" } else { "Selected:" };
+        let new_notes = tr!("New notes:");
+        let who = if !on_sel { new_notes } else { tr!("Selected:") };
         c.text(x, y + 4.0, 6.0, rgba(FAINT, 1.0), who);
-        let bx = x + Canvas::text_width(6.0, "New notes:") + 8.0;
+        let bx = x + Canvas::text_width(6.0, new_notes).max(Canvas::text_width(6.0, who)) + 8.0;
         self.row(
             c,
             bx,
             y,
             &[
-                ("Kat  W".to_string(), Btn::C(Cmd::Kat), kat),
-                ("Big  E".to_string(), Btn::C(Cmd::Finish), big),
+                (tr!("Kat  W").to_string(), Btn::C(Cmd::Kat), kat),
+                (tr!("Big  E").to_string(), Btn::C(Cmd::Finish), big),
             ],
         );
         y += 22.0;
@@ -450,10 +466,18 @@ impl View {
             self.paragraph(c, x, y, w, 6.5, DIM, hint);
         } else {
             let items = [
-                ("Flip  Q".to_string(), Btn::C(Cmd::Flip), false),
-                ("Resnap".to_string(), Btn::Resnap, false),
-                ("Clone  Ctrl+D".to_string(), Btn::C(Cmd::Duplicate), false),
-                ("Reverse  Ctrl+G".to_string(), Btn::C(Cmd::Reverse), false),
+                (tr!("Flip  Q").to_string(), Btn::C(Cmd::Flip), false),
+                (tr!("Resnap").to_string(), Btn::Resnap, false),
+                (
+                    tr!("Clone  Ctrl+D").to_string(),
+                    Btn::C(Cmd::Duplicate),
+                    false,
+                ),
+                (
+                    tr!("Reverse  Ctrl+G").to_string(),
+                    Btn::C(Cmd::Reverse),
+                    false,
+                ),
             ];
             self.row(c, x, y, &items);
             y += 20.0;
@@ -463,16 +487,16 @@ impl View {
                 y,
                 &[
                     (
-                        "Nudge earlier  J".to_string(),
+                        tr!("Nudge earlier  J").to_string(),
                         Btn::C(Cmd::Nudge(false)),
                         false,
                     ),
                     (
-                        "Nudge later  K".to_string(),
+                        tr!("Nudge later  K").to_string(),
                         Btn::C(Cmd::Nudge(true)),
                         false,
                     ),
-                    ("Delete".to_string(), Btn::C(Cmd::Delete), false),
+                    (tr!("Delete").to_string(), Btn::C(Cmd::Delete), false),
                 ],
             );
             y += 22.0;
@@ -483,7 +507,7 @@ impl View {
                 w,
                 6.0,
                 FAINT,
-                "Resnap puts notes that are a hair off the grid back on it.",
+                tr!("Resnap puts notes that are a hair off the grid back on it."),
             );
         }
         if side {
@@ -502,7 +526,7 @@ impl View {
     /// The difficulty in numbers.
     fn draw_map_facts(&mut self, c: &mut Canvas, [x, mut y, w, h]: [f32; 4]) {
         c.rect(x - 8.0, y - 1.0, 1.0, h, rgba(EDGE, 1.0));
-        c.text(x, y, 6.0, rgba(FAINT, 1.0), "THIS DIFFICULTY");
+        c.text(x, y, 6.0, rgba(FAINT, 1.0), tr!("THIS DIFFICULTY"));
         y += 12.0;
         let (mut don, mut kat, mut roll, mut swell) = (0, 0, 0, 0);
         for o in &self.ed.chart.objects {
@@ -517,12 +541,12 @@ impl View {
             .and_then(|p| p.bpm())
             .unwrap_or(0.0);
         let lines = [
-            format!("{} notes", don + kat),
-            format!("{don} don, {kat} kat"),
-            format!("{roll} drumrolls, {swell} dendens"),
-            format!("{bpm:.1} BPM at the playhead"),
-            format!("Length {}", fmt_time(self.end_ms())),
-            format!("{} bookmarks", self.ed.bookmarks.len()),
+            tr!("{} notes", don + kat),
+            tr!("{don} don, {kat} kat"; don, kat),
+            tr!("{roll} drumrolls, {swell} dendens"; roll, swell),
+            tr!("{bpm:.1} BPM at the playhead"; bpm),
+            tr!("Length {}", fmt_time(self.end_ms())),
+            tr!("{} bookmarks", self.ed.bookmarks.len()),
         ];
         for l in lines {
             c.text(x, y, 7.0, rgba(0xd0d0e0, 1.0), &Canvas::fit(7.0, w, &l));
@@ -534,11 +558,11 @@ impl View {
 
     pub(super) fn draw_timing_panel(&mut self, c: &mut Canvas) {
         let r = self.layout.inspector;
-        let (x, y) = self.panel_frame(c, r, "TIMING LINES");
+        let (x, y) = self.panel_frame(c, r, tr!("TIMING LINES"));
         self.line_tabs(c, r[0] + r[2] - 8.0, r[1] + 2.0);
-        let label = "Metronome";
+        let label = tr!("Metronome");
         let mw = look::width(Look::Toggle, label);
-        let tabs = 2.0 * (Canvas::text_width(6.5, "SV tool") + 15.0);
+        let tabs = 2.0 * (Canvas::text_width(6.5, tr!("SV tool")) + 15.0);
         self.styled(
             c,
             [r[0] + r[2] - 8.0 - tabs - 12.0 - mw, r[1] + 2.0, mw, 12.0],
@@ -556,7 +580,7 @@ impl View {
 
     /// The Line / SV tool switch, ending at `right`.
     pub(super) fn line_tabs(&mut self, c: &mut Canvas, mut right: f32, y: f32) {
-        for (label, tab) in [("SV tool", 1u8), ("Line", 0u8)] {
+        for (label, tab) in [(tr!("SV tool"), 1u8), (tr!("Line"), 0u8)] {
             let bw = Canvas::text_width(6.5, label) + 12.0;
             right -= bw;
             self.button(
@@ -616,18 +640,25 @@ impl View {
             .sel_line
             .and_then(|id| self.ed.chart.timing_point(id).cloned());
         let head = match &line {
-            Some(p) => format!(
-                "{} line at {}",
-                if p.is_red() { "Red" } else { "Green" },
-                fmt_time(p.time)
-            ),
+            Some(p) => {
+                let at = fmt_time(p.time);
+                if p.is_red() {
+                    tr!("Red line at {at}"; at)
+                } else {
+                    tr!("Green line at {at}"; at)
+                }
+            }
             None => {
                 let t = &self.ed.chart.timing;
                 let p = timing::active_at(t, self.ed.time);
                 let bpm = timing::active_red(t, self.ed.time)
                     .and_then(|p| p.bpm())
                     .unwrap_or(0.0);
-                format!("Now: {bpm:.2} BPM   SV x{:.2}", p.map_or(1.0, |p| p.sv()))
+                tr!(
+                    "Now: {bpm:.2} BPM   SV x{:.2}",
+                    p.map_or(1.0, |p| p.sv());
+                    bpm
+                )
             }
         };
         c.text(
@@ -648,19 +679,20 @@ impl View {
                 return;
             }
             let mut fields: Vec<(Field, String)> = Vec::new();
-            fields.push((Field::Sv, format!("SV x{:.2}", p.sv())));
-            fields.push((Field::Volume, format!("Volume {}", p.volume)));
-            fields.push((
-                Field::Sample,
-                format!("Sample {}", sample_name(p.sample_set)),
-            ));
-            fields.push((Field::Index, format!("Index {}", p.sample_index)));
-            fields.push((Field::Time, format!("Time {}", fmt_time(p.time))));
+            fields.push((Field::Sv, tr!("SV x{:.2}", p.sv())));
+            fields.push((Field::Volume, tr!("Volume {}", p.volume)));
+            fields.push((Field::Sample, tr!("Sample {}", sample_name(p.sample_set))));
+            fields.push((Field::Index, tr!("Index {}", p.sample_index)));
+            fields.push((Field::Time, tr!("Time {}", fmt_time(p.time))));
             let fy = self.line_fields(c, x, y, w, fields);
-            let mut items = vec![("Kiai".to_string(), Btn::Kiai, p.kiai())];
-            items.push(("At playhead".to_string(), Btn::T(TAct::Here), false));
-            items.push(("Clone here".to_string(), Btn::T(TAct::CloneHere), false));
-            items.push(("Delete".to_string(), Btn::C(Cmd::DeleteLine), false));
+            let mut items = vec![(tr!("Kiai").to_string(), Btn::Kiai, p.kiai())];
+            items.push((tr!("At playhead").to_string(), Btn::T(TAct::Here), false));
+            items.push((
+                tr!("Clone here").to_string(),
+                Btn::T(TAct::CloneHere),
+                false,
+            ));
+            items.push((tr!("Delete").to_string(), Btn::C(Cmd::DeleteLine), false));
             self.wrap_row(c, x, fy, w, &items);
         } else {
             self.row(
@@ -668,9 +700,13 @@ impl View {
                 x,
                 y,
                 &[
-                    ("+ Red line  Ctrl+P".to_string(), Btn::C(Cmd::AddRed), false),
                     (
-                        "+ Green line  Ctrl+Shift+P".to_string(),
+                        tr!("+ Red line  Ctrl+P").to_string(),
+                        Btn::C(Cmd::AddRed),
+                        false,
+                    ),
+                    (
+                        tr!("+ Green line  Ctrl+Shift+P").to_string(),
                         Btn::C(Cmd::AddGreen),
                         false,
                     ),
@@ -683,7 +719,9 @@ impl View {
                 w,
                 6.5,
                 DIM,
-                "A red line sets the BPM and the beat grid; a green line sets the slider velocity (how fast notes scroll). Lines are added at the playhead. Click a line on the timeline or in the graph to edit it, F6 opens the window with them all.",
+                tr!(
+                    "A red line sets the BPM and the beat grid; a green line sets the slider velocity (how fast notes scroll). Lines are added at the playhead. Click a line on the timeline or in the graph to edit it, F6 opens the window with them all."
+                ),
             );
         }
     }
@@ -695,9 +733,13 @@ impl View {
         let end = self.end_ms().max(1.0);
         // Under the tips of the others' marks (see `draw_collab_overview`), which come later.
         let tip = if self.collab.is_some() {
-            "The whole song\nClick or drag to jump. Brown bars are the notes, orange is kiai, blue marks are bookmarks, green is the preview point. In a mapping session the coloured lines are the others (hover one to see who) and the strip along the top shows the parts."
+            tr!(
+                "The whole song\nClick or drag to jump. Brown bars are the notes, orange is kiai, blue marks are bookmarks, green is the preview point. In a mapping session the coloured lines are the others (hover one to see who) and the strip along the top shows the parts."
+            )
         } else {
-            "The whole song\nClick or drag to jump. Brown bars are the notes, orange is kiai, blue marks are bookmarks, green is the preview point."
+            tr!(
+                "The whole song\nClick or drag to jump. Brown bars are the notes, orange is kiai, blue marks are bookmarks, green is the preview point."
+            )
         };
         self.tips.push((self.layout.overview, tip.to_string()));
         c.rect(x, y, w, h, rgba(0x0e0e14, 1.0));
@@ -786,22 +828,25 @@ impl View {
             .and_then(|p| p.bpm())
             .unwrap_or(0.0);
         let fakes = self.ed.chart.objects.iter().filter(|o| o.fake).count();
-        let info = format!(
+        let fake_part = if fakes > 0 {
+            tr!(" + {fakes} fake"; fakes)
+        } else {
+            String::new()
+        };
+        let tko_part = if self.ed.chart.gimmick.is_some() {
+            "    .tko"
+        } else {
+            ""
+        };
+        let info = tr!(
             "{}    1/{} snap    {bpm:.1} BPM    SV x{:.2}    {} notes{}{}",
             fmt_time(self.ed.time),
             self.ed.snap,
             timing::sv_at(t, self.ed.time),
             self.ed.chart.objects.len() - fakes,
-            if fakes > 0 {
-                format!(" + {fakes} fake")
-            } else {
-                String::new()
-            },
-            if self.ed.chart.gimmick.is_some() {
-                "    .tko"
-            } else {
-                ""
-            },
+            fake_part,
+            tko_part;
+            bpm
         );
         c.text(x, y, 8.0, rgba(0xffffff, 1.0), &Canvas::fit(8.0, w, &info));
         if self.status != self.status_seen {
@@ -815,8 +860,9 @@ impl View {
             let n = self.ed.selection.len();
             if n > 0 && self.mode == Mode::Compose {
                 (
-                    format!(
-                        "{n} selected: Esc or a click on empty space deselects, Ctrl+click toggles one note"
+                    tr!(
+                        "{n} selected: Esc or a click on empty space deselects, Ctrl+click toggles one note";
+                        n
                     ),
                     DIM,
                 )
@@ -830,27 +876,32 @@ impl View {
             y + 22.0,
             5.5,
             rgba(FAINT, 1.0),
-            "? shortcuts   F1-F4 modes   F9 friends   Ctrl+S save",
+            tr!("? shortcuts   F1-F4 modes   F9 friends   Ctrl+S save"),
         );
     }
 
     fn mode_hint(&self) -> &'static str {
         match self.mode {
-            Mode::Compose => "Compose: place and edit notes. Hover anything for a tip.",
-            Mode::Gimmicks => {
+            Mode::Compose => tr!("Compose: place and edit notes. Hover anything for a tip."),
+            Mode::Gimmicks => tr!(
                 "Gimmicks: build stable-compatible structures at the playhead or on the selection."
-            }
-            Mode::Timing => {
+            ),
+            Mode::Timing => tr!(
                 "Timing: double click the graph to add a green line, drag a dot to change its velocity."
-            }
-            Mode::Effects => {
+            ),
+            Mode::Effects => tr!(
                 "Effects: animate the playfield. Only .tko maps play these; the .osu is untouched."
-            }
+            ),
         }
     }
 }
 
 /// A sample set as stable's timing panel names it.
 pub(super) fn sample_name(set: i32) -> &'static str {
-    ["Auto", "Normal", "Soft", "Drum"][set.clamp(0, 3) as usize]
+    match set.clamp(0, 3) {
+        0 => tr!("Auto"),
+        1 => tr!("Normal"),
+        2 => tr!("Soft"),
+        _ => tr!("Drum"),
+    }
 }

@@ -146,7 +146,13 @@ impl State {
             let w = canvas.width;
             canvas.rect(0.0, 0.0, w, 480.0, rgba(0x000000, 0.85));
             let phone = mobile::active();
-            canvas.text_centered(w / 2.0, 160.0, 14.0, rgba(0xffffff, 1.0), "Random seed");
+            canvas.text_centered(
+                w / 2.0,
+                160.0,
+                14.0,
+                rgba(0xffffff, 1.0),
+                tr!("Random seed"),
+            );
             canvas.input(
                 text_input::Field::Random,
                 [w / 2.0 - 180.0, 200.0, 360.0, 14.0],
@@ -162,7 +168,7 @@ impl State {
                 234.0,
                 7.0,
                 rgba(0x9a9ab0, 1.0),
-                "Same map + same seed = same colours. Retries keep the seed.",
+                tr!("Same map + same seed = same colours. Retries keep the seed."),
             );
             if phone {
                 // Tapping the number brings up the keyboard.
@@ -174,7 +180,7 @@ impl State {
                     by,
                     bw,
                     bh,
-                    "Apply",
+                    tr!("Apply"),
                     12.0,
                     key(KeyCode::Enter),
                     true,
@@ -184,7 +190,7 @@ impl State {
                     by,
                     bw,
                     bh,
-                    "New seed",
+                    tr!("New seed"),
                     12.0,
                     key(KeyCode::KeyR),
                     false,
@@ -194,7 +200,7 @@ impl State {
                     by,
                     bw,
                     bh,
-                    "Cancel",
+                    tr!("Cancel"),
                     12.0,
                     key(KeyCode::Escape),
                     false,
@@ -205,14 +211,14 @@ impl State {
                     250.0,
                     7.0,
                     rgba(0x9a9ab0, 1.0),
-                    "Delete clears   R new seed   Ctrl+C / Ctrl+V copy / paste",
+                    tr!("Delete clears   R new seed   Ctrl+C / Ctrl+V copy / paste"),
                 );
                 canvas.button(
                     w / 2.0 - 100.0,
                     280.0,
                     90.0,
                     24.0,
-                    "Apply",
+                    tr!("Apply"),
                     9.0,
                     hit::Hit::Key(KeyCode::Enter),
                     true,
@@ -222,7 +228,7 @@ impl State {
                     280.0,
                     90.0,
                     24.0,
-                    "Cancel",
+                    tr!("Cancel"),
                     9.0,
                     hit::Hit::Key(KeyCode::Escape),
                     false,
@@ -1026,9 +1032,9 @@ impl State {
             && let Some(text) = self.copy_text()
         {
             if clipboard::set(&text) {
-                self.toast(format!("copied: {text}"));
+                self.toast(tr!("copied: {text}"; text));
             } else {
-                self.toast("no clipboard to copy to".into());
+                self.toast(tr!("no clipboard to copy to").into());
             }
             return true;
         }

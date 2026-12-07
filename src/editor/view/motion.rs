@@ -6,7 +6,8 @@
 use super::look::{self, Look, look_of};
 use super::{Btn, Drag, Keys, Mode, View, draw_preview_hint, inside};
 use crate::editor::motion::{
-    BEFORES, PACES, PATHS, REVEALS, SPEEDS, ScrollMove, before_tracks, pace_track,
+    BEFORES, PACES, PATHS, REVEALS, SPEEDS, ScrollMove, before_label, before_tracks, pace_label,
+    pace_track, path_label, reveal_label,
 };
 use crate::game::{HIT_X, LANE_Y};
 use crate::hit::Canvas;
@@ -39,6 +40,22 @@ pub(super) const GRAPH_PROPS: [(NoteProp, &str, f64, f64); 9] = [
     (NoteProp::StretchY, "Tall", 0.0, 2.0),
     (NoteProp::Tint, "Tint", 0.0, 1.0),
 ];
+/// Translated label for `GRAPH_PROPS[i]`.
+fn graph_prop_label(i: usize) -> &'static str {
+    match i {
+        0 => tr!("Fade"),
+        1 => tr!("Size"),
+        2 => tr!("Up/down"),
+        3 => tr!("Sideways"),
+        4 => tr!("Turn"),
+        5 => tr!("Hide"),
+        6 => tr!("Wide"),
+        7 => tr!("Tall"),
+        8 => tr!("Tint"),
+        _ => GRAPH_PROPS.get(i).map_or("", |g| g.1),
+    }
+}
+
 /// The graph's beats: this many before the hit on the left, and after it on the right.
 const GRAPH_FAR: f64 = 4.0;
 const GRAPH_AFTER: f64 = 0.5;
@@ -97,71 +114,94 @@ pub enum MAct {
 }
 
 /// What to do when nothing is picked to shape.
-const PICK_FIRST: &str = "pick notes first: press 1 (Select), then click a note on the timeline or drag a box over several";
+fn pick_first() -> &'static str {
+    tr!(
+        "pick notes first: press 1 (Select), then click a note on the timeline or drag a box over several"
+    )
+}
 
 /// What each of the page's tabs is for.
-const TAB_ABOUT: [&str; 5] = [
-    "Pick notes on the timeline and give them a path: they fly in along it and land on the drum on time.",
-    "Pick notes on the timeline and give them a move: each note does it as its own hit nears.",
-    "Pick notes and make them show as another colour or size until just before the hit. Only the look lies.",
-    "One speed for the whole lane, like mania SV: 0 freezes every note, below 0 runs them back. Green lines stay as they are.",
-    "Fake notes look like notes and move like them, but are never hit: no score, no combo, no sound. They vanish at the drum.",
-];
+fn tab_about() -> [&'static str; 5] {
+    [
+        tr!(
+            "Pick notes on the timeline and give them a path: they fly in along it and land on the drum on time."
+        ),
+        tr!(
+            "Pick notes on the timeline and give them a move: each note does it as its own hit nears."
+        ),
+        tr!(
+            "Pick notes and make them show as another colour or size until just before the hit. Only the look lies."
+        ),
+        tr!(
+            "One speed for the whole lane, like mania SV: 0 freezes every note, below 0 runs them back. Green lines stay as they are."
+        ),
+        tr!(
+            "Fake notes look like notes and move like them, but are never hit: no score, no combo, no sound. They vanish at the drum."
+        ),
+    ]
+}
 
 /// The Show as tab's tab number.
 const SHOW_TAB: u8 = 2;
 /// The Scroll tab's.
 pub(super) const SCROLL_TAB: u8 = 3;
 
-const SHOW_COLOURS: [(&str, ShowColour); 4] = [
-    ("Their own", ShowColour::Same),
-    ("All as dons", ShowColour::Don),
-    ("All as kats", ShowColour::Kat),
-    ("Swapped", ShowColour::Swap),
-];
+fn show_colours() -> [(&'static str, ShowColour); 4] {
+    [
+        (tr!("Their own"), ShowColour::Same),
+        (tr!("All as dons"), ShowColour::Don),
+        (tr!("All as kats"), ShowColour::Kat),
+        (tr!("Swapped"), ShowColour::Swap),
+    ]
+}
 
-const SHOW_SIZES: [(&str, ShowSize); 4] = [
-    ("Their own", ShowSize::Same),
-    ("All small", ShowSize::Small),
-    ("All big", ShowSize::Big),
-    ("Swapped", ShowSize::Swap),
-];
+fn show_sizes() -> [(&'static str, ShowSize); 4] {
+    [
+        (tr!("Their own"), ShowSize::Same),
+        (tr!("All small"), ShowSize::Small),
+        (tr!("All big"), ShowSize::Big),
+        (tr!("Swapped"), ShowSize::Swap),
+    ]
+}
 
 /// How far from the picked notes fake copies go, in beats.
-const FAKE_SHIFTS: [(&str, f64); 5] = [
-    ("Half a beat before", -0.5),
-    ("A 1/4 before", -0.25),
-    ("A 1/4 after", 0.25),
-    ("Half a beat after", 0.5),
-    ("A beat after", 1.0),
-];
+fn fake_shifts() -> [(&'static str, f64); 5] {
+    [
+        (tr!("Half a beat before"), -0.5),
+        (tr!("A 1/4 before"), -0.25),
+        (tr!("A 1/4 after"), 0.25),
+        (tr!("Half a beat after"), 0.5),
+        (tr!("A beat after"), 1.0),
+    ]
+}
 
 /// Where the drum can be slid to from the Scroll tab: virtual units along the lane.
-const DRUM_SPOTS: [(&str, f64); 4] = [
-    ("Home", 0.0),
-    ("A quarter in", 160.0),
-    ("Half way", 320.0),
-    ("Far", 480.0),
-];
+fn drum_spots() -> [(&'static str, f64); 4] {
+    [
+        (tr!("Home"), 0.0),
+        (tr!("A quarter in"), 160.0),
+        (tr!("Half way"), 320.0),
+        (tr!("Far"), 480.0),
+    ]
+}
 
 /// A speed as mania mappers write it: 1x, 0.5x, -1x.
 /// "1 note" or "3 notes".
 fn count_word(n: usize) -> String {
-    format!("{n} note{}", if n == 1 { "" } else { "s" })
+    if n == 1 {
+        tr!("1 note").into()
+    } else {
+        tr!("{n} notes"; n)
+    }
 }
 
 /// "picked note" or "3 picked notes", after "the".
 fn picked_word(n: usize) -> String {
     if n == 1 {
-        "picked note".to_string()
+        tr!("picked note").to_string()
     } else {
-        format!("{n} picked notes")
+        tr!("{n} picked notes"; n)
     }
-}
-
-/// "1 note shows" or "3 notes show": `n` notes and a verb that agrees.
-fn notes_word(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", count_word(n), if n == 1 { one } else { many })
 }
 
 fn speed_label(v: f64) -> String {
@@ -191,7 +231,7 @@ impl View {
         if self.ed.selection.is_empty() {
             let g = self.motion_group();
             if g.is_none() {
-                self.status = PICK_FIRST.into();
+                self.status = pick_first().into();
             }
             return g;
         }
@@ -253,19 +293,22 @@ impl View {
                 .get(i)
                 .is_some_and(|&m| self.ed.scroll_move(m, t)),
             (MAct::Glide, _) => self.ed.scroll_glide(t),
-            (MAct::DrumTo(i), _) => DRUM_SPOTS
+            (MAct::DrumTo(i), _) => drum_spots()
                 .get(i)
                 .is_some_and(|&(_, to)| self.ed.drum_to(t, to)),
             (MAct::ClearScroll, _) => self.ed.clear_scroll(),
             (MAct::Above, _) => match self.ed.toggle_above() {
                 Ok((n, on)) => {
                     self.status = if on {
-                        format!(
-                            "{} over every effect now (a blackout too)",
-                            notes_word(n, "shows", "show")
-                        )
+                        if n == 1 {
+                            tr!("1 note shows over every effect now (a blackout too)").into()
+                        } else {
+                            tr!("{n} notes show over every effect now (a blackout too)"; n)
+                        }
+                    } else if n == 1 {
+                        tr!("1 note is under the effects again").into()
                     } else {
-                        format!("{} under the effects again", notes_word(n, "is", "are"))
+                        tr!("{n} notes are under the effects again"; n)
                     };
                     true
                 }
@@ -277,9 +320,9 @@ impl View {
             (MAct::ToggleFake, _) => match self.ed.toggle_fake() {
                 Ok((n, on)) => {
                     self.status = if on {
-                        format!("{n} notes are fakes now: drawn in the game, never hit")
+                        tr!("{n} notes are fakes now: drawn in the game, never hit"; n)
                     } else {
-                        format!("{n} fakes are real notes again")
+                        tr!("{n} fakes are real notes again"; n)
                     };
                     true
                 }
@@ -289,9 +332,12 @@ impl View {
                 }
             },
             (MAct::FakeCopy(i), _) => {
-                match FAKE_SHIFTS.get(i).map(|&(_, b)| self.ed.add_fake_copies(b)) {
+                match fake_shifts()
+                    .get(i)
+                    .map(|&(_, b)| self.ed.add_fake_copies(b))
+                {
                     Some(Ok(n)) => {
-                        self.status = format!("{n} fake copies added and selected");
+                        self.status = tr!("{n} fake copies added and selected"; n);
                         true
                     }
                     Some(Err(e)) => {
@@ -309,15 +355,16 @@ impl View {
                             self.ed.set_path_preset(g, 0);
                         }
                         self.status =
-                            "the picked notes fly in along this path: shape it in the preview"
+                            tr!("the picked notes fly in along this path: shape it in the preview")
                                 .into();
                     } else if self.m_tab == SHOW_TAB {
                         self.status =
-                            "pick what the notes show as, and when their truth shows".into();
+                            tr!("pick what the notes show as, and when their truth shows").into();
                     } else {
-                        self.status =
+                        self.status = tr!(
                             "pick a ready-made move or add keys on the graph: each note does it as its own hit nears"
-                                .into();
+                        )
+                        .into();
                     }
                     true
                 }
@@ -367,15 +414,16 @@ impl View {
                 if gone {
                     self.m_group = None;
                     self.m_key = None;
-                    self.status = format!(
-                        "{name} deleted, with its motion and the effects on it; its notes are plain notes again (Ctrl+Z brings it back)"
+                    self.status = tr!(
+                        "{name} deleted, with its motion and the effects on it; its notes are plain notes again (Ctrl+Z brings it back)";
+                        name
                     );
                 }
                 gone
             }
             (MAct::Copy, Some(g)) => {
                 self.m_copied = self.ed.motion_of(g);
-                self.status = "motion copied: pick other notes and paste it".into();
+                self.status = tr!("motion copied: pick other notes and paste it").into();
                 false
             }
             (MAct::Paste, _) => match (self.m_copied.clone(), self.ed.motion_group()) {
@@ -384,7 +432,7 @@ impl View {
                     self.ed.paste_motion(g, &m)
                 }
                 (None, _) => {
-                    self.status = "copy a group's motion first".into();
+                    self.status = tr!("copy a group's motion first").into();
                     false
                 }
                 (_, Err(e)) => {
@@ -393,10 +441,10 @@ impl View {
                 }
             },
             (MAct::Clear, Some(g)) => self.ed.clear_path(g),
-            (MAct::ShowColour(i), Some(g)) => SHOW_COLOURS
+            (MAct::ShowColour(i), Some(g)) => show_colours()
                 .get(i)
                 .is_some_and(|&(_, c)| self.ed.edit_show(g, |s| s.colour = c)),
-            (MAct::ShowSize(i), Some(g)) => SHOW_SIZES
+            (MAct::ShowSize(i), Some(g)) => show_sizes()
                 .get(i)
                 .is_some_and(|&(_, z)| self.ed.edit_show(g, |s| s.size = z)),
             (MAct::Reveal(i), Some(g)) => REVEALS
@@ -414,7 +462,7 @@ impl View {
             }
             (_, None) => {
                 if self.ed.selection.is_empty() {
-                    self.status = PICK_FIRST.into();
+                    self.status = pick_first().into();
                 } else if !matches!(
                     a,
                     MAct::Path(_)
@@ -425,7 +473,7 @@ impl View {
                 ) {
                     // (Those that give something said why they couldn't.)
                     self.status =
-                        "the picked notes have no motion yet: give them some first".into();
+                        tr!("the picked notes have no motion yet: give them some first").into();
                 }
                 false
             }
@@ -452,7 +500,7 @@ impl View {
             Ok(parts) => {
                 self.set_time(a);
                 self.mark_stale();
-                self.status = format!(
+                self.status = tr!(
                     "example from {}: {}. Space plays it; Ctrl+Z takes off one part",
                     super::fmt_time(a),
                     parts.join(", ")
@@ -530,18 +578,18 @@ impl View {
         };
         self.typing_fresh = !name.is_empty();
         self.typing = Some((super::Field::GroupName(g), name));
-        self.status = "type its name, Enter to keep it, Esc to leave it as it was".into();
+        self.status = tr!("type its name, Enter to keep it, Esc to leave it as it was").into();
     }
 
     /// Group `g` takes the name typed (an empty one leaves it as it was).
     pub(super) fn group_renamed(&mut self, g: usize, text: &str) {
         let name = text.trim();
         if name.is_empty() {
-            self.status = "a group needs a name: it keeps its old one".into();
+            self.status = tr!("a group needs a name: it keeps its old one").into();
             return;
         }
         let name = name.to_string();
-        self.status = format!("renamed to {name}");
+        self.status = tr!("renamed to {name}"; name);
         if self.ed.edit_gimmick(false, |gm| {
             if let Some(gr) = gm.groups.get_mut(g) {
                 gr.name = name;
@@ -635,14 +683,15 @@ impl View {
         let mut lx = x;
         if w >= 220.0 {
             // (Left out in a narrow window, for the groups' room.)
-            c.text(x, y + 3.0, 6.0, rgba(0x9a9ab0, 1.0), "Moving:");
-            lx += Canvas::text_width(6.0, "Moving:") + 5.0;
+            let moving = tr!("Moving:");
+            c.text(x, y + 3.0, 6.0, rgba(0x9a9ab0, 1.0), moving);
+            lx += Canvas::text_width(6.0, moving) + 5.0;
         }
         let end = x + w;
         self.m_strip = [x, y, w, CHIP_ROW];
         let chip = |label: &str| Canvas::text_width(7.0, label) + 10.0;
         if paste {
-            let label = "Paste motion";
+            let label = tr!("Paste motion");
             let bw = chip(label);
             self.button(
                 c,
@@ -766,7 +815,7 @@ impl View {
         let r = [x, y, bw, CHIP_ROW - 2.0];
         self.button(c, r, &text, Btn::M(MAct::Pick(i)), current == Some(i));
         self.tips
-            .push((r, format!("{label}\nDouble-click to rename it")));
+            .push((r, tr!("{label}\nDouble-click to rename it"; label)));
         x + bw + 3.0
     }
 
@@ -778,7 +827,8 @@ impl View {
         let tabs = self.motion_tabs();
         let first = self.buttons.len();
         y = self.chips(c, x, y, inner, &tabs) + 1.0;
-        for (k, text) in TAB_ABOUT.iter().enumerate() {
+        let abouts = tab_about();
+        for (k, text) in abouts.iter().enumerate() {
             if let Some(&(r, _)) = self.buttons.get(first + k) {
                 self.tips.push((r, text.to_string()));
             }
@@ -792,7 +842,7 @@ impl View {
             self.draw_groups_row(c, x, y, inner, current);
             y += CHIP_ROW;
         } else {
-            let about = TAB_ABOUT[(self.m_tab as usize).min(TAB_ABOUT.len() - 1)];
+            let about = abouts[(self.m_tab as usize).min(abouts.len() - 1)];
             c.text(x, y + 1.0, small, dim, &Canvas::fit(small, inner, about));
             y += 10.0;
         }
@@ -810,41 +860,46 @@ impl View {
         // what the buttons below work on.
         let picked = self.ed.selection.len();
         let what = match self.m_tab {
-            0 => "a path",
-            SHOW_TAB => "a disguise",
-            _ => "a move",
+            0 => tr!("a path"),
+            SHOW_TAB => tr!("a disguise"),
+            _ => tr!("a move"),
         };
         let mut items = Vec::new();
         let step = match current {
             Some(g) => {
                 // What can be done to the group as a whole sits on its line.
-                items.push(("Select them".to_string(), Btn::M(MAct::SelectNotes), false));
-                items.push(("Copy motion".to_string(), Btn::M(MAct::Copy), false));
+                items.push((
+                    tr!("Select them").to_string(),
+                    Btn::M(MAct::SelectNotes),
+                    false,
+                ));
+                items.push((tr!("Copy motion").to_string(), Btn::M(MAct::Copy), false));
                 if self.m_tab == 0 && self.ed.path_of(g).is_some() {
-                    items.push(("Remove path".to_string(), Btn::M(MAct::Clear), false));
+                    items.push((tr!("Remove path").to_string(), Btn::M(MAct::Clear), false));
                 }
-                items.push(("Delete".to_string(), Btn::M(MAct::DeleteGroup), false));
+                items.push((tr!("Delete").to_string(), Btn::M(MAct::DeleteGroup), false));
                 let (name, n) = self
                     .ed
                     .gimmick()
                     .and_then(|gm| gm.groups.get(g))
                     .map_or((String::new(), 0), |gr| (gr.name.clone(), gr.notes.len()));
                 if picked == 0 {
-                    format!("Shaping {name} ({n} notes); pick others to switch.")
+                    tr!("Shaping {name} ({n} notes); pick others to switch."; name, n)
                 } else {
-                    format!("Shaping the {n} picked notes ({name}).")
+                    tr!("Shaping the {n} picked notes ({name})."; n, name)
                 }
             }
-            None if picked == 0 => format!(
-                "First pick notes: press 1 (Select), then click a note on the timeline or drag a box over several. Then give them {what} below."
+            None if picked == 0 => tr!(
+                "First pick notes: press 1 (Select), then click a note on the timeline or drag a box over several. Then give them {what} below.";
+                what
             ),
             None => {
                 items.push((
-                    format!("Give the {} {what}", picked_word(picked)),
+                    tr!("Give the {} {what}", picked_word(picked); what),
                     Btn::M(MAct::UseSelection),
                     true,
                 ));
-                format!("{} picked: pick {what} below, or", count_word(picked))
+                tr!("{} picked: pick {what} below, or", count_word(picked); what)
             }
         };
         let head = rgba(0xffffff, 1.0);
@@ -884,7 +939,10 @@ impl View {
             for r in delete {
                 self.tips.push((
                     r,
-                    "Deletes this group: its path, moves and disguise, and the effect blocks on it. Its notes become plain notes. Ctrl+Z brings it back.".to_string(),
+                    tr!(
+                        "Deletes this group: its path, moves and disguise, and the effect blocks on it. Its notes become plain notes. Ctrl+Z brings it back."
+                    )
+                    .to_string(),
                 ));
             }
         }
@@ -901,17 +959,23 @@ impl View {
     }
 
     fn motion_tabs(&self) -> Vec<(String, Btn, bool)> {
-        ["Path", "Before the hit", "Show as", "Scroll", "Fakes"]
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                (
-                    name.to_string(),
-                    Btn::M(MAct::Tab(i as u8)),
-                    self.m_tab == i as u8,
-                )
-            })
-            .collect()
+        [
+            tr!("Path"),
+            tr!("Before the hit"),
+            tr!("Show as"),
+            tr!("Scroll"),
+            tr!("Fakes"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            (
+                name.to_string(),
+                Btn::M(MAct::Tab(i as u8)),
+                self.m_tab == i as u8,
+            )
+        })
+        .collect()
     }
 
     fn draw_show_tab(&mut self, c: &mut Canvas, g: Option<usize>, x: f32, y: f32, inner: f32) {
@@ -919,8 +983,8 @@ impl View {
         let show = g.map(|g| self.ed.show_of(g)).unwrap_or_default();
         let col = (inner - 10.0) / 2.0;
         let right = x + col + 10.0;
-        self.heading(c, x, y, col, "Colour");
-        let items: Vec<(String, Btn, bool)> = SHOW_COLOURS
+        self.heading(c, x, y, col, tr!("Colour"));
+        let items: Vec<(String, Btn, bool)> = show_colours()
             .iter()
             .enumerate()
             .map(|(i, &(name, v))| {
@@ -932,18 +996,24 @@ impl View {
             })
             .collect();
         let ly = self.chips(c, x, y + 9.0, col, &items) + 2.0;
-        self.heading(c, x, ly, col, "Size");
-        let items: Vec<(String, Btn, bool)> = SHOW_SIZES
+        self.heading(c, x, ly, col, tr!("Size"));
+        let items: Vec<(String, Btn, bool)> = show_sizes()
             .iter()
             .enumerate()
             .map(|(i, &(name, v))| (name.to_string(), Btn::M(MAct::ShowSize(i)), show.size == v))
             .collect();
         self.chips(c, x, ly + 9.0, col, &items);
-        self.heading(c, right, y, col, "The truth shows");
+        self.heading(c, right, y, col, tr!("The truth shows"));
         let items: Vec<(String, Btn, bool)> = REVEALS
             .iter()
             .enumerate()
-            .map(|(i, &(name, b))| (name.to_string(), Btn::M(MAct::Reveal(i)), show.reveal == b))
+            .map(|(i, &(_, b))| {
+                (
+                    reveal_label(i).to_string(),
+                    Btn::M(MAct::Reveal(i)),
+                    show.reveal == b,
+                )
+            })
             .collect();
         let first = self.buttons.len();
         let ly = self.chips(c, right, y + 9.0, col, &items);
@@ -951,11 +1021,14 @@ impl View {
         for r in rects {
             self.tips.push((
                 r,
-                "When the lie gives way to the truth. What hits them, the score and the sound stay their own. Rolls and swells never lie. Players can turn lies off: Settings, Show true notes.".to_string(),
+                tr!(
+                    "When the lie gives way to the truth. What hits them, the score and the sound stay their own. Rolls and swells never lie. Players can turn lies off: Settings, Show true notes."
+                )
+                .to_string(),
             ));
         }
         // Over the effects: for a note that must show through a blackout.
-        let y = self.heading(c, right, ly + 2.0, col, "Over effects");
+        let y = self.heading(c, right, ly + 2.0, col, tr!("Over effects"));
         let (above, picked) = self.ed.above_picked();
         if picked == 0 {
             c.text(
@@ -966,15 +1039,16 @@ impl View {
                 &Canvas::fit(
                     5.5,
                     col,
-                    "Pick notes to show them over every effect, a blackout too.",
+                    tr!("Pick notes to show them over every effect, a blackout too."),
                 ),
             );
             return;
         }
-        let label = format!(
-            "show over every effect ({picked} note{})",
-            if picked == 1 { "" } else { "s" }
-        );
+        let label = if picked == 1 {
+            tr!("show over every effect (1 note)").into()
+        } else {
+            tr!("show over every effect ({picked} notes)"; picked)
+        };
         let first = self.buttons.len();
         self.chips(
             c,
@@ -986,7 +1060,10 @@ impl View {
         if let Some(&(r, _)) = self.buttons.get(first) {
             self.tips.push((
                 r,
-                "Drawn over every effect: a blackout, a flash or a glitch doesn't hide them, and effects on all the notes leave them be. They still move with the playfield, and with effects on a group they are in. On the timeline they wear a white dot.".to_string(),
+                tr!(
+                    "Drawn over every effect: a blackout, a flash or a glitch doesn't hide them, and effects on all the notes leave them be. They still move with the playfield, and with effects on a group they are in. On the timeline they wear a white dot."
+                )
+                .to_string(),
             ));
         }
     }
@@ -998,11 +1075,11 @@ impl View {
         let fakes = picked.len() - hits;
         let col = (inner - 10.0) / 2.0;
         let right = x + col + 10.0;
-        self.heading(c, x, y, col, "The picked notes");
+        self.heading(c, x, y, col, tr!("The picked notes"));
         let label = if fakes > 0 && hits == 0 {
-            format!("Make the {fakes} fakes real")
+            tr!("Make the {fakes} fakes real"; fakes)
         } else {
-            format!("Make the {} picked notes fakes", picked.len())
+            tr!("Make the {} picked notes fakes", picked.len())
         };
         let ly = self.chips(
             c,
@@ -1012,17 +1089,17 @@ impl View {
             &[(label, Btn::M(MAct::ToggleFake), false)],
         );
         for (i, line) in [
-            "On the timeline fakes are hollow with an F. Select, move,",
-            "copy and delete them like notes; groups, paths and",
-            "moves take them by their time like real ones.",
+            tr!("On the timeline fakes are hollow with an F. Select, move,"),
+            tr!("copy and delete them like notes; groups, paths and"),
+            tr!("moves take them by their time like real ones."),
         ]
         .iter()
         .enumerate()
         {
             c.text(x, ly + 1.0 + i as f32 * 8.0, 5.5, dim, line);
         }
-        self.heading(c, right, y, col, "Add fake copies of the picked notes");
-        let items: Vec<(String, Btn, bool)> = FAKE_SHIFTS
+        self.heading(c, right, y, col, tr!("Add fake copies of the picked notes"));
+        let items: Vec<(String, Btn, bool)> = fake_shifts()
             .iter()
             .enumerate()
             .map(|(i, (name, _))| (name.to_string(), Btn::M(MAct::FakeCopy(i)), false))
@@ -1036,7 +1113,7 @@ impl View {
         let now = self.ed.scroll_speed(t);
         let col = (inner - 10.0) / 2.0;
         let right = x + col + 10.0;
-        let label = format!("Speed from the playhead (now {})", speed_label(now));
+        let label = tr!("Speed from the playhead (now {})", speed_label(now));
         self.heading(c, x, y, col, &label);
         let items: Vec<(String, Btn, bool)> = SPEEDS
             .iter()
@@ -1045,10 +1122,10 @@ impl View {
             .collect();
         let ly = self.chips(c, x, y + 9.0, col, &items);
         let items = vec![
-            ("Slower".to_string(), Btn::M(MAct::Nudge(false)), false),
-            ("Faster".to_string(), Btn::M(MAct::Nudge(true)), false),
+            (tr!("Slower").to_string(), Btn::M(MAct::Nudge(false)), false),
+            (tr!("Faster").to_string(), Btn::M(MAct::Nudge(true)), false),
             (
-                "Glide to the next key".to_string(),
+                tr!("Glide to the next key").to_string(),
                 Btn::M(MAct::Glide),
                 false,
             ),
@@ -1062,17 +1139,17 @@ impl View {
             &Canvas::fit(
                 5.5,
                 col,
-                "The graph under the timeline is the speed: click adds a key, drag moves it.",
+                tr!("The graph under the timeline is the speed: click adds a key, drag moves it."),
             ),
         );
-        self.heading(c, right, y, col, "Moves from the playhead");
+        self.heading(c, right, y, col, tr!("Moves from the playhead"));
         let mut items: Vec<(String, Btn, bool)> = ScrollMove::ALL
             .iter()
             .enumerate()
             .map(|(i, m)| (m.name().to_string(), Btn::M(MAct::Move(i)), false))
             .collect();
         items.push((
-            "Clear the scroll".to_string(),
+            tr!("Clear the scroll").to_string(),
             Btn::M(MAct::ClearScroll),
             false,
         ));
@@ -1082,9 +1159,9 @@ impl View {
             right,
             ry,
             col,
-            "Slide the drum along the lane (over a beat)",
+            tr!("Slide the drum along the lane (over a beat)"),
         );
-        let items: Vec<(String, Btn, bool)> = DRUM_SPOTS
+        let items: Vec<(String, Btn, bool)> = drum_spots()
             .iter()
             .enumerate()
             .map(|(i, (name, _))| (name.to_string(), Btn::M(MAct::DrumTo(i)), false))
@@ -1098,13 +1175,13 @@ impl View {
         let col = (inner - 10.0) / 2.0;
         let right = x + col + 10.0;
         let top = y;
-        self.heading(c, x, y, col, "Where they come from");
+        self.heading(c, x, y, col, tr!("Where they come from"));
         let items: Vec<(String, Btn, bool)> = PATHS
             .iter()
             .enumerate()
-            .map(|(i, (name, pts))| {
+            .map(|(i, (_, pts))| {
                 (
-                    name.to_string(),
+                    path_label(i).to_string(),
                     Btn::M(MAct::Path(i)),
                     path.as_ref()
                         .is_some_and(|p| p.points == pts.to_vec() && p.straight == pts.is_empty()),
@@ -1118,9 +1195,9 @@ impl View {
                 &[]
             } else {
                 &[
-                    "These notes have no path yet: pick where",
-                    "they come from on the left, then drag its",
-                    "points in the preview above.",
+                    tr!("These notes have no path yet: pick where"),
+                    tr!("they come from on the left, then drag its"),
+                    tr!("points in the preview above."),
                 ]
             };
             for (i, line) in lines.iter().enumerate() {
@@ -1133,34 +1210,38 @@ impl View {
             right,
             top,
             col,
-            "When (\"here\": over a beat from the playhead)",
+            tr!("When (\"here\": over a beat from the playhead)"),
         );
         let items = vec![
             (
-                "Always".to_string(),
+                tr!("Always").to_string(),
                 Btn::M(MAct::Always),
                 path.weight.is_empty(),
             ),
             (
-                "Onto the path here".to_string(),
+                tr!("Onto the path here").to_string(),
                 Btn::M(MAct::Switch(true)),
                 false,
             ),
             (
-                "Back to the lane here".to_string(),
+                tr!("Back to the lane here").to_string(),
                 Btn::M(MAct::Switch(false)),
                 false,
             ),
-            ("Show the path".to_string(), Btn::M(MAct::Show), path.show),
+            (
+                tr!("Show the path").to_string(),
+                Btn::M(MAct::Show),
+                path.show,
+            ),
         ];
         let y = self.chips(c, right, top + 9.0, col, &items);
-        self.heading(c, right, y, col, "Pace along it");
+        self.heading(c, right, y, col, tr!("Pace along it"));
         let items: Vec<(String, Btn, bool)> = PACES
             .iter()
             .enumerate()
-            .map(|(i, (name, _))| {
+            .map(|(i, _)| {
                 (
-                    name.to_string(),
+                    pace_label(i).to_string(),
                     Btn::M(MAct::Pace(i)),
                     path.pace == pace_track(i),
                 )
@@ -1186,17 +1267,17 @@ impl View {
         let col = (inner - 10.0) * 0.42;
         let right = x + col + 10.0;
         let rw = inner - col - 10.0;
-        self.heading(c, x, y, col, "Ready-made");
+        self.heading(c, x, y, col, tr!("Ready-made"));
         let items: Vec<(String, Btn, bool)> = BEFORES
             .iter()
             .enumerate()
-            .map(|(i, (name, _))| {
+            .map(|(i, _)| {
                 let on = if i == 0 {
                     before.is_empty()
                 } else {
                     before == before_tracks(i)
                 };
-                (name.to_string(), Btn::M(MAct::Before(i)), on)
+                (before_label(i).to_string(), Btn::M(MAct::Before(i)), on)
             })
             .collect();
         self.chips(c, x, y + 9.0, col, &items);
@@ -1206,11 +1287,12 @@ impl View {
         }
         // The graph: one property's keys, beats before the hit left to right (a key put on it
         // gives the picked notes their group).
-        self.heading(c, right, y, rw, "Keys by beats before each note's hit");
+        self.heading(c, right, y, rw, tr!("Keys by beats before each note's hit"));
         let items: Vec<(String, Btn, bool)> = GRAPH_PROPS
             .iter()
             .enumerate()
-            .map(|(i, (p, name, _, _))| {
+            .map(|(i, (p, _, _, _))| {
+                let name = graph_prop_label(i);
                 let keyed = before.contains_key(p.name());
                 (
                     if keyed {
@@ -1238,14 +1320,14 @@ impl View {
                     c,
                     [right, ky, w],
                     super::keys::KF::BeforeValue,
-                    "Value",
+                    tr!("Value"),
                     super::keys::trim_num(k.v),
                 );
                 self.key_number(
                     c,
                     [right + w + 4.0, ky, w],
                     super::keys::KF::BeforeBeats,
-                    "Beats before",
+                    tr!("Beats before"),
                     super::keys::trim_num(k.t),
                 );
             }
@@ -1258,7 +1340,9 @@ impl View {
                     &Canvas::fit(
                         5.5,
                         rw,
-                        "click: add a key   drag: move it   right click: remove it   Shift: free, off the 1/8 beat grid and round values",
+                        tr!(
+                            "click: add a key   drag: move it   right click: remove it   Shift: free, off the 1/8 beat grid and round values"
+                        ),
                     ),
                 );
             }
@@ -1383,7 +1467,7 @@ impl View {
                 rgba(if hit { accent() } else { 0x2a2a3a }, 1.0),
             );
             let label = if hit {
-                "hit".to_string()
+                tr!("hit").to_string()
             } else {
                 format!("{b}")
             };
@@ -1645,9 +1729,9 @@ impl View {
                 c,
                 self.layout.preview,
                 &[
-                    "drag a point: move it (Shift: level or plumb)",
-                    "double click: add one",
-                    "right click: take it away",
+                    tr!("drag a point: move it (Shift: level or plumb)"),
+                    tr!("double click: add one"),
+                    tr!("right click: take it away"),
                 ],
             );
         }
@@ -1702,7 +1786,7 @@ impl View {
     fn add_path_point(&mut self, g: usize, x: f32, y: f32) {
         let mut stops = self.path_handles();
         if stops.len() >= crate::tko::path::MAX_POINTS {
-            self.status = "a path has at most 32 points".into();
+            self.status = tr!("a path has at most 32 points").into();
             return;
         }
         stops.push(self.drum_in_preview());
@@ -1758,7 +1842,7 @@ impl View {
         };
         if self.path_handles().len() <= 1 {
             self.status =
-                "a path needs a point to come in from: Remove path takes it all away".into();
+                tr!("a path needs a point to come in from: Remove path takes it all away").into();
             return true;
         }
         if self.ed.edit_path(g, false, |p| {

@@ -25,10 +25,10 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Compose => "Compose",
-            Mode::Gimmicks => "Gimmicks",
-            Mode::Timing => "Timing",
-            Mode::Effects => "Effects",
+            Mode::Compose => tr!("Compose"),
+            Mode::Gimmicks => tr!("Gimmicks"),
+            Mode::Timing => tr!("Timing"),
+            Mode::Effects => tr!("Effects"),
         }
     }
 
@@ -43,10 +43,10 @@ impl Mode {
 
     pub fn about(self) -> &'static str {
         match self {
-            Mode::Compose => "Place and edit notes",
-            Mode::Gimmicks => "Stable-compatible gimmicks and generated SV",
-            Mode::Timing => "Red and green lines, BPM and slider velocity",
-            Mode::Effects => "Animate the playfield (.tko only)",
+            Mode::Compose => tr!("Place and edit notes"),
+            Mode::Gimmicks => tr!("Stable-compatible gimmicks and generated SV"),
+            Mode::Timing => tr!("Red and green lines, BPM and slider velocity"),
+            Mode::Effects => tr!("Animate the playfield (.tko only)"),
         }
     }
 }
@@ -145,203 +145,215 @@ pub enum Cmd {
 impl Cmd {
     pub fn name(self) -> &'static str {
         match self {
-            Cmd::Save => "Save",
-            Cmd::Revert => "Revert to last save",
-            Cmd::SongSetup => "Song setup",
-            Cmd::Background => "Background picture...",
-            Cmd::NoBackground => "Remove",
-            Cmd::BackgroundUse => "Set as background",
-            Cmd::BackgroundCopy => "Only copy to the folder",
-            Cmd::Upload => "Upload to taiko.rs",
-            Cmd::Export => "Export map file",
-            Cmd::NewDifficulty(false) => "New difficulty (empty)",
-            Cmd::NewDifficulty(true) => "New difficulty (copy of this one)",
-            Cmd::OpenFolder => "Open song folder",
-            Cmd::Leave => "Exit editor",
-            Cmd::Undo => "Undo",
-            Cmd::Redo => "Redo",
-            Cmd::Cut => "Cut",
-            Cmd::CopyNotes => "Copy",
-            Cmd::Paste => "Paste",
-            Cmd::SelectAll => "Select all",
-            Cmd::SelectNone => "Deselect all",
-            Cmd::Delete => "Delete",
-            Cmd::Duplicate => "Clone selection",
-            Cmd::Reverse => "Reverse selection",
-            Cmd::Flip => "Flip don / kat",
-            Cmd::Nudge(true) => "Nudge later",
-            Cmd::Nudge(false) => "Nudge earlier",
-            Cmd::Tool(Tool::Select) => "Select tool",
-            Cmd::Tool(Tool::Note) => "Note tool",
-            Cmd::Tool(Tool::Roll) => "Drumroll tool",
-            Cmd::Tool(Tool::Swell) => "Denden tool",
-            Cmd::Kat => "Kat",
-            Cmd::Finish => "Big (finish)",
-            Cmd::Play => "Play / pause",
-            Cmd::PlayFromStart => "Play from the start",
-            Cmd::TestPlay(false) => "Test play",
-            Cmd::TestPlay(true) => "Test play from the start",
-            Cmd::FirstNote => "Go to the first note",
-            Cmd::LastNote => "Go to the last note",
-            Cmd::Step(n) if n < 0 => "Step back",
-            Cmd::Step(_) => "Step forward",
-            Cmd::PrevLine => "Previous timing line",
-            Cmd::NextLine => "Next timing line",
-            Cmd::ZoomIn => "Zoom in",
-            Cmd::ZoomOut => "Zoom out",
-            Cmd::ZoomFit => "Zoom to the whole song",
-            Cmd::Waveform => "Waveform on / off",
-            Cmd::LeftPan => "Left drag pans on / off",
-            Cmd::SnapStep(n) if n < 0 => "Coarser snap",
-            Cmd::SnapStep(_) => "Finer snap",
-            Cmd::SnapTo(_) => "Beat snap",
-            Cmd::RateStep(n) if n < 0 => "Slower",
-            Cmd::RateStep(_) => "Faster",
-            Cmd::RateFine(n) if n < 0 => "Slower (5%)",
-            Cmd::RateFine(_) => "Faster (5%)",
-            Cmd::Bookmark => "Add bookmark",
-            Cmd::Unbookmark => "Remove bookmark",
-            Cmd::PrevBookmark => "Previous bookmark",
-            Cmd::NextBookmark => "Next bookmark",
-            Cmd::PreviewHere => "Set preview point here",
-            Cmd::PreviewJump => "Go to preview point",
-            Cmd::PreviewClear => "Clear preview point",
-            Cmd::EffectMark => "Add effect mark",
-            Cmd::EffectUnmark => "Remove effect mark",
-            Cmd::AddRed => "Add red line (BPM)",
-            Cmd::AddGreen => "Add green line (SV)",
-            Cmd::DeleteLine => "Delete timing line",
-            Cmd::TimingList => "Timing window (all lines, their fields, the SV tool)",
-            Cmd::Metronome => "Metronome on / off",
-            Cmd::FollowTiming => "Notes follow BPM / offset changes on / off",
-            Cmd::SnapToGrid => "Snap notes to the grid...",
+            Cmd::Save => tr!("Save"),
+            Cmd::Revert => tr!("Revert to last save"),
+            Cmd::SongSetup => tr!("Song setup"),
+            Cmd::Background => tr!("Background picture..."),
+            Cmd::NoBackground => tr!("Remove"),
+            Cmd::BackgroundUse => tr!("Set as background"),
+            Cmd::BackgroundCopy => tr!("Only copy to the folder"),
+            Cmd::Upload => tr!("Upload to taiko.rs"),
+            Cmd::Export => tr!("Export map file"),
+            Cmd::NewDifficulty(false) => tr!("New difficulty (empty)"),
+            Cmd::NewDifficulty(true) => tr!("New difficulty (copy of this one)"),
+            Cmd::OpenFolder => tr!("Open song folder"),
+            Cmd::Leave => tr!("Exit editor"),
+            Cmd::Undo => tr!("Undo"),
+            Cmd::Redo => tr!("Redo"),
+            Cmd::Cut => tr!("Cut"),
+            Cmd::CopyNotes => tr!("Copy"),
+            Cmd::Paste => tr!("Paste"),
+            Cmd::SelectAll => tr!("Select all"),
+            Cmd::SelectNone => tr!("Deselect all"),
+            Cmd::Delete => tr!("Delete"),
+            Cmd::Duplicate => tr!("Clone selection"),
+            Cmd::Reverse => tr!("Reverse selection"),
+            Cmd::Flip => tr!("Flip don / kat"),
+            Cmd::Nudge(true) => tr!("Nudge later"),
+            Cmd::Nudge(false) => tr!("Nudge earlier"),
+            Cmd::Tool(Tool::Select) => tr!("Select tool"),
+            Cmd::Tool(Tool::Note) => tr!("Note tool"),
+            Cmd::Tool(Tool::Roll) => tr!("Drumroll tool"),
+            Cmd::Tool(Tool::Swell) => tr!("Denden tool"),
+            Cmd::Kat => tr!("Kat"),
+            Cmd::Finish => tr!("Big (finish)"),
+            Cmd::Play => tr!("Play / pause"),
+            Cmd::PlayFromStart => tr!("Play from the start"),
+            Cmd::TestPlay(false) => tr!("Test play"),
+            Cmd::TestPlay(true) => tr!("Test play from the start"),
+            Cmd::FirstNote => tr!("Go to the first note"),
+            Cmd::LastNote => tr!("Go to the last note"),
+            Cmd::Step(n) if n < 0 => tr!("Step back"),
+            Cmd::Step(_) => tr!("Step forward"),
+            Cmd::PrevLine => tr!("Previous timing line"),
+            Cmd::NextLine => tr!("Next timing line"),
+            Cmd::ZoomIn => tr!("Zoom in"),
+            Cmd::ZoomOut => tr!("Zoom out"),
+            Cmd::ZoomFit => tr!("Zoom to the whole song"),
+            Cmd::Waveform => tr!("Waveform on / off"),
+            Cmd::LeftPan => tr!("Left drag pans on / off"),
+            Cmd::SnapStep(n) if n < 0 => tr!("Coarser snap"),
+            Cmd::SnapStep(_) => tr!("Finer snap"),
+            Cmd::SnapTo(_) => tr!("Beat snap"),
+            Cmd::RateStep(n) if n < 0 => tr!("Slower"),
+            Cmd::RateStep(_) => tr!("Faster"),
+            Cmd::RateFine(n) if n < 0 => tr!("Slower (5%)"),
+            Cmd::RateFine(_) => tr!("Faster (5%)"),
+            Cmd::Bookmark => tr!("Add bookmark"),
+            Cmd::Unbookmark => tr!("Remove bookmark"),
+            Cmd::PrevBookmark => tr!("Previous bookmark"),
+            Cmd::NextBookmark => tr!("Next bookmark"),
+            Cmd::PreviewHere => tr!("Set preview point here"),
+            Cmd::PreviewJump => tr!("Go to preview point"),
+            Cmd::PreviewClear => tr!("Clear preview point"),
+            Cmd::EffectMark => tr!("Add effect mark"),
+            Cmd::EffectUnmark => tr!("Remove effect mark"),
+            Cmd::AddRed => tr!("Add red line (BPM)"),
+            Cmd::AddGreen => tr!("Add green line (SV)"),
+            Cmd::DeleteLine => tr!("Delete timing line"),
+            Cmd::TimingList => tr!("Timing window (all lines, their fields, the SV tool)"),
+            Cmd::Metronome => tr!("Metronome on / off"),
+            Cmd::FollowTiming => tr!("Notes follow BPM / offset changes on / off"),
+            Cmd::SnapToGrid => tr!("Snap notes to the grid..."),
             Cmd::Mode(m) => m.name(),
-            Cmd::Tour => "Take the tour",
-            Cmd::Manual => "Manual",
-            Cmd::Shortcuts => "Keyboard shortcuts",
-            Cmd::LeaveSave => "Save and exit",
-            Cmd::LeaveDiscard => "Exit without saving",
-            Cmd::Stay => "Keep editing",
+            Cmd::Tour => tr!("Take the tour"),
+            Cmd::Manual => tr!("Manual"),
+            Cmd::Shortcuts => tr!("Keyboard shortcuts"),
+            Cmd::LeaveSave => tr!("Save and exit"),
+            Cmd::LeaveDiscard => tr!("Exit without saving"),
+            Cmd::Stay => tr!("Keep editing"),
         }
     }
 
     /// One line on what it does, for the tooltip.
     pub fn about(self) -> &'static str {
         match self {
-            Cmd::Save => {
+            Cmd::Save => tr!(
                 "Writes the map and keeps a .bak (original for .osu, previous version for .tko)."
-            }
-            Cmd::Revert => "Throws away every change since the last save.",
-            Cmd::SongSetup => {
+            ),
+            Cmd::Revert => tr!("Throws away every change since the last save."),
+            Cmd::SongSetup => tr!(
                 "Artist, title, mapper, difficulty name, source and tags, and HP drain, accuracy (OD) and base SV."
-            }
-            Cmd::Background => {
+            ),
+            Cmd::Background => tr!(
                 "Picks a picture for this difficulty's background and copies it into the map's folder. Dropping a picture on the editor does it too."
-            }
-            Cmd::NoBackground => {
+            ),
+            Cmd::NoBackground => tr!(
                 "This difficulty has no background picture then (the file stays in the folder)."
-            }
-            Cmd::BackgroundUse => {
+            ),
+            Cmd::BackgroundUse => tr!(
                 "Copies the picture into the map's folder and makes it this difficulty's background."
-            }
-            Cmd::BackgroundCopy => {
+            ),
+            Cmd::BackgroundCopy => tr!(
                 "Only copies the picture into the map's folder, for a Picture block of the effects."
+            ),
+            Cmd::Upload => {
+                tr!("Sends the saved map to taiko.rs: public as CUSTOM, pp once approved.")
             }
-            Cmd::Upload => "Sends the saved map to taiko.rs: public as CUSTOM, pp once approved.",
-            Cmd::Export => {
+            Cmd::Export => tr!(
                 "Saves the map and packs its set into one file to give to people: .rsz with a .tko in it (taiko.rs opens it with a double click), else .osz (osu! too)."
-            }
-            Cmd::NewDifficulty(false) => {
+            ),
+            Cmd::NewDifficulty(false) => tr!(
                 "Saves this one, then makes a new difficulty of the set with no notes: the same music, timing, storyboard and settings."
-            }
-            Cmd::NewDifficulty(true) => {
+            ),
+            Cmd::NewDifficulty(true) => tr!(
                 "Saves this one, then makes a new difficulty of the set from it, notes and all, to change into another."
-            }
-            Cmd::OpenFolder => {
+            ),
+            Cmd::OpenFolder => tr!(
                 "Shows the map's folder. Drop .osu or .tko files into it and they join the list at once."
-            }
-            Cmd::Leave => "Back to song select.",
-            Cmd::Undo => "Takes back the last change.",
-            Cmd::Redo => "Does the undone change again.",
-            Cmd::Cut | Cmd::CopyNotes => {
+            ),
+            Cmd::Leave => tr!("Back to song select."),
+            Cmd::Undo => tr!("Takes back the last change."),
+            Cmd::Redo => tr!("Does the undone change again."),
+            Cmd::Cut | Cmd::CopyNotes => tr!(
                 "Keeps the selected notes to paste elsewhere and puts the first one's time on the clipboard as osu! writes it (01:23:456 - ). With nothing selected, copies the playhead's time."
-            }
-            Cmd::Paste => {
+            ),
+            Cmd::Paste => tr!(
                 "Puts the copied notes at the playhead. A time copied elsewhere (01:23:456 - , as mappers write it) jumps there instead."
+            ),
+            Cmd::SelectAll => tr!("Selects every note."),
+            Cmd::SelectNone => tr!("Lets go of the selection (Esc does too)."),
+            Cmd::Delete => tr!("Removes the selected notes (right click removes one)."),
+            Cmd::Duplicate => tr!("Copies the selection to one measure after its last note."),
+            Cmd::Reverse => tr!("Mirrors the selected notes in time."),
+            Cmd::Flip => tr!("Turns each selected don into a kat and back."),
+            Cmd::Nudge(_) => tr!("Moves the selection one snap step."),
+            Cmd::Tool(Tool::Select) => {
+                tr!("Click or drag a box to select, drag notes to move them.")
             }
-            Cmd::SelectAll => "Selects every note.",
-            Cmd::SelectNone => "Lets go of the selection (Esc does too).",
-            Cmd::Delete => "Removes the selected notes (right click removes one).",
-            Cmd::Duplicate => "Copies the selection to one measure after its last note.",
-            Cmd::Reverse => "Mirrors the selected notes in time.",
-            Cmd::Flip => "Turns each selected don into a kat and back.",
-            Cmd::Nudge(_) => "Moves the selection one snap step.",
-            Cmd::Tool(Tool::Select) => "Click or drag a box to select, drag notes to move them.",
-            Cmd::Tool(Tool::Note) => {
+            Cmd::Tool(Tool::Note) => tr!(
                 "Click to place a don (or a kat, see W); click a placed note to recolour it. Right click deletes."
+            ),
+            Cmd::Tool(Tool::Roll) => {
+                tr!("Drag, or click the start and the end, to make a drumroll.")
             }
-            Cmd::Tool(Tool::Roll) => "Drag, or click the start and the end, to make a drumroll.",
-            Cmd::Tool(Tool::Swell) => "Drag, or click the start and the end, to make a denden.",
-            Cmd::Kat => {
+            Cmd::Tool(Tool::Swell) => {
+                tr!("Drag, or click the start and the end, to make a denden.")
+            }
+            Cmd::Kat => tr!(
                 "Selected notes become kats (or dons, if they all are kats); with nothing selected, or the Note tool on, the next notes you place are kats. R does the same, as in osu!."
-            }
-            Cmd::Finish => {
+            ),
+            Cmd::Finish => tr!(
                 "Selected notes become big; with nothing selected, or the Note tool on, the next notes you place are big."
-            }
-            Cmd::Play => "Plays the song from the playhead.",
-            Cmd::PlayFromStart => "Plays the song from the beginning.",
-            Cmd::TestPlay(_) => {
+            ),
+            Cmd::Play => tr!("Plays the song from the playhead."),
+            Cmd::PlayFromStart => tr!("Plays the song from the beginning."),
+            Cmd::TestPlay(_) => tr!(
                 "Plays the map as it is now in the real game (from the playhead, or from the start), with nothing saved or sent; Tab in it lets autoplay play on, or hands it back. Quit or the end of the map comes back here."
+            ),
+            Cmd::FirstNote | Cmd::LastNote => tr!("Moves the playhead there."),
+            Cmd::Step(_) => tr!("Moves the playhead one beat-snap step."),
+            Cmd::PrevLine | Cmd::NextLine => {
+                tr!("Moves the playhead to the neighbouring timing line.")
             }
-            Cmd::FirstNote | Cmd::LastNote => "Moves the playhead there.",
-            Cmd::Step(_) => "Moves the playhead one beat-snap step.",
-            Cmd::PrevLine | Cmd::NextLine => "Moves the playhead to the neighbouring timing line.",
             Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomFit => {
-                "Changes how much time the timeline shows."
+                tr!("Changes how much time the timeline shows.")
             }
-            Cmd::LeftPan => {
+            Cmd::LeftPan => tr!(
                 "With it on, dragging empty timeline with the left button (Select tool) pans it, like the middle button; Ctrl+drag still selects a box, Shift+drag adds one."
-            }
-            Cmd::Waveform => {
+            ),
+            Cmd::Waveform => tr!(
                 "Shows the music under the notes: red is bass (often a don), blue is treble (often a kat)."
-            }
+            ),
             Cmd::SnapStep(_) | Cmd::SnapTo(_) => {
-                "How finely the grid divides a beat. Notes you place land on it."
+                tr!("How finely the grid divides a beat. Notes you place land on it.")
             }
             Cmd::RateStep(_) | Cmd::RateFine(_) => {
-                "Plays the music slower or faster, to place notes by ear."
+                tr!("Plays the music slower or faster, to place notes by ear.")
             }
-            Cmd::Bookmark => "Marks the playhead so you can jump back to it.",
-            Cmd::Unbookmark => "Removes the bookmark nearest the playhead.",
-            Cmd::PrevBookmark | Cmd::NextBookmark => "Jumps to the neighbouring bookmark.",
-            Cmd::PreviewHere => {
+            Cmd::Bookmark => tr!("Marks the playhead so you can jump back to it."),
+            Cmd::Unbookmark => tr!("Removes the bookmark nearest the playhead."),
+            Cmd::PrevBookmark | Cmd::NextBookmark => tr!("Jumps to the neighbouring bookmark."),
+            Cmd::PreviewHere => tr!(
                 "Song select plays the song from the playhead (the green P mark on the timeline)."
-            }
-            Cmd::PreviewJump => "Moves the playhead to the preview point.",
+            ),
+            Cmd::PreviewJump => tr!("Moves the playhead to the preview point."),
             Cmd::PreviewClear => {
-                "No preview point: song select picks where to play the song from itself."
+                tr!("No preview point: song select picks where to play the song from itself.")
             }
-            Cmd::EffectMark => {
+            Cmd::EffectMark => tr!(
                 "Names this moment for the effects: a node can fire at it, or sweep from one mark to the next. .tko maps only."
-            }
-            Cmd::EffectUnmark => "Removes the effect mark nearest the playhead.",
-            Cmd::AddRed => "A BPM change at the playhead; it also resets the beat grid.",
-            Cmd::AddGreen => "A slider velocity change at the playhead.",
-            Cmd::DeleteLine => "Removes the timing line at the playhead.",
-            Cmd::TimingList => "Every red and green line in a table.",
-            Cmd::Metronome => {
+            ),
+            Cmd::EffectUnmark => tr!("Removes the effect mark nearest the playhead."),
+            Cmd::AddRed => tr!("A BPM change at the playhead; it also resets the beat grid."),
+            Cmd::AddGreen => tr!("A slider velocity change at the playhead."),
+            Cmd::DeleteLine => tr!("Removes the timing line at the playhead."),
+            Cmd::TimingList => tr!("Every red and green line in a table."),
+            Cmd::Metronome => tr!(
                 "While the song plays, clicks on every beat of the red lines (a higher click on each bar's first beat), following BPM and meter changes and the playback speed."
-            }
-            Cmd::FollowTiming => {
+            ),
+            Cmd::FollowTiming => tr!(
                 "With it on, changing a red line's time or BPM (typed, stepped or dragged) moves the notes and green lines of its section with it, so each keeps its place in the beat, like stable's \"Move already placed notes when changing the offset/BPM\". Off, the notes stay where they are."
-            }
-            Cmd::SnapToGrid => {
+            ),
+            Cmd::SnapToGrid => tr!(
                 "Puts notes that are a little off back on the grid, like Mapping Tools' Map Cleaner, with the divisions, the reach and the part of the map you pick, and shows what it would do first."
-            }
+            ),
             Cmd::Mode(m) => m.about(),
-            Cmd::Tour => "A short walk through the editor.",
-            Cmd::Manual => "How to time a song, use the SV tool and nodes, and upload a map.",
-            Cmd::Shortcuts => "Every key and mouse action in one sheet.",
+            Cmd::Tour => tr!("A short walk through the editor."),
+            Cmd::Manual => {
+                tr!("How to time a song, use the SV tool and nodes, and upload a map.")
+            }
+            Cmd::Shortcuts => tr!("Every key and mouse action in one sheet."),
             Cmd::LeaveSave | Cmd::LeaveDiscard | Cmd::Stay => "",
         }
     }
@@ -425,6 +437,22 @@ pub const MARKS: &str = "Bookmarks";
 pub const FX_MARKS: &str = "Effect marks";
 pub const LINES: &str = "Timing";
 pub const MODES: &str = "Modes";
+
+/// Translated display label for a shortcut sheet group header.
+pub fn group_label(group: &'static str) -> &'static str {
+    match group {
+        FILE => tr!("File"),
+        EDIT => tr!("Edit"),
+        TOOLS => tr!("Tools and sounds"),
+        MOVE => tr!("Playback and seeking"),
+        VIEW => tr!("View and snap"),
+        MARKS => tr!("Bookmarks"),
+        FX_MARKS => tr!("Effect marks"),
+        LINES => tr!("Timing"),
+        MODES => tr!("Modes"),
+        other => other,
+    }
+}
 
 /// The keyboard, laid out the way osu!stable's editor has it.
 pub const BINDS: &[Bind] = &[
@@ -650,38 +678,46 @@ pub const BINDS: &[Bind] = &[
 ];
 
 /// The mouse, for the shortcut sheet.
-pub const MOUSE: &[(&str, &str)] = &[
-    (
-        "Click",
-        "Place a note with the Note tool; select with the Select tool",
-    ),
-    (
-        "Right click",
-        "Delete the note under the pointer (on a selected one: all selected)",
-    ),
-    (
-        "Drag a note",
-        "Move it (the grid snaps it; hold Shift to ignore the grid)",
-    ),
-    ("Drag a roll's end", "Stretch it"),
-    ("Drag, empty space", "Select a box of notes (Select tool)"),
-    ("Double click a note", "Put the playhead on it"),
-    (
-        "Click the ruler",
-        "Move the playhead; drag to scrub, past an edge to scroll",
-    ),
-    (
-        "Wheel",
-        "Move the playhead along the beat snap (Shift: 4 steps)",
-    ),
-    ("Ctrl+wheel", "Change the beat snap"),
-    ("Alt+wheel", "Zoom the timeline (elsewhere: the volume)"),
-    ("Ctrl+Alt+wheel", "Change tool"),
-    (
-        "Middle drag",
-        "Pan the timeline (also a left drag: View > Left drag pans)",
-    ),
-];
+pub fn mouse() -> [(&'static str, &'static str); 12] {
+    [
+        (
+            tr!("Click"),
+            tr!("Place a note with the Note tool; select with the Select tool"),
+        ),
+        (
+            tr!("Right click"),
+            tr!("Delete the note under the pointer (on a selected one: all selected)"),
+        ),
+        (
+            tr!("Drag a note"),
+            tr!("Move it (the grid snaps it; hold Shift to ignore the grid)"),
+        ),
+        (tr!("Drag a roll's end"), tr!("Stretch it")),
+        (
+            tr!("Drag, empty space"),
+            tr!("Select a box of notes (Select tool)"),
+        ),
+        (tr!("Double click a note"), tr!("Put the playhead on it")),
+        (
+            tr!("Click the ruler"),
+            tr!("Move the playhead; drag to scrub, past an edge to scroll"),
+        ),
+        (
+            tr!("Wheel"),
+            tr!("Move the playhead along the beat snap (Shift: 4 steps)"),
+        ),
+        (tr!("Ctrl+wheel"), tr!("Change the beat snap")),
+        (
+            tr!("Alt+wheel"),
+            tr!("Zoom the timeline (elsewhere: the volume)"),
+        ),
+        (tr!("Ctrl+Alt+wheel"), tr!("Change tool")),
+        (
+            tr!("Middle drag"),
+            tr!("Pan the timeline (also a left drag: View > Left drag pans)"),
+        ),
+    ]
+}
 
 /// The command a key means, if any.
 pub fn find(code: KeyCode, keys: Keys, repeat: bool) -> Option<Cmd> {

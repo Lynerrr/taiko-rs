@@ -180,7 +180,7 @@ impl View {
             None => {
                 let v = self.ed.setting(k);
                 if v.is_empty() {
-                    c.text(tx, ty, size, rgba(0x60607a, 1.0), "empty");
+                    c.text(tx, ty, size, rgba(0x60607a, 1.0), tr!("empty"));
                 } else {
                     c.text(
                         tx,
@@ -203,7 +203,9 @@ impl View {
         let about = wrap(
             small,
             inner,
-            "This difficulty's names and settings. Ctrl+S saves them with the map; Ctrl+Z takes a change back.",
+            tr!(
+                "This difficulty's names and settings. Ctrl+S saves them with the map; Ctrl+Z takes a change back."
+            ),
         );
         // The romanised names are what osu! sorts and searches by: plain Latin letters only.
         let latin = [Key::Artist, Key::Title]
@@ -213,31 +215,36 @@ impl View {
             small,
             inner,
             if latin {
-                "Romanised: the names in plain Latin letters (filled in for you while both are the same)."
+                tr!(
+                    "Romanised: the names in plain Latin letters (filled in for you while both are the same)."
+                )
             } else {
-                "A romanised name has letters that aren't plain Latin: osu! lists maps by these."
+                tr!(
+                    "A romanised name has letters that aren't plain Latin: osu! lists maps by these."
+                )
             },
         );
         let od = self.ed.setting_number(Key::Od);
         let windows = crate::game::Windows::new(od);
         let (great, ok) = (windows.great, windows.ok);
         let stars = match self.setup_stars() {
-            Some(s) => format!("{s:.2} stars"),
-            None => "no star rating".to_string(),
+            Some(s) => tr!("{s:.2} stars"; s),
+            None => tr!("no star rating").to_string(),
         };
         let info = wrap(
             small,
             inner,
-            &format!(
-                "Hit windows: great ±{great:.1} ms, ok ±{ok:.1} ms. {stars}. Base SV is how fast notes scroll at 1.0x SV; drumrolls keep their length when it changes."
+            &tr!(
+                "Hit windows: great ±{great:.1} ms, ok ±{ok:.1} ms. {stars}. Base SV is how fast notes scroll at 1.0x SV; drumrolls keep their length when it changes.";
+                great, ok, stars
             ),
         );
-        let label = "Done";
+        let label = tr!("Done");
         let bw = Canvas::text_width(7.0, label) + 18.0;
         let hint = wrap(
             small,
             inner - bw - 10.0,
-            "Enter keeps what you typed, Tab goes to the next box, Esc closes.",
+            tr!("Enter keeps what you typed, Tab goes to the next box, Esc closes."),
         );
         let line = 9.5;
         let lines = |l: &Vec<String>| l.len() as f32 * line;
@@ -268,7 +275,7 @@ impl View {
             1.0,
         );
         let x0 = x + 14.0;
-        c.text(x0, y + 12.0, 9.0, rgba(0xffffff, 1.0), "Song setup");
+        c.text(x0, y + 12.0, 9.0, rgba(0xffffff, 1.0), tr!("Song setup"));
         let mut ty = y + 27.0;
         for l in &about {
             c.text(x0, ty, small, rgba(DIM, 1.0), l);
@@ -276,7 +283,7 @@ impl View {
         }
         ty += 6.0;
         let col = (inner - gap) / 2.0;
-        c.text(x0, ty, 7.5, rgba(accent(), 1.0), "Metadata");
+        c.text(x0, ty, 7.5, rgba(accent(), 1.0), tr!("Metadata"));
         ty += 14.0;
         let edit = self.names_original();
         for row in ROWS {
@@ -295,7 +302,7 @@ impl View {
             ty,
             small,
             rgba(DIM, 1.0),
-            "Tags (words to find the map by)",
+            tr!("Tags (words to find the map by)"),
         );
         self.setting_box(c, [x0, ty + 9.0, inner, 16.0], Key::Tags);
         ty += 30.0;
@@ -308,7 +315,7 @@ impl View {
             ty += line;
         }
         ty += 6.0;
-        c.text(x0, ty, 7.5, rgba(accent(), 1.0), "Difficulty");
+        c.text(x0, ty, 7.5, rgba(accent(), 1.0), tr!("Difficulty"));
         ty += 14.0;
         let third = (inner - 2.0 * gap) / 3.0;
         for (i, k) in NUMBERS.into_iter().enumerate() {

@@ -157,7 +157,7 @@ impl View {
                 let at = match self.snap_presets.iter().position(|p| p.name == preset.name) {
                     Some(i) => i,
                     None if self.snap_presets.len() >= snaps::MAX_PRESETS => {
-                        self.status = "too many snap presets: delete one first".into();
+                        self.status = tr!("too many snap presets: delete one first").into();
                         return;
                     }
                     None => {
@@ -176,14 +176,14 @@ impl View {
                         if let Some(p) = &mut self.snap_pop {
                             p.deleting = true;
                         }
-                        self.status = format!(
+                        self.status = tr!(
                             "delete the snap preset {}? Press Delete again to delete it",
                             self.snap_presets[i].name
                         );
                         return;
                     }
                     let gone = self.snap_presets.remove(i);
-                    self.status = format!("deleted the snap preset {}", gone.name);
+                    self.status = tr!("deleted the snap preset {}", gone.name);
                     self.use_snap_preset(None);
                 }
             }
@@ -223,24 +223,28 @@ impl View {
                     )
                 })
                 .collect();
-            upper.push((snaps::ALL.into(), Btn::Snap(SnapAct::All), active.is_none()));
+            upper.push((tr!("All").into(), Btn::Snap(SnapAct::All), active.is_none()));
             for (i, p) in self.snap_presets.iter().enumerate() {
                 let on = active == Some(i);
                 upper.push((p.name.clone(), Btn::Snap(SnapAct::Preset(i as u8)), on));
             }
-            lower.push(("New preset".into(), Btn::Snap(SnapAct::New), false));
+            lower.push((tr!("New preset").into(), Btn::Snap(SnapAct::New), false));
             if let Some(i) = active {
                 custom = Some(self.snap_presets[i].name.clone());
                 let name = &self.snap_presets[i].name;
                 if pop.deleting {
                     lower.push((
-                        format!("Yes, delete {name}"),
+                        tr!("Yes, delete {name}"; name),
                         Btn::Snap(SnapAct::Delete),
                         false,
                     ));
-                    lower.push(("Keep it".into(), Btn::Snap(SnapAct::Cancel), false));
+                    lower.push((tr!("Keep it").into(), Btn::Snap(SnapAct::Cancel), false));
                 } else {
-                    lower.push((format!("Delete {name}"), Btn::Snap(SnapAct::Delete), false));
+                    lower.push((
+                        tr!("Delete {name}"; name),
+                        Btn::Snap(SnapAct::Delete),
+                        false,
+                    ));
                 }
             }
         }
@@ -267,14 +271,14 @@ impl View {
         }
         let (ix, mut iy) = (x + PAD, y + PAD);
         if let Some(draft) = &pop.draft {
-            iy = self.heading_note(c, ix, iy, w, "New preset", "tick its snaps") + 1.0;
+            iy = self.heading_note(c, ix, iy, w, tr!("New preset"), tr!("tick its snaps")) + 1.0;
             iy = self.wrap_row(c, ix, iy, w, &upper) + 3.0;
             let text = if draft.is_empty() {
-                "tick at least one snap".to_string()
+                tr!("tick at least one snap").to_string()
             } else {
                 let mut d = draft.clone();
                 d.sort_unstable();
-                format!("Name: {}", snaps::auto_name(&d))
+                tr!("Name: {}", snaps::auto_name(&d))
             };
             c.text(
                 ix,
@@ -286,22 +290,24 @@ impl View {
             iy += 13.0;
             let mut bx = ix;
             if !draft.is_empty() {
-                let bw = look::width(Look::Primary, "Create");
+                let create_label = tr!("Create");
+                let bw = look::width(Look::Primary, create_label);
                 self.styled(
                     c,
                     [bx, iy, bw, 16.0],
-                    "Create",
+                    create_label,
                     Btn::Snap(SnapAct::Create),
                     false,
                     Look::Primary,
                 );
                 bx += bw + 4.0;
             }
-            let bw = look::width(Look::Ghost, "Cancel");
+            let cancel_label = tr!("Cancel");
+            let bw = look::width(Look::Ghost, cancel_label);
             self.styled(
                 c,
                 [bx, iy, bw, 16.0],
-                "Cancel",
+                cancel_label,
                 Btn::Snap(SnapAct::Cancel),
                 false,
                 Look::Ghost,
@@ -309,18 +315,18 @@ impl View {
             return;
         }
         let note = match &custom {
-            Some(n) => format!("in {n}"),
-            None => "in All".into(),
+            Some(n) => tr!("in {n}"; n),
+            None => tr!("in All").into(),
         };
-        iy = self.heading_note(c, ix, iy, w, "Snap", &note) + 1.0;
+        iy = self.heading_note(c, ix, iy, w, tr!("Snap"), &note) + 1.0;
         iy = self.wrap_row(c, ix, iy, w, &chips) + 3.0;
         iy = self.heading_note(
             c,
             ix,
             iy,
             w,
-            "Presets",
-            "the wheel steps through the one in use",
+            tr!("Presets"),
+            tr!("the wheel steps through the one in use"),
         ) + 1.0;
         iy = self.wrap_row(c, ix, iy, w, &upper) + 3.0;
         self.row(c, ix, iy, &lower);

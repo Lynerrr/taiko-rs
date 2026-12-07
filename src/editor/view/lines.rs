@@ -256,39 +256,44 @@ impl View {
                     let at = self.ed.time;
                     self.ed
                         .edit_timing(id, |p| p.time = at, false)
-                        .map(|()| format!("moved to {}", super::fmt_time(at)))
+                        .map(|()| tr!("moved to {}", super::fmt_time(at)))
                 }
-                None => Err("no line selected".into()),
+                None => Err(tr!("no line selected").into()),
             },
             TAct::CloneHere => {
                 let n = self.ed.copy_lines(&ids);
                 let at = self.ed.time;
                 self.ed
                     .paste_lines(at)
-                    .map(|m| format!("cloned {m} of {n} lines"))
+                    .map(|m| tr!("cloned {m} of {n} lines"; m, n))
             }
-            TAct::Copy => Ok(format!("copied {} lines", self.ed.copy_lines(&ids))),
+            TAct::Copy => Ok(tr!("copied {} lines", self.ed.copy_lines(&ids))),
             TAct::Paste => {
                 let at = self.ed.time;
-                self.ed.paste_lines(at).map(|n| format!("pasted {n} lines"))
+                self.ed.paste_lines(at).map(|n| tr!("pasted {n} lines"; n))
             }
-            TAct::Beats(n) => self.edit_red(
-                |p| p.time = timing::moved_by_beats(p, n as f64),
-                &format!(
-                    "moved {} beat{}",
-                    n.abs(),
-                    if n.abs() == 1 { "" } else { "s" }
-                ),
-            ),
-            TAct::Bars(n) => self.edit_red(
-                |p| p.time = timing::moved_by_beats(p, (n * p.meter) as f64),
-                &format!(
-                    "moved {} bar{}",
-                    n.abs(),
-                    if n.abs() == 1 { "" } else { "s" }
-                ),
-            ),
-            TAct::Ms(n) => self.edit_red(|p| p.time += n as f64, &format!("moved {n} ms")),
+            TAct::Beats(n) => {
+                let count = n.abs();
+                let msg = if count == 1 {
+                    tr!("moved 1 beat").to_string()
+                } else {
+                    tr!("moved {} beats", count)
+                };
+                self.edit_red(|p| p.time = timing::moved_by_beats(p, n as f64), &msg)
+            }
+            TAct::Bars(n) => {
+                let count = n.abs();
+                let msg = if count == 1 {
+                    tr!("moved 1 bar").to_string()
+                } else {
+                    tr!("moved {} bars", count)
+                };
+                self.edit_red(
+                    |p| p.time = timing::moved_by_beats(p, (n * p.meter) as f64),
+                    &msg,
+                )
+            }
+            TAct::Ms(n) => self.edit_red(|p| p.time += n as f64, &tr!("moved {n} ms"; n)),
             TAct::Bpm(h) => self.edit_red(
                 |p| {
                     if let Some(bpm) = p.bpm() {
@@ -296,7 +301,7 @@ impl View {
                         p.beat_length = 60_000.0 / to.clamp(1.0, 1_000_000.0);
                     }
                 },
-                "BPM changed",
+                tr!("BPM changed"),
             ),
             TAct::BpmTimes(double) => self.edit_red(
                 |p| {
@@ -306,11 +311,15 @@ impl View {
                         p.beat_length * 2.0
                     }
                 },
-                if double { "BPM doubled" } else { "BPM halved" },
+                if double {
+                    tr!("BPM doubled")
+                } else {
+                    tr!("BPM halved")
+                },
             ),
             TAct::Delete => self.ed.delete_timings(&ids).map(|n| {
                 self.select_line(None);
-                format!("deleted {n} lines")
+                tr!("deleted {n} lines"; n)
             }),
         };
         match result {
@@ -328,14 +337,14 @@ impl View {
         change: impl FnOnce(&mut TimingPoint),
         said: &str,
     ) -> Result<String, String> {
-        let id = self.sel_line.ok_or("no line selected")?;
+        let id = self.sel_line.ok_or(tr!("no line selected"))?;
         if !self
             .ed
             .chart
             .timing_point(id)
             .is_some_and(TimingPoint::is_red)
         {
-            return Err("select a red line".into());
+            return Err(tr!("select a red line").into());
         }
         self.ed.edit_timing(id, change, false)?;
         Ok(said.to_string())
@@ -351,7 +360,7 @@ impl View {
             .filter(|p| !p.is_red())
             .count();
         if greens == 0 {
-            self.status = "select green lines to multiply their SV".into();
+            self.status = tr!("select green lines to multiply their SV").into();
             return;
         }
         let r = self.ed.edit_timings(
@@ -366,11 +375,12 @@ impl View {
         match r {
             Ok(()) => {
                 self.mark_stale();
-                self.status = format!(
-                    "SV x{} on {greens} green line{}",
-                    (k * 1000.0).round() / 1000.0,
-                    if greens == 1 { "" } else { "s" }
-                );
+                let factor = (k * 1000.0).round() / 1000.0;
+                self.status = if greens == 1 {
+                    tr!("SV x{factor} on 1 green line"; factor)
+                } else {
+                    tr!("SV x{factor} on {greens} green lines"; factor, greens)
+                };
             }
             Err(e) => self.status = e,
         }
@@ -394,7 +404,12 @@ impl View {
             &Canvas::fit(
                 7.5,
                 w,
-                &format!("{} lines selected  ({greens} green, {reds} red)", ids.len()),
+                &tr!(
+                    "{} lines selected  ({greens} green, {reds} red)",
+                    ids.len();
+                    greens,
+                    reds
+                ),
             ),
         );
         y += 14.0;
@@ -412,47 +427,51 @@ impl View {
             if vals.all(|v| v == first) {
                 format!("{label} {first}")
             } else {
-                format!("{label} mixed")
+                tr!("{label} mixed"; label)
             }
         };
         let mut fields: Vec<(Field, String)> = Vec::new();
         if greens > 0 {
             fields.push((
                 Field::Sv,
-                shared("SV", &|p| format!("x{:.2}", p.sv()), &|p| !p.is_red()),
+                shared(tr!("SV"), &|p| format!("x{:.2}", p.sv()), &|p| !p.is_red()),
             ));
-            fields.push((Field::SvTimes, "Multiply SV x".to_string()));
+            fields.push((Field::SvTimes, tr!("Multiply SV x").to_string()));
         }
         fields.push((
             Field::Volume,
-            shared("Volume", &|p| p.volume.to_string(), &|_| true),
+            shared(tr!("Volume"), &|p| p.volume.to_string(), &|_| true),
         ));
         fields.push((
             Field::Sample,
             shared(
-                "Sample",
+                tr!("Sample"),
                 &|p| sample_name(p.sample_set).to_string(),
                 &|_| true,
             ),
         ));
         fields.push((
             Field::Index,
-            shared("Index", &|p| p.sample_index.to_string(), &|_| true),
+            shared(tr!("Index"), &|p| p.sample_index.to_string(), &|_| true),
         ));
         let all_kiai = lines.iter().all(|p| p.kiai());
         y = self.line_fields(c, x, y, w, fields);
-        self.row(c, x, y, &[("Kiai".to_string(), Btn::Kiai, all_kiai)]);
+        self.row(c, x, y, &[(tr!("Kiai").to_string(), Btn::Kiai, all_kiai)]);
         y += 20.0;
         self.row(
             c,
             x,
             y,
             &[
-                ("Copy".to_string(), Btn::T(TAct::Copy), false),
-                ("Paste at playhead".to_string(), Btn::T(TAct::Paste), false),
-                ("Delete".to_string(), Btn::T(TAct::Delete), false),
+                (tr!("Copy").to_string(), Btn::T(TAct::Copy), false),
                 (
-                    "Ramp, multiply, curves...".to_string(),
+                    tr!("Paste at playhead").to_string(),
+                    Btn::T(TAct::Paste),
+                    false,
+                ),
+                (tr!("Delete").to_string(), Btn::T(TAct::Delete), false),
+                (
+                    tr!("Ramp, multiply, curves...").to_string(),
                     Btn::S(SAct::Tab(1)),
                     false,
                 ),
@@ -460,7 +479,7 @@ impl View {
         );
         self.tips.push((
             [x, y, w, 16.0],
-            "Ramps between the selected lines, multiplying them and curves of every shape are the SV tool: pick a preset there, or drag a curve out with the brush.".to_string(),
+            tr!("Ramps between the selected lines, multiplying them and curves of every shape are the SV tool: pick a preset there, or drag a curve out with the brush.").to_string(),
         ));
     }
 }

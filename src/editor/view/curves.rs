@@ -68,17 +68,19 @@ pub enum SAct {
 }
 
 /// The shapes the panel offers, in order.
-const SHAPES: [&str; 9] = [
-    "Linear",
-    "Geometric",
-    "Poly",
-    "Sine",
-    "Sine in",
-    "Sine out",
-    "Flat +",
-    "Flat x",
-    "Fan",
-];
+fn shapes() -> [&'static str; 9] {
+    [
+        tr!("Linear"),
+        tr!("Geometric"),
+        tr!("Poly"),
+        tr!("Sine"),
+        tr!("Sine in"),
+        tr!("Sine out"),
+        tr!("Flat +"),
+        tr!("Flat x"),
+        tr!("Fan"),
+    ]
+}
 
 fn shape_kind(s: &Shape) -> u8 {
     match s {
@@ -107,12 +109,12 @@ fn curve_kind(c: &Curve) -> u8 {
 
 fn curve_name(c: &Curve) -> String {
     match c {
-        Curve::Linear => "linear".into(),
-        Curve::TrueExp => "geometric".into(),
-        Curve::Exp(n) => format!("poly {n}"),
-        Curve::Sin => "sine".into(),
-        Curve::SinIn => "sine in".into(),
-        Curve::SinOut => "sine out".into(),
+        Curve::Linear => tr!("linear").into(),
+        Curve::TrueExp => tr!("geometric").into(),
+        Curve::Exp(n) => tr!("poly {n}"; n),
+        Curve::Sin => tr!("sine").into(),
+        Curve::SinIn => tr!("sine in").into(),
+        Curve::SinOut => tr!("sine out").into(),
     }
 }
 
@@ -163,51 +165,57 @@ const fn preset(name: &'static str, on_notes: bool, shape: PresetShape) -> Prese
 
 /// The Presets list: a click sets the shape and where it is written, Apply writes it.
 #[cfg(test)]
-pub(super) const PRESET_COUNT: usize = PRESETS.len();
-const PRESETS: [Preset; 10] = [
-    preset(
-        "Ramp the selected lines",
-        false,
-        PresetShape::Curve(Curve::Linear),
-    ),
-    preset(
-        "Geometric ramp of the lines",
-        false,
-        PresetShape::Curve(Curve::TrueExp),
-    ),
-    preset("Multiply the selected lines", false, PresetShape::Scale),
-    preset(
-        "A line on every note",
-        true,
-        PresetShape::Curve(Curve::Linear),
-    ),
-    preset(
-        "Ease in: slow start, fast end",
-        false,
-        PresetShape::Curve(Curve::Exp(1.6)),
-    ),
-    preset(
-        "Ease out: fast start, settles",
-        false,
-        PresetShape::Curve(Curve::Exp(0.6)),
-    ),
-    preset("Smooth S-curve", false, PresetShape::Curve(Curve::Sin)),
-    preset(
-        "Fast start, slow end (sine)",
-        false,
-        PresetShape::Curve(Curve::SinIn),
-    ),
-    preset(
-        "Slow start, fast end (sine)",
-        false,
-        PresetShape::Curve(Curve::SinOut),
-    ),
-    preset(
-        "Curved line on every note",
-        true,
-        PresetShape::Curve(Curve::Exp(1.3)),
-    ),
-];
+pub(super) const PRESET_COUNT: usize = 10;
+fn presets() -> [Preset; 10] {
+    [
+        preset(
+            tr!("Ramp the selected lines"),
+            false,
+            PresetShape::Curve(Curve::Linear),
+        ),
+        preset(
+            tr!("Geometric ramp of the lines"),
+            false,
+            PresetShape::Curve(Curve::TrueExp),
+        ),
+        preset(
+            tr!("Multiply the selected lines"),
+            false,
+            PresetShape::Scale,
+        ),
+        preset(
+            tr!("A line on every note"),
+            true,
+            PresetShape::Curve(Curve::Linear),
+        ),
+        preset(
+            tr!("Ease in: slow start, fast end"),
+            false,
+            PresetShape::Curve(Curve::Exp(1.6)),
+        ),
+        preset(
+            tr!("Ease out: fast start, settles"),
+            false,
+            PresetShape::Curve(Curve::Exp(0.6)),
+        ),
+        preset(tr!("Smooth S-curve"), false, PresetShape::Curve(Curve::Sin)),
+        preset(
+            tr!("Fast start, slow end (sine)"),
+            false,
+            PresetShape::Curve(Curve::SinIn),
+        ),
+        preset(
+            tr!("Slow start, fast end (sine)"),
+            false,
+            PresetShape::Curve(Curve::SinOut),
+        ),
+        preset(
+            tr!("Curved line on every note"),
+            true,
+            PresetShape::Curve(Curve::Exp(1.3)),
+        ),
+    ]
+}
 
 pub(super) struct SvtUi {
     pub params: SvtParams,
@@ -409,7 +417,8 @@ impl View {
             self.svt.exponent = *n;
         }
         self.status =
-            "curve picked: drag its round ends on the graph, or change it in the SV tool".into();
+            tr!("curve picked: drag its round ends on the graph, or change it in the SV tool")
+                .into();
     }
 
     /// The curve whose line passes within a few units of (`x`, `y`).
@@ -678,11 +687,11 @@ impl View {
             (t1, v1, t0, v0)
         };
         if tb - ta < 2.0 {
-            return Err("drag across the notes to draw a curve".into());
+            return Err(tr!("drag across the notes to draw a curve").into());
         }
         let mut params = self.svt.params.clone();
         if params.shape.is_flat() {
-            return Err("the brush draws a curve: pick Linear, Sine... or Fan".into());
+            return Err(tr!("the brush draws a curve: pick Linear, Sine... or Fan").into());
         }
         let mut seg = svt::segment_between(&self.ed.chart.timing, ta, tb);
         if self.svt.volume_view {
@@ -740,15 +749,12 @@ impl View {
         };
         self.ed.select_none();
         self.mark_stale();
-        Ok(format!(
-            "wrote {n} line{}{}",
-            if n == 1 { "" } else { "s" },
-            if gone > 0 {
-                format!(", replaced {gone}")
-            } else {
-                String::new()
-            }
-        ))
+        Ok(match (n, gone) {
+            (1, 0) => tr!("wrote 1 line").into(),
+            (_, 0) => tr!("wrote {n} lines"; n),
+            (1, _) => tr!("wrote 1 line, replaced {gone}"; gone),
+            (_, _) => tr!("wrote {n} lines, replaced {gone}"; n, gone),
+        })
     }
 
     // ---- the segment and the panel ----
@@ -764,26 +770,29 @@ impl View {
             .collect();
         if greens.len() >= 2 {
             let segs = svt::segments_from_lines(&greens);
-            let said = format!(
-                "{} segment{} between {} selected green lines",
-                segs.len(),
-                if segs.len() == 1 { "" } else { "s" },
-                greens.len()
-            );
+            let said = if segs.len() == 1 {
+                tr!("1 segment between {} selected green lines", greens.len())
+            } else {
+                tr!(
+                    "{} segments between {} selected green lines",
+                    segs.len(),
+                    greens.len()
+                )
+            };
             return (segs, said);
         }
         let sel = self.ed.selected();
         let (a, b, what) = if sel.len() >= 2 {
             let a = sel.iter().map(|o| o.time).fold(f64::INFINITY, f64::min);
             let b = sel.iter().map(|o| o.time).fold(f64::NEG_INFINITY, f64::max);
-            (a, b, format!("{} selected notes", sel.len()))
+            (a, b, tr!("{} selected notes", sel.len()))
         } else {
             let beat = timing::beat_length_at(pts, self.ed.time);
             let start = self.ed.snapped(self.ed.time);
             (
                 start,
                 (start + 4.0 * beat).floor(),
-                "playhead to the end of the bar".to_string(),
+                tr!("playhead to the end of the bar").to_string(),
             )
         };
         let mut seg = svt::segment_between(pts, a, b);
@@ -878,9 +887,9 @@ impl View {
         }
         let [gx, gy, gw, _] = self.layout.graph;
         let items = [
-            ("Brush", SAct::Brush, self.svt.brush),
-            ("Volume", SAct::VolumeView(true), self.svt.volume_view),
-            ("SV", SAct::VolumeView(false), !self.svt.volume_view),
+            (tr!("Brush"), SAct::Brush, self.svt.brush),
+            (tr!("Volume"), SAct::VolumeView(true), self.svt.volume_view),
+            (tr!("SV"), SAct::VolumeView(false), !self.svt.volume_view),
         ];
         let mut x = gx + gw - 4.0;
         for (label, act, on) in items {
@@ -891,7 +900,7 @@ impl View {
         }
         self.tips.push((
             [x + 3.0, gy + 3.0, gx + gw - x, 12.0],
-            "Brush: drag across the graph to draw a curve from one speed to another over the notes, grid or lines under it (set what it places on in the SV tool). An end dropped by a line clings to it, so strokes join up; Alt keeps it free. Volume shows and edits each line's volume instead of its speed.".to_string(),
+            tr!("Brush: drag across the graph to draw a curve from one speed to another over the notes, grid or lines under it (set what it places on in the SV tool). An end dropped by a line clings to it, so strokes join up; Alt keeps it free. Volume shows and edits each line's volume instead of its speed.").to_string(),
         ));
     }
 
@@ -934,17 +943,17 @@ impl View {
 
     fn svt_label(f: SF) -> &'static str {
         match f {
-            SF::FromSv => "Start SV",
-            SF::ToSv => "End SV",
-            SF::FromVol => "Start vol",
-            SF::ToVol => "End vol",
-            SF::Exponent => "Exponent",
-            SF::Value => "Amount",
-            SF::Offset => "Offset",
-            SF::Buffer => "Buffer",
-            SF::Spacing => "Min spacing",
-            SF::SnapNumer => "Grid n",
-            SF::SnapDenom => "Grid /",
+            SF::FromSv => tr!("Start SV"),
+            SF::ToSv => tr!("End SV"),
+            SF::FromVol => tr!("Start vol"),
+            SF::ToVol => tr!("End vol"),
+            SF::Exponent => tr!("Exponent"),
+            SF::Value => tr!("Amount"),
+            SF::Offset => tr!("Offset"),
+            SF::Buffer => tr!("Buffer"),
+            SF::Spacing => tr!("Min spacing"),
+            SF::SnapNumer => tr!("Grid n"),
+            SF::SnapDenom => tr!("Grid /"),
         }
     }
 
@@ -1080,7 +1089,7 @@ impl View {
         let p = self.svt.params.clone();
         let flat = p.shape.is_flat();
         let items: Vec<(String, Btn, bool)> = match kind {
-            0 => SHAPES
+            0 => shapes()
                 .iter()
                 .enumerate()
                 .map(|(i, n)| {
@@ -1094,7 +1103,7 @@ impl View {
                     (n.to_string(), Btn::S(SAct::Shape(i as u8)), i as u8 == cur)
                 })
                 .collect(),
-            1 => ["Speed (SV)", "Volume", "Speed + volume"]
+            1 => [tr!("Speed (SV)"), tr!("Volume"), tr!("Speed + volume")]
                 .iter()
                 .enumerate()
                 .map(|(i, n)| {
@@ -1107,19 +1116,19 @@ impl View {
                 })
                 .collect(),
             2 => vec![
-                ("Notes".into(), Btn::S(SAct::Hits), p.hits && !flat),
+                (tr!("Notes").into(), Btn::S(SAct::Hits), p.hits && !flat),
                 (
-                    format!("Beat grid {}/{}", p.snap_numer as i64, p.snap_denom as i64),
+                    tr!("Beat grid {}/{}", p.snap_numer as i64, p.snap_denom as i64),
                     Btn::S(SAct::Snaps),
                     p.snaps && !flat,
                 ),
                 (
-                    "Green lines already there".into(),
+                    tr!("Green lines already there").into(),
                     Btn::S(SAct::Lines),
                     p.lines || flat,
                 ),
             ],
-            _ => PRESETS
+            _ => presets()
                 .iter()
                 .enumerate()
                 .map(|(i, p)| (p.name.to_string(), Btn::S(SAct::Preset(i as u8)), false))
@@ -1202,13 +1211,13 @@ impl View {
                 &Canvas::fit(
                     7.5,
                     w - 60.0,
-                    &format!("Editing a {} curve, {} lines", curve_name(k), lines.len()),
+                    &tr!("Editing a {} curve, {} lines", curve_name(k), lines.len()),
                 ),
             );
             self.button(
                 c,
                 [x + w - 54.0, y - 3.0, 54.0, 14.0],
-                "Done",
+                tr!("Done"),
                 Btn::S(SAct::Done),
                 false,
             );
@@ -1219,7 +1228,7 @@ impl View {
                 y,
                 fw + 24.0,
                 0,
-                &format!("Shape: {}", SHAPES[curve_kind(k) as usize]),
+                &tr!("Shape: {}", shapes()[curve_kind(k) as usize]),
             );
             if curve_kind(k) == 2 {
                 self.svt_field(c, x + fw + 28.0, y, fw, SF::Exponent);
@@ -1235,7 +1244,7 @@ impl View {
                 w,
                 6.5,
                 DIM,
-                "Drag the round ends on the graph, or type the speeds here. Changing the shape redraws the curve over the same lines. Ctrl+Z takes it back.",
+                tr!("Drag the round ends on the graph, or type the speeds here. Changing the shape redraws the curve over the same lines. Ctrl+Z takes it back."),
             );
             return;
         }
@@ -1243,7 +1252,7 @@ impl View {
         // ---- a new curve ----
         c.text(x, y, 6.5, rgba(DIM, 1.0), &Canvas::fit(6.5, w, &said));
         y += 12.0;
-        let shape_label = format!("Shape: {}", SHAPES[shape_kind(&p.shape) as usize]);
+        let shape_label = tr!("Shape: {}", shapes()[shape_kind(&p.shape) as usize]);
         self.drop_button(c, x, y, fw + 24.0, 0, &shape_label);
         let kind = shape_kind(&p.shape);
         let ex = x + fw + 28.0;
@@ -1256,14 +1265,14 @@ impl View {
             self.button(
                 c,
                 [ex, y, 70.0, 14.0],
-                "Per pair",
+                tr!("Per pair"),
                 Btn::S(SAct::PerPair),
                 per_pair,
             );
         }
         self.tips.push((
             [x, y, w, 14.0],
-            "How the speed changes from the start to the end.\nLinear: evenly. Geometric: by the same factor each step (reads as an even acceleration). Poly: t^n, below 1 starts fast and settles. Sine: eases in and out.\nFlat + / x: add to or multiply the green lines already in range.\nFan: alternates around the start."
+            tr!("How the speed changes from the start to the end.\nLinear: evenly. Geometric: by the same factor each step (reads as an even acceleration). Poly: t^n, below 1 starts fast and settles. Sine: eases in and out.\nFlat + / x: add to or multiply the green lines already in range.\nFan: alternates around the start.")
                 .to_string(),
         ));
         y += 19.0;
@@ -1283,25 +1292,22 @@ impl View {
         }
         // What is written and where.
         let write = match (p.write_sv, p.write_volume) {
-            (true, false) => "Write: speed",
-            (false, true) => "Write: volume",
-            _ => "Write: speed + volume",
+            (true, false) => tr!("Write: speed"),
+            (false, true) => tr!("Write: volume"),
+            _ => tr!("Write: speed + volume"),
         };
         self.drop_button(c, x, y, 128.0, 1, write);
         let mut on: Vec<String> = Vec::new();
         if flat || p.lines {
-            on.push("green lines".into());
+            on.push(tr!("green lines").into());
         }
         if !flat && p.hits {
-            on.push("notes".into());
+            on.push(tr!("notes").into());
         }
         if !flat && p.snaps {
-            on.push(format!(
-                "grid {}/{}",
-                p.snap_numer as i64, p.snap_denom as i64
-            ));
+            on.push(tr!("grid {}/{}", p.snap_numer as i64, p.snap_denom as i64));
         }
-        let place = format!("On: {}", on.join(" + "));
+        let place = tr!("On: {}", on.join(" + "));
         self.drop_button(c, x + 132.0, y, 170.0, 2, &place);
         if p.snaps && !flat {
             self.svt_field(c, x + 306.0, y, 70.0, SF::SnapNumer);
@@ -1309,7 +1315,7 @@ impl View {
         }
         self.tips.push((
             [x, y, w, 14.0],
-            "Write: what the new lines carry. On: where they go: on each note, on the beat grid (n/d of a beat), or on the green lines already there (flat changes always use those).".to_string(),
+            tr!("Write: what the new lines carry. On: where they go: on each note, on the beat grid (n/d of a beat), or on the green lines already there (flat changes always use those).").to_string(),
         ));
         y += 19.0;
         // Rarely touched settings.
@@ -1317,15 +1323,19 @@ impl View {
         self.button(
             c,
             [x, y, 80.0, 14.0],
-            if open { "Advanced -" } else { "Advanced +" },
+            if open {
+                tr!("Advanced -")
+            } else {
+                tr!("Advanced +")
+            },
             Btn::S(SAct::Advanced),
             open,
         );
         if open {
             let mut tx = x + 84.0;
             for (label, a, on) in [
-                ("Ignore BPM", SAct::IgnoreBpm, p.ignore_bpm),
-                ("Relative", SAct::Relative, p.relative),
+                (tr!("Ignore BPM"), SAct::IgnoreBpm, p.ignore_bpm),
+                (tr!("Relative"), SAct::Relative, p.relative),
             ] {
                 let bw = Canvas::text_width(7.0, label) + 12.0;
                 self.button(c, [tx, y, bw, 14.0], label, Btn::S(a), on);
@@ -1338,7 +1348,7 @@ impl View {
             }
             self.tips.push((
                 [x, y, w, 18.0 * 3usize.div_ceil(per_row) as f32],
-                "Offset: ms from the object a line goes (negative: before it).\nBuffer: ms around the segment that count as in it, for notes that aren't perfectly snapped.\nMin spacing: lines closer than this collapse, and old green lines this close to a new one are replaced."
+                tr!("Offset: ms from the object a line goes (negative: before it).\nBuffer: ms around the segment that count as in it, for notes that aren't perfectly snapped.\nMin spacing: lines closer than this collapse, and old green lines this close to a new one are replaced.")
                     .to_string(),
             ));
             y += 18.0 * 3usize.div_ceil(per_row) as f32;
@@ -1348,22 +1358,18 @@ impl View {
         // The result and Apply.
         let (note, ok) = match self.svt.ghost.as_ref().map(|g| &g.result) {
             Some(Ok(plan)) => (
-                format!(
-                    "Would write {} line{}{}",
-                    plan.timing.len(),
-                    if plan.timing.len() == 1 { "" } else { "s" },
-                    if plan.remove.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" and replace {}", plan.remove.len())
-                    }
-                ),
+                match (plan.timing.len(), plan.remove.len()) {
+                    (1, 0) => tr!("Would write 1 line").into(),
+                    (n, 0) => tr!("Would write {n} lines"; n),
+                    (1, r) => tr!("Would write 1 line and replace {r}"; r),
+                    (n, r) => tr!("Would write {n} lines and replace {r}"; n, r),
+                },
                 true,
             ),
             Some(Err(e)) => (e.clone(), false),
             None => (String::new(), false),
         };
-        self.drop_button(c, x, y, 110.0, 3, "Presets");
+        self.drop_button(c, x, y, 110.0, 3, tr!("Presets"));
         let bx = x + w - 112.0;
         c.text(
             x + 116.0,
@@ -1375,14 +1381,14 @@ impl View {
         self.button(
             c,
             [bx - 74.0, y, 70.0, 14.0],
-            "From chart",
+            tr!("From chart"),
             Btn::S(SAct::TakeChart),
             false,
         );
         self.button(
             c,
             [bx, y, 112.0, 14.0],
-            "Apply",
+            tr!("Apply"),
             Btn::S(SAct::Apply),
             ok && !segments.is_empty(),
         );
@@ -1426,9 +1432,9 @@ impl View {
             SAct::Brush => {
                 self.svt.brush = !self.svt.brush;
                 self.status = if self.svt.brush {
-                    "brush on: drag across the graph to draw a curve".into()
+                    tr!("brush on: drag across the graph to draw a curve").into()
                 } else {
-                    "brush off".into()
+                    tr!("brush off").into()
                 };
             }
             SAct::VolumeView(v) => self.svt.volume_view = v,
@@ -1467,7 +1473,8 @@ impl View {
             }
             SAct::Pick(i) => self.pick_run(i),
             SAct::Preset(i) => {
-                let Some(preset) = PRESETS.get(i as usize) else {
+                let all_presets = presets();
+                let Some(preset) = all_presets.get(i as usize) else {
                     return;
                 };
                 let value = self.svt.value.clamp(0.01, 10.0);

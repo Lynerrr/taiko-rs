@@ -253,7 +253,7 @@ impl crate::State {
             }
         }
         let total = self.select.rows().len();
-        let summary = tr!("Cleared {clear}/{total} · FC {full_combo} · 100% {perfect}", "クリア {clear}/{total} · FC {full_combo} · 100% {perfect}", "Клир {clear}/{total} · FC {full_combo} · 100% {perfect}";);
+        let summary = tr!("Cleared {clear}/{total} · FC {full_combo} · 100% {perfect}", "クリア {clear}/{total} · FC {full_combo} · 100% {perfect}", "Клир {clear}/{total} · FC {full_combo} · 100% {perfect}"; [] [clear, total, full_combo, perfect]);
         let summary = if pending > 0 {
             format!("{summary} …")
         } else {

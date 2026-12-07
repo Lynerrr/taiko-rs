@@ -54,12 +54,15 @@ impl View {
     /// are the session's, and leaving here would leave it.
     fn new_difficulty(&mut self, keep_notes: bool, audio: Option<&Engine>) {
         if self.collab.is_some() {
-            self.status = "a new difficulty can't be made during a mapping session: the host's set is shared as it was opened".into();
+            self.status = tr!(
+                "a new difficulty can't be made during a mapping session: the host's set is shared as it was opened"
+            )
+            .into();
             return;
         }
         self.stop(audio);
         if let Err(e) = self.save_file() {
-            self.status = format!("can't save: {e}");
+            self.status = tr!("can't save: {e}"; e);
             return;
         }
         self.want_new_diff = Some(keep_notes);
@@ -77,7 +80,7 @@ impl View {
                     self.left_session = self.session_to_return();
                     self.exit = true;
                 }
-                Err(e) => self.status = format!("can't save: {e}"),
+                Err(e) => self.status = tr!("can't save: {e}"; e),
             }
             return;
         }
@@ -90,12 +93,12 @@ impl View {
 
     fn revert(&mut self) {
         if !self.ed.modified() {
-            self.status = "nothing to revert: no changes since the last save".into();
+            self.status = tr!("nothing to revert: no changes since the last save").into();
             return;
         }
         if !self.revert_armed {
             self.revert_armed = true;
-            self.status = "Revert again to throw away every change since the last save".into();
+            self.status = tr!("Revert again to throw away every change since the last save").into();
             return;
         }
         self.revert_armed = false;
@@ -111,9 +114,9 @@ impl View {
                 self.k_sel = None;
                 self.g_pending = false;
                 self.mark_stale();
-                self.status = "reverted to the last save".into();
+                self.status = tr!("reverted to the last save").into();
             }
-            Err(e) => self.status = format!("can't revert: {e}"),
+            Err(e) => self.status = tr!("can't revert: {e}"; e),
         }
     }
 
@@ -130,7 +133,7 @@ impl View {
                 self.stop(audio);
                 self.set_time(to);
             }
-            None => self.status = "no more timing lines that way".into(),
+            None => self.status = tr!("no more timing lines that way").into(),
         }
     }
 
@@ -146,13 +149,17 @@ impl View {
                 .ed
                 .toggle_next_sound(bit.unwrap_or(crate::editor::chart::SOUND_WHISTLE)),
         };
-        let what = if bit.is_some() { "big" } else { "kat" };
-        self.status = match (had, on) {
-            (true, true) => format!("selected notes: {what}"),
-            (true, false) => format!("selected notes: not {what}"),
-            (false, true) => format!("next notes you place are {what}"),
-            (false, false) => format!("next notes you place are not {what}"),
-        };
+        self.status = match (had, on, bit.is_some()) {
+            (true, true, true) => tr!("selected notes: big"),
+            (true, true, false) => tr!("selected notes: kat"),
+            (true, false, true) => tr!("selected notes: not big"),
+            (true, false, false) => tr!("selected notes: not kat"),
+            (false, true, true) => tr!("next notes you place are big"),
+            (false, true, false) => tr!("next notes you place are kat"),
+            (false, false, true) => tr!("next notes you place are not big"),
+            (false, false, false) => tr!("next notes you place are not kat"),
+        }
+        .into();
         self.mark_stale();
     }
 
@@ -196,7 +203,7 @@ impl View {
                 if self.ed.undo() {
                     self.mark_stale();
                 } else {
-                    self.status = "nothing to undo".into();
+                    self.status = tr!("nothing to undo").into();
                 }
             }
             Cmd::Redo => {
@@ -206,7 +213,7 @@ impl View {
                 if self.ed.redo() {
                     self.mark_stale();
                 } else {
-                    self.status = "nothing to redo".into();
+                    self.status = tr!("nothing to redo").into();
                 }
             }
             Cmd::Cut if self.line_keys(false) => self.run(Cmd::CopyNotes, audio),
@@ -214,7 +221,7 @@ impl View {
             Cmd::Cut => {
                 let first = self.first_selected_time();
                 let n = self.ed.cut();
-                self.copied_notes(n, first, "cut");
+                self.copied_notes(n, first, tr!("cut"));
                 self.mark_stale();
             }
             Cmd::CopyNotes if self.line_keys(false) => {
@@ -232,7 +239,7 @@ impl View {
             Cmd::CopyNotes => {
                 let first = self.first_selected_time();
                 let n = self.ed.copy();
-                self.copied_notes(n, first, "copied");
+                self.copied_notes(n, first, tr!("copied"));
             }
             Cmd::Paste if self.line_keys(true) => self.press_line_action(TAct::Paste),
             Cmd::Paste if self.clip_mode() && View::has_copied_clips() => self.paste_copied_clips(),
@@ -242,12 +249,12 @@ impl View {
                 if let Some(to) = self.pasted_stamp() {
                     self.stop(audio);
                     self.set_time(to);
-                    self.status = format!("at {}", super::fmt_time(to));
+                    self.status = tr!("at {}", super::fmt_time(to));
                     return;
                 }
                 let at = self.ed.snapped(t);
                 let n = self.ed.paste(at);
-                self.status = format!("pasted {n}");
+                self.status = tr!("pasted {n}"; n);
                 self.mark_stale();
             }
             Cmd::SelectAll if self.mode == Mode::Timing || self.tw => {
@@ -261,7 +268,7 @@ impl View {
                 let n = self.ed.track_of(self.subject()).map_or(0, |t| t.keys.len());
                 let main = self.k_sel;
                 self.pick_keys((0..n).collect(), main);
-                self.status = format!("{n} keys picked");
+                self.status = tr!("{n} keys picked"; n);
             }
             Cmd::SelectAll => self.ed.select_all(),
             Cmd::SelectNone if self.mode == Mode::Timing || self.tw => self.select_line(None),
@@ -285,7 +292,7 @@ impl View {
                 } else {
                     let n = self.ed.delete_selected();
                     if n > 0 {
-                        self.status = format!("deleted {n}");
+                        self.status = tr!("deleted {n}"; n);
                         self.mark_stale();
                     }
                 }
@@ -293,15 +300,15 @@ impl View {
             Cmd::Duplicate => {
                 let n = self.ed.clone_selected();
                 self.status = if n == 0 {
-                    "nothing cloned: select notes first (and there must be room)".into()
+                    tr!("nothing cloned: select notes first (and there must be room)").into()
                 } else {
-                    format!("cloned {n}")
+                    tr!("cloned {n}"; n)
                 };
                 self.mark_stale();
             }
             Cmd::Reverse => {
                 match self.ed.reverse_selected() {
-                    Ok(n) => self.status = format!("reversed {n}"),
+                    Ok(n) => self.status = tr!("reversed {n}"; n),
                     Err(e) => self.status = e,
                 }
                 self.mark_stale();
@@ -368,9 +375,9 @@ impl View {
             Cmd::Waveform => {
                 self.wave_on = !self.wave_on;
                 self.status = if self.wave_on {
-                    "waveform on".into()
+                    tr!("waveform on").into()
                 } else {
-                    "waveform off".into()
+                    tr!("waveform off").into()
                 };
             }
             Cmd::Metronome => {
@@ -380,28 +387,29 @@ impl View {
                     self.reseek = true;
                 }
                 self.status = if !self.metronome {
-                    "metronome off".into()
+                    tr!("metronome off").into()
                 } else if self.track.as_ref().is_some_and(|t| t.samples.is_empty()) {
-                    "metronome on, but this song is streamed and can't carry the clicks".into()
+                    tr!("metronome on, but this song is streamed and can't carry the clicks").into()
                 } else {
-                    "metronome on: a click on every beat while the song plays".into()
+                    tr!("metronome on: a click on every beat while the song plays").into()
                 };
             }
             Cmd::FollowTiming => {
                 self.ed.follow_timing = !self.ed.follow_timing;
                 self.status = if self.ed.follow_timing {
-                    "notes follow: a red line's new time or BPM moves its notes along".into()
+                    tr!("notes follow: a red line's new time or BPM moves its notes along").into()
                 } else {
-                    "notes stay put when a red line changes".into()
+                    tr!("notes stay put when a red line changes").into()
                 };
             }
             Cmd::SnapToGrid => self.open_resnap(),
             Cmd::LeftPan => {
                 self.left_pan = !self.left_pan;
                 self.status = if self.left_pan {
-                    "a left drag on empty space pans the timeline (Ctrl+drag selects a box)".into()
+                    tr!("a left drag on empty space pans the timeline (Ctrl+drag selects a box)")
+                        .into()
                 } else {
-                    "a left drag on empty space selects a box".into()
+                    tr!("a left drag on empty space selects a box").into()
                 };
             }
             Cmd::ZoomFit => {
@@ -415,16 +423,16 @@ impl View {
             Cmd::RateFine(d) => self.step_rate(d, true, audio),
             Cmd::Bookmark => {
                 self.status = if self.ed.add_bookmark(t) {
-                    format!("bookmarked {}", super::fmt_time(t))
+                    tr!("bookmarked {}", super::fmt_time(t))
                 } else {
-                    "already bookmarked".into()
+                    tr!("already bookmarked").into()
                 };
             }
             Cmd::Unbookmark => {
                 self.status = if self.ed.remove_bookmark(t, 500.0) {
-                    "bookmark removed".into()
+                    tr!("bookmark removed").into()
                 } else {
-                    "no bookmark within half a second of the playhead".into()
+                    tr!("no bookmark within half a second of the playhead").into()
                 };
             }
             Cmd::PrevBookmark | Cmd::NextBookmark => {
@@ -438,7 +446,7 @@ impl View {
                         self.stop(audio);
                         self.set_time(to);
                     }
-                    None => self.status = "no more bookmarks that way".into(),
+                    None => self.status = tr!("no more bookmarks that way").into(),
                 }
             }
             Cmd::PreviewHere => self.set_preview_here(t),
@@ -447,23 +455,23 @@ impl View {
                     self.stop(audio);
                     self.set_time(p);
                 }
-                None => self.status = "no preview point set".into(),
+                None => self.status = tr!("no preview point set").into(),
             },
             Cmd::PreviewClear => self.clear_preview(),
             Cmd::EffectMark => {
                 self.status = if !self.ed.is_tko() {
-                    "Effect marks live in a .tko: make one on the Effects page first".into()
+                    tr!("Effect marks live in a .tko: make one on the Effects page first").into()
                 } else if self.ed.add_mark(t) {
-                    format!("mark added at {}", super::fmt_time(t))
+                    tr!("mark added at {}", super::fmt_time(t))
                 } else {
-                    "there is a mark here already".into()
+                    tr!("there is a mark here already").into()
                 };
             }
             Cmd::EffectUnmark => {
                 self.status = if self.ed.remove_mark(t, 500.0) {
-                    "mark removed".into()
+                    tr!("mark removed").into()
                 } else {
-                    "no effect mark within half a second of the playhead".into()
+                    tr!("no effect mark within half a second of the playhead").into()
                 };
             }
             Cmd::AddRed => self.press(Btn::AddRed, Keys::default(), audio),

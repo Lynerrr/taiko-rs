@@ -206,6 +206,65 @@ pub const BEFORES: [BeforeMove; 11] = [
     ),
 ];
 
+/// Translated label for `REVEALS[i]`.
+pub fn reveal_label(i: usize) -> &'static str {
+    match i {
+        0 => tr!("At the hit"),
+        1 => tr!("A 1/4 before"),
+        2 => tr!("Half a beat before"),
+        3 => tr!("A beat before"),
+        4 => tr!("Two beats before"),
+        _ => REVEALS.get(i).map_or("", |r| r.0),
+    }
+}
+
+/// Translated label for `PATHS[i]`.
+pub fn path_label(i: usize) -> &'static str {
+    match i {
+        0 => tr!("From above"),
+        1 => tr!("From below"),
+        2 => tr!("From behind"),
+        3 => tr!("From the corner"),
+        4 => tr!("Arc over"),
+        5 => tr!("Drop"),
+        6 => tr!("Zigzag"),
+        7 => tr!("Spiral in"),
+        8 => tr!("Loop"),
+        9 => tr!("Straight lane"),
+        _ => PATHS.get(i).map_or("", |p| p.0),
+    }
+}
+
+/// Translated label for `PACES[i]`.
+pub fn pace_label(i: usize) -> &'static str {
+    match i {
+        0 => tr!("Even"),
+        1 => tr!("Stop half way"),
+        2 => tr!("Rush the end"),
+        3 => tr!("Soft landing"),
+        4 => tr!("Back up"),
+        _ => PACES.get(i).map_or("", |p| p.0),
+    }
+}
+
+/// Translated label for `BEFORES[i]`.
+pub fn before_label(i: usize) -> &'static str {
+    match i {
+        0 => tr!("None"),
+        1 => tr!("Fade in late"),
+        2 => tr!("Vanish early"),
+        3 => tr!("Pop in"),
+        4 => tr!("Drop in"),
+        5 => tr!("Rise from below"),
+        6 => tr!("Jump up"),
+        7 => tr!("Spin in"),
+        8 => tr!("Flicker in"),
+        9 => tr!("Shake"),
+        10 => tr!("Squash on the hit"),
+        _ => BEFORES.get(i).map_or("", |b| b.0),
+    }
+}
+
 /// A before-the-hit preset as tracks.
 pub fn before_tracks(i: usize) -> BTreeMap<String, Track> {
     let mut out = BTreeMap::new();
@@ -311,18 +370,18 @@ impl Editor {
         then: impl FnOnce(&mut Gimmick, usize),
     ) -> Result<usize, String> {
         if self.selection.is_empty() {
-            return Err("select notes on the timeline first".into());
+            return Err(tr!("select notes on the timeline first").into());
         }
         let (times, fakes) = (self.selected_times(), self.selected_fakes());
         let Some(g) = self.gimmick() else {
-            return Err("this chart isn't a .tko yet".into());
+            return Err(tr!("this chart isn't a .tko yet").into());
         };
         if let Some(i) = self.group_of_selection().filter(|_| reuse) {
             self.edit_gimmick(false, |g| then(g, i));
             return Ok(i);
         }
         if g.groups.len() >= MAX_GROUPS {
-            return Err("too many groups".into());
+            return Err(tr!("too many groups").into());
         }
         let at = g.groups.len();
         let name = format!("{prefix} {}", at + 1);
@@ -353,7 +412,7 @@ impl Editor {
             self.clip(id).and_then(|c| c.target()),
             Some(ClipTarget::Notes(..))
         ) {
-            return Err("this effect doesn't move notes".into());
+            return Err(tr!("this effect doesn't move notes").into());
         }
         self.group_selection("Group", true, |g, i| {
             if let Some(c) = g.clips.iter_mut().find(|c| c.id == id) {
@@ -365,11 +424,11 @@ impl Editor {
     /// Moves the selected notes into group `group`, out of any other. Returns how many joined.
     pub fn add_selection_to_group(&mut self, group: usize) -> Result<usize, String> {
         if self.selection.is_empty() {
-            return Err("select notes on the timeline first".into());
+            return Err(tr!("select notes on the timeline first").into());
         }
         let (times, fakes) = (self.selected_times(), self.selected_fakes());
         let Some(gr) = self.gimmick().and_then(|g| g.groups.get(group)) else {
-            return Err("no such group".into());
+            return Err(tr!("no such group").into());
         };
         let k = group as u16 + 1;
         let joined = times.iter().filter(|&&t| !holds(&gr.notes, t)).count()
@@ -396,11 +455,11 @@ impl Editor {
     /// Takes the selected notes out of group `group`. Returns how many left it.
     pub fn remove_selection_from_group(&mut self, group: usize) -> Result<usize, String> {
         if self.selection.is_empty() {
-            return Err("select notes on the timeline first".into());
+            return Err(tr!("select notes on the timeline first").into());
         }
         let times = self.selected_times();
         let Some(gr) = self.gimmick().and_then(|g| g.groups.get(group)) else {
-            return Err("no such group".into());
+            return Err(tr!("no such group").into());
         };
         // Fakes in it (by place or by time) are put in no group, by place.
         let leaving: Vec<u64> = self
@@ -563,6 +622,17 @@ impl Editor {
 /// `Editor::motion_example`).
 pub const EXAMPLE_PARTS: [&str; 4] = ["path", "pop in + fakes", "freeze + drum", "swapped colours"];
 
+/// Translated label for `EXAMPLE_PARTS[i]`.
+pub fn example_part_label(i: usize) -> &'static str {
+    match i {
+        0 => tr!("path"),
+        1 => tr!("pop in + fakes"),
+        2 => tr!("freeze + drum"),
+        3 => tr!("swapped colours"),
+        _ => EXAMPLE_PARTS.get(i).copied().unwrap_or(""),
+    }
+}
+
 impl Editor {
     /// Selects the real dons and kats from `from` to before `to`. Returns how many.
     fn select_hits(&mut self, from: f64, to: f64) -> usize {
@@ -598,7 +668,7 @@ impl Editor {
     /// that went in.
     pub fn motion_example(&mut self, a: f64) -> Result<Vec<&'static str>, String> {
         if !self.is_tko() {
-            return Err("the example needs a .tko map".into());
+            return Err(tr!("the example needs a .tko map").into());
         }
         let beat = self.beat_at(a);
         let at = |b: f64| (a + b * beat).round();
@@ -607,7 +677,7 @@ impl Editor {
             && let Some(g) = self.example_group("Example: path")
         {
             self.set_path_preset(g, 0);
-            parts.push(EXAMPLE_PARTS[0]);
+            parts.push(example_part_label(0));
         }
         if self.select_hits(at(4.0), at(8.0)) > 0
             && let Some(g) = self.example_group("Example: pop in")
@@ -615,13 +685,13 @@ impl Editor {
             let pop = BEFORES.iter().position(|b| b.0 == "Pop in").unwrap_or(0);
             self.set_before_preset(g, pop);
             let _ = self.add_fake_copies(0.5);
-            parts.push(EXAMPLE_PARTS[1]);
+            parts.push(example_part_label(1));
         }
         if self.select_hits(at(8.0), at(12.0)) > 0 {
             self.scroll_move(ScrollMove::Freeze, at(8.0));
             self.drum_to(at(8.0), 320.0);
             self.drum_to(at(11.0), 0.0);
-            parts.push(EXAMPLE_PARTS[2]);
+            parts.push(example_part_label(2));
         }
         if self.select_hits(at(12.0), at(16.0)) > 0
             && let Some(g) = self.example_group("Example: swapped")
@@ -633,11 +703,11 @@ impl Editor {
                     ..ShowAs::default()
                 }
             });
-            parts.push(EXAMPLE_PARTS[3]);
+            parts.push(example_part_label(3));
         }
         self.selection.clear();
         if parts.is_empty() {
-            return Err("no notes here to show the example on".into());
+            return Err(tr!("no notes here to show the example on").into());
         }
         Ok(parts)
     }
@@ -666,10 +736,10 @@ impl ScrollMove {
 
     pub fn name(self) -> &'static str {
         match self {
-            ScrollMove::Freeze => "Freeze a beat",
-            ScrollMove::Reverse => "Back up a beat",
-            ScrollMove::Lurch => "Lurch on each beat (a bar)",
-            ScrollMove::Jump => "Jump a beat ahead",
+            ScrollMove::Freeze => tr!("Freeze a beat"),
+            ScrollMove::Reverse => tr!("Back up a beat"),
+            ScrollMove::Lurch => tr!("Lurch on each beat (a bar)"),
+            ScrollMove::Jump => tr!("Jump a beat ahead"),
         }
     }
 }
