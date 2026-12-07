@@ -186,6 +186,11 @@ fn server_messages() -> Vec<ServerMsg> {
             round: 1,
             map: map_info(),
             rules: last_man_rules(10_000),
+            next_map: Some(net::MapInfo {
+                hash: 0xfeed_beef_0000_0002,
+                set_id: Some(124),
+                ..map_info()
+            }),
         },
         ServerMsg::LastManStart {
             round: 1,
@@ -918,6 +923,15 @@ fn messages_from_older_servers_still_read() {
     }))
     .unwrap();
     assert!(!room.last_man);
+
+    let prepare: ServerMsg = serde_json::from_value(serde_json::json!({
+        "LastManPrepare": {"round": 1, "map": map_info(), "rules": last_man_rules(10_000)},
+    }))
+    .unwrap();
+    assert!(matches!(
+        prepare,
+        ServerMsg::LastManPrepare { next_map: None, .. }
+    ));
 
     // A room message from before mapguessr, Defense, passwords and slots.
     let room: ServerMsg = serde_json::from_str(
@@ -5808,11 +5822,12 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
     }
 }
 
-fn start_last_man(
+fn prepare_last_man(
     s: &mut State,
     now: &mut Instant,
     room: &FakeRoom,
     rules: taiko_proto::last_man::RoundRules,
+    next_map: Option<net::MapInfo>,
 ) {
     let client = net::Client::connect(&room.addr, "me", None).unwrap();
     let mut session = multiplayer::joined(client, "The Last Man");
@@ -5833,16 +5848,71 @@ fn start_last_man(
         round: 6,
         map,
         rules,
+        next_map,
     });
     assert!(pump(s, now, room, |msg| matches!(
         msg,
         ClientMsg::LastManLoaded { round: 6, ok: true }
     )));
+}
+
+fn start_last_man(
+    s: &mut State,
+    now: &mut Instant,
+    room: &FakeRoom,
+    rules: taiko_proto::last_man::RoundRules,
+) {
+    prepare_last_man(s, now, room, rules, None);
     room.send(&ServerMsg::LastManStart {
         round: 6,
         at: room.clock() + 150.0,
     });
     assert!(wait_for(s, now, |s| scene_name(s) == "MpPlay"));
+}
+
+#[test]
+fn the_last_man_prefetches_the_next_chart_when_the_current_round_starts() {
+    let songs = Songs::new("last-man-prefetch", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    let next_map = map_info();
+    let next_id = next_map.set_id.unwrap();
+    prepare_last_man(
+        &mut s,
+        &mut now,
+        &room,
+        last_man_rules(10_000),
+        Some(next_map),
+    );
+    assert!(s.downloads.is_empty());
+    room.send(&ServerMsg::LastManStart {
+        round: 6,
+        at: room.clock() + 150.0,
+    });
+
+    let until = Instant::now() + Duration::from_secs(5);
+    while s
+        .scene
+        .screen_as::<screens::mp_wait::MpWait>()
+        .unwrap()
+        .start
+        .is_none()
+    {
+        assert!(Instant::now() < until, "the round start arrived");
+        std::thread::sleep(Duration::from_millis(2));
+        s.poll_multiplayer(now);
+    }
+    assert_eq!(s.downloads.len(), 1, "the next set has a background job");
+    assert_eq!(s.downloads[0].set.id, next_id);
+    assert!(s.mp.as_ref().unwrap().have_map);
+    assert_eq!(
+        s.mp.as_ref().unwrap().map.as_ref().unwrap().hash,
+        s.library[0].hash()
+    );
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
 }
 
 #[test]

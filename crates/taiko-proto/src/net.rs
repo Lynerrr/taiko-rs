@@ -663,6 +663,8 @@ pub enum ServerMsg {
         round: u8,
         map: MapInfo,
         rules: crate::last_man::RoundRules,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_map: Option<MapInfo>,
     },
     LastManStart {
         round: u8,

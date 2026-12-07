@@ -17,6 +17,7 @@ pub(crate) struct Session {
     pub playing: Option<u8>,
     last_sent: Option<Instant>,
     pending: Option<Report>,
+    next_map: Option<net::MapInfo>,
     sequence: u32,
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
@@ -33,10 +34,11 @@ pub(crate) fn fraction(hp: u16) -> f64 {
 }
 
 impl Session {
-    fn prepare(&mut self, round: u8) {
+    fn prepare(&mut self, round: u8, next_map: Option<net::MapInfo>) {
         self.playing = Some(round);
         self.last_sent = None;
         self.pending = None;
+        self.next_map = next_map;
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
@@ -103,23 +105,39 @@ impl Session {
 }
 
 impl State {
-    pub(crate) fn last_man_prepare(&mut self, round: u8, map: net::MapInfo, rules: RoundRules) {
+    pub(crate) fn last_man_prepare(
+        &mut self,
+        round: u8,
+        map: net::MapInfo,
+        rules: RoundRules,
+        next_map: Option<net::MapInfo>,
+    ) {
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
         };
         if rules.combo_step == 0 || rules.lives == 0 || round < event.snapshot.round {
             return;
         }
-        event.prepare(round);
+        event.prepare(round, next_map);
         self.prepare_room_map(map, Some((round, rules)));
     }
 
     pub(crate) fn last_man_start(&mut self, round: u8, at: f64) {
-        if let Some(room) = &self.mp
+        if let Some(room) = &mut self.mp
             && let Some(wait) = self.scene.screen_mut::<MpWait>()
             && wait.event_round() == Some(round)
         {
             wait.start = Some(room.client.local_instant(at));
+            if let Some(map) = room
+                .last_man
+                .as_mut()
+                .and_then(|event| event.next_map.take())
+                && map.set_id.is_some()
+                && crate::library::find_map(&self.library, &map).is_none()
+                && crate::download::map_download(&self.downloads, &map).is_none()
+            {
+                self.fetch_map(map);
+            }
         }
     }
 
@@ -132,6 +150,7 @@ impl State {
         }
         event.playing = None;
         event.pending = None;
+        event.next_map = None;
         if self.scene.screen_is::<MpWait>() || self.scene.screen_is::<crate::MpPlay>() {
             self.stop_audio();
             self.clear_pending_play();

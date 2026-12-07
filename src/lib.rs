@@ -13661,9 +13661,12 @@ impl State {
                 }
             }
             ServerMsg::Prepare(map) => self.prepare_room_map(map, None),
-            ServerMsg::LastManPrepare { round, map, rules } => {
-                self.last_man_prepare(round, map, rules)
-            }
+            ServerMsg::LastManPrepare {
+                round,
+                map,
+                rules,
+                next_map,
+            } => self.last_man_prepare(round, map, rules, next_map),
             ServerMsg::LastManStart { round, at } => self.last_man_start(round, at),
             ServerMsg::LastManStop { round } => self.last_man_stop(round),
             ServerMsg::LastManState(snapshot) => self.last_man_state(snapshot),
