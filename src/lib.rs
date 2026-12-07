@@ -149,6 +149,7 @@ mod update;
 mod ura;
 mod video;
 mod volume;
+mod wanted_charts;
 #[cfg(target_os = "linux")]
 mod wayland_dnd;
 
@@ -637,6 +638,8 @@ struct State {
     /// song select shows them.
     tja_boards: bool,
     journey_supported: bool,
+    /// Background sync of local `.osu` charts requested by the server (`wanted-charts/1`).
+    wanted_charts: wanted_charts::WantedChartsSync,
     /// The server lists `online::PLAY_MARK_FEATURE`.
     play_marks: bool,
     /// The answer to `Request::PlayMark` for the play going on.
@@ -9589,6 +9592,7 @@ impl State {
         self.mp_menu.form = multiplayer::Form::Main;
         self.mp_menu.code_for = None;
         self.mp_menu.rooms.clear();
+        self.wanted_charts.reset();
         self.cfg.online_token.clear();
         self.cfg.save();
         self.mp_status = why.to_string();
@@ -10037,6 +10041,12 @@ impl State {
         self.poll_mapping();
         self.poll_loved();
         self.poll_epic();
+        self.wanted_charts.maybe_start(
+            &self.cfg.online_server,
+            &self.cfg.online_token,
+            &self.library,
+            self.scan.is_some(),
+        );
         self.poll_custom(Instant::now());
         self.poll_custom_move();
         let menu = &mut self.mp_menu;
@@ -10078,6 +10088,9 @@ impl State {
                             self.mapping_sessions = taiko_proto::mapping::supported(&features);
                             self.journey_supported =
                                 features.iter().any(|f| f == online::JOURNEY_FEATURE);
+                            self.wanted_charts.set_supported(
+                                features.iter().any(|f| f == online::WANTED_CHARTS_FEATURE),
+                            );
                             self.loved_asked = false;
                             let fresh = menu.account.as_deref() != Some(&name)
                                 || self.cfg.online_token != token;
@@ -12912,6 +12925,8 @@ impl State {
                     self.submit_keys = features.iter().any(|f| f == online::SUBMIT_KEY_FEATURE);
                     self.tja_boards = features.iter().any(|f| f == online::TJA_BOARDS_FEATURE);
                     self.journey_supported = features.iter().any(|f| f == online::JOURNEY_FEATURE);
+                    self.wanted_charts
+                        .set_supported(features.iter().any(|f| f == online::WANTED_CHARTS_FEATURE));
                     self.play_marks = features.iter().any(|f| f == online::PLAY_MARK_FEATURE);
                     self.tja_lobby_files = features
                         .iter()
