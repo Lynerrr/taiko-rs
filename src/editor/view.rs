@@ -9560,4 +9560,167 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn audit_translations_layout_and_truncation() {
+        use crate::lang::{self, Lang};
+        let draw_audit = |v: &mut View, w: f32| -> Canvas {
+            let mut c = Canvas {
+                audit: true,
+                ..Default::default()
+            };
+            c.clear(w);
+            v.draw(&mut c, 1.0, crate::autoplay::Settings::default());
+            c
+        };
+
+        type Case = (&'static str, fn() -> View);
+        let states: &[Case] = &[
+            ("compose", view),
+            ("compose-selected", || {
+                let mut v = view();
+                v.ed.select_all();
+                v
+            }),
+            ("gimmicks", || {
+                let mut v = view();
+                v.mode = Mode::Gimmicks;
+                v
+            }),
+            ("timing-red", || {
+                let mut v = view();
+                v.mode = Mode::Timing;
+                v.sel_line = v.ed.chart.timing.first().map(|p| p.id);
+                v
+            }),
+            ("timing-green", || {
+                let (mut v, ids) = lines_view();
+                v.mode = Mode::Timing;
+                v.sel_line = ids.last().copied();
+                v
+            }),
+            ("effects-clips", clips_view),
+            ("effects-nodes", nodes_view),
+            ("effects-motion", || {
+                let mut v = clips_view();
+                press(&mut v, Btn::GPage(motion::PAGE));
+                v
+            }),
+            ("effects-keys", || {
+                let mut v = clips_view();
+                press(&mut v, Btn::GPage(2));
+                v
+            }),
+            ("timing-window", || {
+                let mut v = view();
+                v.tw = true;
+                v
+            }),
+            ("shortcuts", || {
+                let mut v = view();
+                v.sheet = true;
+                v
+            }),
+            ("setup", || {
+                let mut v = view();
+                v.open_setup();
+                v
+            }),
+            ("resnap", || {
+                let mut v = view();
+                v.open_resnap();
+                v
+            }),
+            ("upload", || {
+                let mut v = view();
+                v.open_upload();
+                v
+            }),
+            ("manual", || {
+                let mut v = view();
+                v.open_manual();
+                v
+            }),
+            ("tour-0", || {
+                let mut v = view();
+                v.tour = Some(0);
+                v
+            }),
+            ("menu-file", || {
+                let mut v = view();
+                v.menu = Some(0);
+                v
+            }),
+            ("menu-edit", || {
+                let mut v = view();
+                v.menu = Some(1);
+                v
+            }),
+            ("menu-view", || {
+                let mut v = view();
+                v.menu = Some(2);
+                v
+            }),
+            ("menu-timing", || {
+                let mut v = view();
+                v.menu = Some(3);
+                v
+            }),
+            ("menu-help", || {
+                let mut v = view();
+                v.menu = Some(4);
+                v
+            }),
+        ];
+
+        let mut report = Vec::new();
+        for (name, make) in states {
+            for &w in &[853.0_f32] {
+                let en_c = lang::with(Lang::En, || {
+                    let mut v = make();
+                    draw_audit(&mut v, w)
+                });
+                let en_probs = crate::debug::layout_problems(&en_c).len();
+                let en_trunc: usize = en_c
+                    .texts
+                    .iter()
+                    .filter(|(_, s)| s.ends_with("...") && !s.starts_with("..."))
+                    .count();
+                for lang in [Lang::Ru, Lang::Ja, Lang::ZhCn] {
+                    let c = lang::with(lang, || {
+                        let mut v = make();
+                        draw_audit(&mut v, w)
+                    });
+                    let probs = crate::debug::layout_problems(&c);
+                    if probs.len() > en_probs {
+                        for p in &probs {
+                            report.push(format!("[{name} {} @{w:.0}] LAYOUT: {p}", lang.code()));
+                        }
+                    }
+                    let truncs: Vec<&str> = c
+                        .texts
+                        .iter()
+                        .map(|(_, s)| s.as_str())
+                        .filter(|s| s.ends_with("...") && !s.starts_with("..."))
+                        .collect();
+                    // Pre-existing assets/lang/manual/zh-CN.txt includes English subtitles in chapter titles.
+                    let skip_trunc = *name == "manual" && lang == Lang::ZhCn;
+                    if !skip_trunc && truncs.len() > en_trunc {
+                        report.push(format!(
+                            "[{name} {} @{w:.0}] EXTRA TRUNC ({} vs en {}): {:?}",
+                            lang.code(),
+                            truncs.len(),
+                            en_trunc,
+                            truncs
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            report.is_empty(),
+            "editor translation layout/truncation issues:\n{}",
+            report.join("\n")
+        );
+    }
 }
