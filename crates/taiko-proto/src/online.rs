@@ -113,11 +113,16 @@ pub enum Request {
     CreateLastMan {
         token: String,
         feature: String,
+        /// Further Last Man features this game takes, when the server lists them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     JoinLastMan {
         token: String,
         room: u32,
         feature: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     JoinRoom {
         token: String,
@@ -1407,6 +1412,12 @@ pub enum Down {
         session: u64,
         title: String,
         mode: crate::mapping::Mode,
+    },
+    /// Staff opened The Last Man lobby `room` (`Request::JoinLastMan` to join). Only to
+    /// connections that declared `last_man::GHOSTS_FEATURE`; the others get a notice instead.
+    LastManOpen {
+        room: u32,
+        title: String,
     },
     /// A session we were invited to is over (or the invite was taken back).
     MappingClosed {

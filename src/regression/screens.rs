@@ -114,6 +114,24 @@ fn song_select_sort_and_filter() {
 }
 
 #[test]
+fn main_menu_counts_down_to_the_last_man_and_opens_multiplayer() {
+    let (mut s, _songs, mut now) = client("screen-menu-last-man");
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    // Saturday 2026-12-12, 2h 14m before 15:00 UTC.
+    s.event_clock = Some(1_797_087_600 - 8_040);
+    let shown = shot(&mut s, &mut now);
+    assert!(shown.contains("The Last Man in 2h 14m"), "{shown}");
+    assert_snapshot("screen-main-menu-last-man", &shown);
+    s.event_clock = Some(1_797_087_600 + 45 * 60);
+    assert!(!shot(&mut s, &mut now).contains("The Last Man"));
+    s.event_clock = Some(1_797_087_600 + 60);
+    assert!(shot(&mut s, &mut now).contains("The Last Man is on"));
+    s.click(crate::hit::Hit::LastManBanner, None);
+    assert_eq!(scene_name(&s), "MpMenu");
+}
+
+#[test]
 fn main_menu() {
     let (mut s, _songs, mut now) = client("screen-menu");
     s.cfg.main_menu = true;

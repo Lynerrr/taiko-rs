@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use taiko_proto::last_man::{FULL_HP, Report, RoundRules, Snapshot, Standing};
+use taiko_proto::last_man::{
+    FEATURE, FULL_HP, GHOSTS_FEATURE, Report, RoundRules, Snapshot, Standing, Twist,
+};
 
 use crate::hit::{Canvas, Hit};
 use crate::screens::{lobby::Lobby, mp_wait::MpWait};
@@ -11,6 +13,105 @@ const HIT_TIME: Duration = Duration::from_millis(1100);
 const RED: u32 = 0xff5575;
 const GREEN: u32 = 0x6fe0a0;
 const LOCAL_NAME: u32 = 0xa3e8ff;
+const GHOST: u32 = 0xb59cff;
+pub(crate) const OPEN_COLOUR: u32 = 0xffcf76;
+/// Saturday 15:00 UTC, when the event starts every week, in seconds into a Unix week (which
+/// starts on a Thursday).
+const WEEKLY_START: u64 = 2 * 86_400 + 15 * 3_600;
+const WEEK: u64 = 7 * 86_400;
+/// How long before the start the main menu counts down, and how long after it says it's on.
+const COUNTDOWN_LEAD: u64 = 86_400;
+const LIVE_FOR: u64 = 45 * 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Countdown {
+    /// Seconds to the start.
+    Starts(u64),
+    Live,
+}
+
+/// The main menu's countdown at `unix` seconds (UTC): none outside the day before the start
+/// and the event's first 45 minutes.
+pub(crate) fn countdown(unix: u64) -> Option<Countdown> {
+    let since = (unix + WEEK - WEEKLY_START) % WEEK;
+    if since < LIVE_FOR {
+        return Some(Countdown::Live);
+    }
+    let left = WEEK - since;
+    (left <= COUNTDOWN_LEAD).then_some(Countdown::Starts(left))
+}
+
+pub(crate) fn countdown_text(countdown: Countdown) -> String {
+    match countdown {
+        Countdown::Live => tr!("The Last Man is on: join it from Multiplayer").to_string(),
+        Countdown::Starts(left) => {
+            let minutes = left.div_ceil(60);
+            let (hours, minutes) = (minutes / 60, minutes % 60);
+            if hours > 0 {
+                tr!("The Last Man in {hours}h {minutes}m"; hours, minutes)
+            } else {
+                tr!("The Last Man in {minutes}m"; minutes)
+            }
+        }
+    }
+}
+
+/// The countdown at the top of the main menu; a click opens Multiplayer.
+pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
+    let text = countdown_text(countdown);
+    let size = 8.0;
+    let width = Canvas::text_width(size, &text) + 24.0;
+    let [x, y, height] = [(c.width - width) / 2.0, 24.0, 18.0];
+    let hover = c.hovered(x, y, width, height);
+    c.round_rect(
+        [x, y],
+        [width, height],
+        5.0,
+        rgba(0x2b1a17, if hover { 1.0 } else { 0.9 }),
+        rgba(OPEN_COLOUR, if hover { 1.0 } else { 0.75 }),
+        1.0,
+    );
+    c.text_centered(
+        x + width / 2.0,
+        y + (height - size) / 2.0,
+        size,
+        rgba(OPEN_COLOUR, 1.0),
+        &text,
+    );
+    c.hit(x, y, width, height, Hit::LastManBanner);
+}
+
+pub(crate) fn create_request(token: String) -> crate::online::Request {
+    crate::online::Request::CreateLastMan {
+        token,
+        feature: FEATURE.into(),
+        features: vec![GHOSTS_FEATURE.into()],
+    }
+}
+
+pub(crate) fn join_request(token: String, room: u32) -> crate::online::Request {
+    crate::online::Request::JoinLastMan {
+        token,
+        room,
+        feature: FEATURE.into(),
+        features: vec![GHOSTS_FEATURE.into()],
+    }
+}
+
+fn twist_name(twist: Twist) -> &'static str {
+    match twist {
+        Twist::Hidden => tr!("Hidden"),
+        Twist::Sprint => tr!("Sprint"),
+        Twist::Precision => tr!("Precision"),
+    }
+}
+
+/// A round is being played in the room (a ghost's strike counts only then).
+fn round_live(room: &multiplayer::Session) -> bool {
+    room.players
+        .iter()
+        .any(|p| p.status == net::Status::Playing)
+}
 
 #[derive(Default)]
 pub(crate) struct Session {
@@ -22,12 +123,15 @@ pub(crate) struct Session {
     sequence: u32,
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
+    /// Our ghost vote: its round and twist.
+    voted: Option<(u8, Twist)>,
 }
 
 struct HitCue {
     at: Instant,
     other: u32,
     incoming: bool,
+    amount: u16,
 }
 
 pub(crate) fn fraction(hp: u16) -> f64 {
@@ -98,6 +202,26 @@ impl Session {
             .filter(|hit| now.saturating_duration_since(hit.at) < HIT_TIME)
     }
 
+    /// Out of the game while it goes on: a ghost, who strikes and votes.
+    fn ghost(&self, me: Option<u32>) -> bool {
+        let snapshot = &self.snapshot;
+        snapshot.started
+            && !snapshot.finished
+            && snapshot
+                .players
+                .iter()
+                .any(|p| Some(p.id) == me && p.eliminated.is_some())
+    }
+
+    fn can_strike(&self, me: Option<u32>, live: bool) -> bool {
+        live && self.ghost(me)
+            && !self
+                .snapshot
+                .players
+                .iter()
+                .any(|p| Some(p.id) == me && p.struck)
+    }
+
     pub fn hp_flash(&self, now: Instant) -> f32 {
         self.cue(now).filter(|hit| hit.incoming).map_or(0.0, |hit| {
             1.0 - now.saturating_duration_since(hit.at).as_secs_f32() / HIT_TIME.as_secs_f32()
@@ -112,6 +236,7 @@ impl State {
         map: net::MapInfo,
         rules: RoundRules,
         next_map: Option<net::MapInfo>,
+        twist: Option<Twist>,
     ) {
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
@@ -120,6 +245,7 @@ impl State {
             return;
         }
         event.prepare(round, next_map);
+        event.snapshot.twist = twist;
         self.prepare_room_map(map, Some((round, rules)));
     }
 
@@ -225,7 +351,67 @@ impl State {
             at: Instant::now(),
             other: if incoming { from } else { target },
             incoming,
+            amount,
         });
+    }
+
+    pub(crate) fn last_man_strike(&mut self, target: u32) {
+        let Some(room) = self.mp.as_mut().filter(|_| self.last_man_ghosts) else {
+            return;
+        };
+        let (me, live) = (room.client.id, round_live(room));
+        let Some(event) = &room.last_man else { return };
+        if event.can_strike(me, live)
+            && event
+                .snapshot
+                .players
+                .iter()
+                .any(|p| p.id == target && p.eliminated.is_none())
+        {
+            let round = event.snapshot.round;
+            room.client
+                .send(net::ClientMsg::LastManStrike { round, target });
+        }
+    }
+
+    pub(crate) fn last_man_vote(&mut self, choice: usize) {
+        let Some(room) = self.mp.as_mut().filter(|_| self.last_man_ghosts) else {
+            return;
+        };
+        let me = room.client.id;
+        let Some(event) = &mut room.last_man else {
+            return;
+        };
+        if let Some(&twist) = event.snapshot.twists.get(choice)
+            && event.ghost(me)
+        {
+            let round = event.snapshot.round;
+            event.voted = Some((round, twist));
+            room.client
+                .send(net::ClientMsg::LastManVote { round, twist });
+        }
+    }
+
+    /// Joins The Last Man lobby `room` from wherever the player is (the lobby-open note).
+    pub(crate) fn join_last_man(&mut self, room: u32) {
+        let token = self.cfg.online_token.clone();
+        if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
+            if self.mp.as_ref().is_some_and(|s| s.last_man.is_none()) {
+                self.toast(tr!("leave this lobby first to join The Last Man").into());
+            }
+            self.open_multiplayer();
+            return;
+        }
+        let server = self.cfg.online_server.clone();
+        let account = self.mp_menu.account.clone().unwrap_or_default();
+        self.mp_status = tr!("joining The Last Man...").into();
+        self.mp_connecting = Some(multiplayer::start_online(
+            server,
+            join_request(token, room),
+            account,
+            None,
+        ));
+        self.open_multiplayer();
     }
 }
 
@@ -244,6 +430,7 @@ pub(crate) fn draw_play(
         [c.width - width - 12.0, 264.0, width, 150.0],
         local_id,
         local_health,
+        Ghost::default(),
         now,
     );
 }
@@ -254,19 +441,34 @@ pub(crate) fn draw_lobby(
     event: &Session,
     staff: bool,
     downloading: Option<(String, Option<f32>)>,
+    ghosts: bool,
     now: Instant,
 ) {
     let w = c.width - crate::social::TAB_ROOM;
     let sidebar = (w * 0.34).clamp(106.0, 260.0);
     let board = w - sidebar - 38.0;
+    let me = room.client.id;
+    let ghost = ghosts && event.ghost(me);
+    let strike = ghost && event.can_strike(me, round_live(room));
+    let hint = ghost.then(|| {
+        if strike {
+            tr!("You're a ghost: click a player to strike them once this round")
+        } else {
+            tr!("You're a ghost: you strike once in each round")
+        }
+    });
     draw_board(
         c,
         event,
         [12.0, 55.0, board, 335.0],
-        room.client.id,
+        me,
         None,
+        Ghost { hint, strike },
         now,
     );
+    if ghost && !event.snapshot.twists.is_empty() {
+        draw_vote(c, event, w);
+    }
     multiplayer::draw_room_chat(c, room, [24.0 + board, 55.0, sidebar, 335.0]);
     let y = 402.0;
     if let Some((status, progress)) = downloading {
@@ -311,19 +513,56 @@ pub(crate) fn draw_lobby(
     }
 }
 
+/// The ghost's line under the board's title, and whether alive rows take a strike.
+#[derive(Default)]
+struct Ghost {
+    hint: Option<&'static str>,
+    strike: bool,
+}
+
+/// The ghosts' vote for the next round's twist, above the lobby's buttons.
+fn draw_vote(c: &mut Canvas, event: &Session, w: f32) {
+    let y = 413.0;
+    let label = tr!("Next round's twist:");
+    c.text(16.0, y + 4.0, 7.0, rgba(GHOST, 1.0), label);
+    let mut x = 24.0 + Canvas::text_width(7.0, label);
+    let width = ((w - x - 16.0) / event.snapshot.twists.len() as f32 - 6.0).min(70.0);
+    let round = event.snapshot.round;
+    for (index, &twist) in event.snapshot.twists.iter().enumerate() {
+        let chosen = event.voted == Some((round, twist));
+        c.button(
+            x,
+            y,
+            width,
+            15.0,
+            twist_name(twist),
+            7.0,
+            Hit::LastManVote(index),
+            chosen,
+        );
+        x += width + 6.0;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_board(
     c: &mut Canvas,
     event: &Session,
     [x, y, width, height]: [f32; 4],
     local_id: Option<u32>,
     local_health: Option<(u16, u8)>,
+    ghost: Ghost,
     now: Instant,
 ) {
     let snapshot = &event.snapshot;
     let title = if snapshot.finished {
         "Final standings".to_string()
     } else if snapshot.started {
-        format!("The Last Man  ·  {}/{}", snapshot.round, snapshot.rounds)
+        let round = format!("The Last Man  ·  {}/{}", snapshot.round, snapshot.rounds);
+        match snapshot.twist {
+            Some(twist) => format!("{round}  ·  {}", twist_name(twist)),
+            None => round,
+        }
     } else {
         "The Last Man".to_string()
     };
@@ -348,10 +587,11 @@ fn draw_board(
             .iter()
             .find(|p| p.id == hit.other)
             .map_or("player", |p| p.name.as_str());
+        let percent = fraction(hit.amount) * 100.0;
         let text = if hit.incoming {
-            format!("Hit by {name}")
+            format!("Hit by {name}  -{percent:.0}%")
         } else {
-            format!("Hit {name}")
+            format!("Hit {name}  -{percent:.0}%")
         };
         let ink = if hit.incoming { RED } else { 0xffcf76 };
         c.text_right(
@@ -373,6 +613,14 @@ fn draw_board(
                 tr!("Saturday 15:00 UTC · 2 players minimum"),
             ),
         );
+    } else if let Some(hint) = ghost.hint {
+        c.text(
+            x + 8.0,
+            y + 20.0,
+            7.0,
+            rgba(GHOST, 1.0),
+            &Canvas::fit(7.0, width - 16.0, hint),
+        );
     }
     let rows = snapshot.players.len().min(30);
     let rows_per_column = if height < 200.0 { 12 } else { 15 };
@@ -386,15 +634,29 @@ fn draw_board(
         let top = y + 30.0 + row_height * (index % per_column) as f32;
         let rank = snapshot.finished.then_some(index + 1);
         let own = Some(row.id) == local_id;
+        let area = [left, top, col_width - 3.0, row_height];
         draw_row(
             c,
             row,
             rank,
-            [left, top, col_width - 3.0, row_height],
+            area,
             own,
             local_health.filter(|_| own),
             event.cue(now),
         );
+        if ghost.strike && !own && row.eliminated.is_none() {
+            let [left, top, w, h] = area;
+            let hover = c.hovered(left, top, w, h);
+            c.round_rect(
+                [left - 1.0, top - 1.0],
+                [w + 2.0, h + 1.0],
+                3.0,
+                rgba(GHOST, if hover { 0.18 } else { 0.0 }),
+                rgba(GHOST, if hover { 1.0 } else { 0.45 }),
+                1.0,
+            );
+            c.hit(left, top, w, h, Hit::LastManStrike(row.id));
+        }
     }
 }
 
@@ -472,5 +734,38 @@ fn draw_row(
             bar_h,
             rgba(bar, 1.0),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Saturday 2026-12-12 15:00:00 UTC.
+    const START: u64 = 1_797_087_600;
+
+    #[test]
+    fn the_countdown_runs_the_day_before_saturday_15_utc_and_ends_45_minutes_in() {
+        assert_eq!(countdown(START - 86_401), None);
+        assert_eq!(countdown(START - 86_400), Some(Countdown::Starts(86_400)));
+        assert_eq!(countdown(START - 8_040), Some(Countdown::Starts(8_040)));
+        assert_eq!(countdown(START), Some(Countdown::Live));
+        assert_eq!(countdown(START + 45 * 60 - 1), Some(Countdown::Live));
+        assert_eq!(countdown(START + 45 * 60), None);
+        assert_eq!(
+            countdown(START + 7 * 86_400 - 60),
+            Some(Countdown::Starts(60))
+        );
+    }
+
+    #[test]
+    fn the_countdown_reads_in_hours_and_minutes() {
+        crate::lang::with(crate::lang::Lang::En, || {
+            assert_eq!(
+                countdown_text(Countdown::Starts(8_040)),
+                "The Last Man in 2h 14m"
+            );
+            assert_eq!(countdown_text(Countdown::Starts(61)), "The Last Man in 2m");
+        });
     }
 }

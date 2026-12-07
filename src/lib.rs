@@ -555,6 +555,8 @@ struct State {
     menu_notes: menu_notes::Notes,
     /// Optional `(month, day)` override for `season::resolve` (tests pin this for determinism).
     pub(crate) season_date: Option<(u8, u8)>,
+    /// Optional Unix seconds for The Last Man's countdown (tests pin this for determinism).
+    pub(crate) event_clock: Option<u64>,
     /// When dragging the player's timeline last moved the music.
     music_seeked: Option<Instant>,
     /// The first steps guide: its page, if it's up, and what it waits for.
@@ -643,6 +645,8 @@ struct State {
     wanted_charts: wanted_charts::WantedChartsSync,
     /// The server lists `online::PLAY_MARK_FEATURE`.
     play_marks: bool,
+    /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
+    last_man_ghosts: bool,
     /// The answer to `Request::PlayMark` for the play going on.
     play_mark: Option<Receiver<Option<String>>>,
     /// The map of the play going on, read for its pp while it's played so that the play's
@@ -9341,10 +9345,7 @@ impl State {
                     }
                     Row::HostOnline if menu.new_last_man && menu.can_host_last_man => {
                         self.mp_status = "opening The Last Man...".into();
-                        let request = online::Request::CreateLastMan {
-                            token,
-                            feature: taiko_proto::last_man::FEATURE.into(),
-                        };
+                        let request = last_man::create_request(token);
                         self.mp_connecting =
                             Some(multiplayer::start_online(server, request, account, None));
                     }
@@ -9386,11 +9387,7 @@ impl State {
                         } else {
                             self.mp_status = format!("joining {}...", room.title);
                             let request = if room.last_man {
-                                online::Request::JoinLastMan {
-                                    token,
-                                    room: room.id,
-                                    feature: taiko_proto::last_man::FEATURE.into(),
-                                }
+                                last_man::join_request(token, room.id)
                             } else {
                                 online::Request::JoinRoom {
                                     token,
@@ -12975,6 +12972,12 @@ impl State {
                     if features.iter().any(|f| f == taiko_proto::last_man::FEATURE) {
                         declared.push(taiko_proto::last_man::FEATURE.into());
                     }
+                    self.last_man_ghosts = features
+                        .iter()
+                        .any(|f| f == taiko_proto::last_man::GHOSTS_FEATURE);
+                    if self.last_man_ghosts {
+                        declared.push(taiko_proto::last_man::GHOSTS_FEATURE.into());
+                    }
                     if !declared.is_empty()
                         && let Some(c) = &self.social.conn
                     {
@@ -13157,6 +13160,12 @@ impl State {
                 mode,
             } => self.mapping_invited(from, session, title, mode),
             Down::MappingClosed { session } => self.mapping_closed(session),
+            Down::LastManOpen { room, title } => self.social.notify(
+                tr!("The Last Man is open"),
+                tr!("{title} · click to join"; title),
+                last_man::OPEN_COLOUR,
+                NoteAction::JoinLastMan(room),
+            ),
             // The social link acts on it itself: it reconnects without reporting a lost link.
             Down::Moving => {}
             Down::AdminOverview(o) => self.social.set_overview(*o, self.mp.is_some()),
@@ -13666,7 +13675,8 @@ impl State {
                 map,
                 rules,
                 next_map,
-            } => self.last_man_prepare(round, map, rules, next_map),
+                twist,
+            } => self.last_man_prepare(round, map, rules, next_map, twist),
             ServerMsg::LastManStart { round, at } => self.last_man_start(round, at),
             ServerMsg::LastManStop { round } => self.last_man_stop(round),
             ServerMsg::LastManState(snapshot) => self.last_man_state(snapshot),
@@ -17095,6 +17105,7 @@ impl State {
                             self.social.mark_read(self.mp.is_some());
                         }
                         social::NoteAction::Watch(name) => self.watch(name),
+                        social::NoteAction::JoinLastMan(room) => self.join_last_man(room),
                         social::NoteAction::None => {}
                     }
                 }
@@ -17111,6 +17122,9 @@ impl State {
                     self.toast(tr!("{name} is out of the lobby", "{name} をロビーから外しました", "{name} убран из лобби"; [] [name]));
                 }
             }
+            Hit::LastManStrike(target) => self.last_man_strike(target),
+            Hit::LastManVote(choice) => self.last_man_vote(choice),
+            Hit::LastManBanner => self.open_multiplayer(),
             Hit::LobbyDifficulty(i) => self.pick_lobby_difficulty(i),
             Hit::LobbyDifficultyMenu => self.toggle_lobby_difficulty_menu(),
             Hit::LobbyDifficultyMenuClose => {

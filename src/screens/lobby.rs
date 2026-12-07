@@ -488,6 +488,7 @@ impl Screen for Lobby {
                         event,
                         state.admin,
                         frame.lobby_download.clone(),
+                        state.last_man_ghosts,
                         frame.now,
                     );
                 }

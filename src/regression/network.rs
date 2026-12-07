@@ -114,6 +114,14 @@ fn client_messages() -> Vec<ClientMsg> {
             have: true,
         },
         ClientMsg::LastManLoaded { round: 2, ok: true },
+        ClientMsg::LastManStrike {
+            round: 2,
+            target: 3,
+        },
+        ClientMsg::LastManVote {
+            round: 3,
+            twist: taiko_proto::last_man::Twist::Sprint,
+        },
         ClientMsg::LastManReport(taiko_proto::last_man::Report {
             round: 2,
             hp: 7500,
@@ -191,6 +199,7 @@ fn server_messages() -> Vec<ServerMsg> {
                 set_id: Some(124),
                 ..map_info()
             }),
+            twist: Some(taiko_proto::last_man::Twist::Hidden),
         },
         ServerMsg::LastManStart {
             round: 1,
@@ -204,6 +213,7 @@ fn server_messages() -> Vec<ServerMsg> {
             sequence: 1,
         },
         ServerMsg::LastManState(last_man_snapshot(false)),
+        ServerMsg::LastManState(ghost_snapshot(false)),
         ServerMsg::LastManStop { round: 1 },
         ServerMsg::Results(vec![player(1, "host", true)]),
         ServerMsg::MapRequested { from: 2 },
@@ -285,15 +295,8 @@ fn requests() -> Vec<Request> {
                 slots: 4,
             },
         },
-        Request::CreateLastMan {
-            token: "t".into(),
-            feature: taiko_proto::last_man::FEATURE.into(),
-        },
-        Request::JoinLastMan {
-            token: "t".into(),
-            room: 7,
-            feature: taiko_proto::last_man::FEATURE.into(),
-        },
+        crate::last_man::create_request("t".into()),
+        crate::last_man::join_request("t".into(), 7),
         Request::JoinRoom {
             token: "t".into(),
             room: 3,
@@ -574,6 +577,10 @@ fn downs() -> Vec<Down> {
             mode: mapping::Mode::Collab,
         },
         Down::MappingClosed { session: 9 },
+        Down::LastManOpen {
+            room: 7,
+            title: "The Last Man".into(),
+        },
         Down::Moving,
     ]
 }
@@ -5816,10 +5823,30 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
                     eliminated,
                     accuracy,
                     done: finished,
+                    struck: false,
                 },
             )
             .collect(),
+        ..Default::default()
     }
+}
+
+/// Round 6 with us (Rin, id 2) out: a ghost, with the next round's twists to vote for.
+fn ghost_snapshot(struck: bool) -> taiko_proto::last_man::Snapshot {
+    use taiko_proto::last_man::Twist;
+
+    let mut snapshot = last_man_snapshot(false);
+    for row in &mut snapshot.players {
+        if row.id == 2 {
+            row.hp = 0;
+            row.lives = 0;
+            row.eliminated = Some(5);
+            row.struck = struck;
+        }
+    }
+    snapshot.twist = Some(Twist::Sprint);
+    snapshot.twists = vec![Twist::Hidden, Twist::Sprint, Twist::Precision];
+    snapshot
 }
 
 fn prepare_last_man(
@@ -5849,6 +5876,7 @@ fn prepare_last_man(
         map,
         rules,
         next_map,
+        twist: None,
     });
     assert!(pump(s, now, room, |msg| matches!(
         msg,
@@ -6062,4 +6090,159 @@ fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
         write!(audit, "{standings}").unwrap();
     }
     assert_snapshot("last-man-layout", &audit);
+}
+
+fn ghost_lobby(ghosts: bool) -> (State, Instant, FakeRoom) {
+    let mut s = state_with(harness::config(), Vec::new());
+    let now = Instant::now();
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    s.last_man_ghosts = ghosts;
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let mut playing = player(1, "Maeko", false);
+    playing.status = net::Status::Playing;
+    room.send(&ServerMsg::Room {
+        players: vec![playing, player(2, "me", false)],
+        map: None,
+        in_match: true,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 46,
+    });
+    (s, now, room)
+}
+
+fn strike_targets(c: &Canvas) -> Vec<u32> {
+    c.hits
+        .iter()
+        .filter_map(|h| match h.hit {
+            crate::hit::Hit::LastManStrike(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_last_man_ghost_strikes_an_alive_player_and_votes_for_the_next_twist() {
+    use taiko_proto::last_man::Twist;
+
+    let (mut s, mut now, room) = ghost_lobby(true);
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2 && mp.last_man.as_ref().unwrap().snapshot.round == 6
+        })
+    }));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "click a player to strike"));
+    assert!(shows(&c, "The Last Man  ·  6/10  ·  Sprint"));
+    // Alive players only, never ourselves.
+    assert_eq!(strike_targets(&c), [1, 3, 4, 5]);
+    assert_snapshot("last-man-ghost", &screen(&c, &["fps"]));
+
+    s.click(crate::hit::Hit::LastManStrike(3), None);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManStrike {
+            round: 6,
+            target: 3
+        }
+    )));
+    s.click(crate::hit::Hit::LastManVote(2), None);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManVote {
+            round: 6,
+            twist: Twist::Precision
+        }
+    )));
+
+    // The strike is spent for this round: the board says so and takes no more.
+    room.send(&ServerMsg::LastManState(ghost_snapshot(true)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .unwrap()
+            .last_man
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .players[1]
+            .struck
+    }));
+    let c = frame(&mut s, now);
+    assert!(strike_targets(&c).is_empty());
+    assert!(shows(&c, "you strike once in each round"));
+}
+
+#[test]
+fn a_last_man_ghost_on_an_older_server_gets_no_strikes_or_votes() {
+    let (mut s, mut now, room) = ghost_lobby(false);
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2 && mp.last_man.as_ref().unwrap().snapshot.round == 6
+        })
+    }));
+    let c = frame(&mut s, now);
+    assert!(strike_targets(&c).is_empty());
+    assert!(!shows(&c, "twist:"));
+    s.click(crate::hit::Hit::LastManStrike(3), None);
+    s.click(crate::hit::Hit::LastManVote(0), None);
+    s.poll_multiplayer(now);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !room
+            .received()
+            .iter()
+            .any(|line| line.contains("LastManStrike") || line.contains("LastManVote"))
+    );
+}
+
+#[test]
+fn the_last_man_hit_takes_and_shows_the_amount_the_server_sent() {
+    let songs = Songs::new("last-man-amount", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 300,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| (g.hp() - 0.97).abs() < 1e-8)
+    }));
+    assert!(shows(&frame(&mut s, now), "Hit by Maeko  -3%"));
+}
+
+#[test]
+fn an_opened_last_man_is_a_note_that_joins_it_in_one_click() {
+    let mut s = state_with(harness::config(), Vec::new());
+    s.cfg.online_token = "t".into();
+    s.cfg.online_server = "127.0.0.1:9".into();
+    s.social_down(Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    let note = s
+        .social
+        .notes
+        .iter()
+        .position(|n| n.action == social::NoteAction::JoinLastMan(7))
+        .expect("a notification of the opened event");
+    assert_eq!(s.social.notes[note].title, "The Last Man is open");
+    s.click(crate::hit::Hit::SocialNote(note), None);
+    assert!(s.mp_connecting.is_some(), "joining");
+    assert_eq!(scene_name(&s), "MpMenu");
+    assert_eq!(s.mp_status, "joining The Last Man...");
 }
