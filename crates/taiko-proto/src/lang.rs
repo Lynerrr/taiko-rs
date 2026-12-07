@@ -128,6 +128,10 @@ mod tables {
     #[cfg(feature = "client-catalog")]
     include!(concat!(env!("OUT_DIR"), "/lang_tables.rs"));
     #[cfg(not(feature = "client-catalog"))]
+    pub static JA: &[super::Entry] = &[];
+    #[cfg(not(feature = "client-catalog"))]
+    pub static RU: &[super::Entry] = &[];
+    #[cfg(not(feature = "client-catalog"))]
     pub static ZH_CN: &[super::Entry] = &[];
 }
 
@@ -135,7 +139,8 @@ mod tables {
 pub fn entries(lang: Lang) -> &'static [Entry] {
     match lang {
         Lang::En => &[],
-        Lang::Ja | Lang::Ru => &[],
+        Lang::Ja => tables::JA,
+        Lang::Ru => tables::RU,
         Lang::ZhCn => tables::ZH_CN,
     }
 }
