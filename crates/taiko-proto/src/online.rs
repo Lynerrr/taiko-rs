@@ -110,6 +110,15 @@ pub enum Request {
         #[serde(default)]
         settings: crate::net::RoomSettings,
     },
+    CreateLastMan {
+        token: String,
+        feature: String,
+    },
+    JoinLastMan {
+        token: String,
+        room: u32,
+        feature: String,
+    },
     JoinRoom {
         token: String,
         room: u32,
@@ -1627,6 +1636,8 @@ pub struct RoomInfo {
     /// Its map is played as Defense (co-op).
     #[serde(default)]
     pub defense: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_man: bool,
 }
 
 fn sixteen() -> u32 {

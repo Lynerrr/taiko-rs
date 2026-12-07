@@ -545,6 +545,15 @@ pub enum ClientMsg {
     Ready(bool),
     StartMatch,
     Loaded(bool),
+    LastManHave {
+        hash: u64,
+        have: bool,
+    },
+    LastManLoaded {
+        round: u8,
+        ok: bool,
+    },
+    LastManReport(crate::last_man::Report),
     Live(Live),
     Finished(Final),
     /// A player without the lobby map asks the host for it.
@@ -650,6 +659,28 @@ pub enum ServerMsg {
         at: f64,
     },
     Results(Vec<PlayerInfo>),
+    LastManPrepare {
+        round: u8,
+        map: MapInfo,
+        rules: crate::last_man::RoundRules,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_map: Option<MapInfo>,
+    },
+    LastManStart {
+        round: u8,
+        at: f64,
+    },
+    LastManStop {
+        round: u8,
+    },
+    LastManState(crate::last_man::Snapshot),
+    LastManHit {
+        round: u8,
+        from: u32,
+        target: u32,
+        amount: u16,
+        sequence: u32,
+    },
     /// To the host: player `from` wants the lobby map's files.
     MapRequested {
         from: u32,

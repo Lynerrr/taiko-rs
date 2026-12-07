@@ -580,7 +580,9 @@ impl Play {
         }
         // HP: has to be at least half full at the end (the mark), like osu!taiko. Defense goes
         // by the team's lives instead (its panel).
-        if self.view.show_hp && shown(Part::Health) && self.game.defense().is_none() {
+        if self.game.event_health().is_some()
+            || (self.view.show_hp && shown(Part::Health) && self.game.defense().is_none())
+        {
             self.in_place(c, Part::Health, |c, [hw, _], _| self.draw_health(c, hw));
         }
         if !self.game.mods().is_empty() && shown(Part::Mods) {
@@ -790,6 +792,17 @@ impl Play {
             if !active {
                 c.rect(hw / 2.0 - 0.75, -2.0, 1.5, 12.0, rgba(WHITE, 0.8));
             }
+        }
+        if self.view.event_hp_flash > 0.0 {
+            let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);
+            c.round_rect(
+                [-1.0, -1.0],
+                [width + 2.0, height + 2.0],
+                3.0,
+                rgba(0xff5575, self.view.event_hp_flash * 0.30),
+                rgba(0xff5575, self.view.event_hp_flash),
+                1.5,
+            );
         }
     }
 
