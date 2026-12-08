@@ -27,6 +27,13 @@ pub struct Standing {
     /// A ghost who struck this round already.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub struck: bool,
+    /// Alive but passed over by strikes this round (their round's strike cap, or sitting the
+    /// round out).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shielded: bool,
+    /// The round a ghost's curse makes their misses cost more in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curse: Option<u8>,
 }
 
 /// A twist round's rule for everyone: Hidden (HD), Sprint (+0.25x) or Precision (PR).
@@ -49,6 +56,12 @@ pub struct Snapshot {
     /// What ghosts can vote for now, for the next round.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub twists: Vec<Twist>,
+    /// The round is a final duel: one life, no regeneration, faster strikes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duel: bool,
+    /// While the round's chart loads: the milliseconds left for it, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_left_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

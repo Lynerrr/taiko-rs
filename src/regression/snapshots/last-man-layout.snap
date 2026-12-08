@@ -73,17 +73,32 @@ text  262,117  3. Kitsune
 text   33,126  82% HP · 99.1%
 text  144,129  96% HP · 99.8%
 text  254,132  61% HP · 97.2%
-text   26,199  4. Oniko
-text  230,199  1L  35% HP  95.0%
+text   32,199  4.
+text   49,199  Oniko
+text  254,199  1L
+text  278,199  35%
+text  310,199  95.0%
 text  416,206  no messages yet
-text   26,223  5. Yuki
-text  230,223  1L  22% HP  91.5%
-text   38,251  6. Shiro
-text  255,251  R5 OUT  92.2%
-text   38,275  7. Amane
-text  255,275  R4 OUT  89.1%
-text   38,299  8. Kuro
-text  255,299  R3 OUT  82.6%
+text   32,223  5.
+text   49,223  Yuki
+text  254,223  1L
+text  278,223  22%
+text  310,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  253,251  R5
+text  278,251  OUT
+text  310,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  253,275  R4
+text  278,275  OUT
+text  310,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  253,299  R3
+text  278,299  OUT
+text  310,299  82.6%
 text  384,365  T
 text  398,365  Write a message...
 text  259,426  Leave  (Esc)
@@ -99,17 +114,32 @@ text  284,117  3. Kitsune
 text   38,126  82% HP · 99.1%
 text  157,129  96% HP · 99.8%
 text  276,132  61% HP · 97.2%
-text   26,199  4. Oniko
-text  256,199  1L  35% HP  95.0%
+text   32,199  4.
+text   49,199  Oniko
+text  281,199  1L
+text  305,199  35%
+text  337,199  95.0%
 text  449,206  no messages yet
-text   26,223  5. Yuki
-text  256,223  1L  22% HP  91.5%
-text   38,251  6. Shiro
-text  282,251  R5 OUT  92.2%
-text   38,275  7. Amane
-text  282,275  R4 OUT  89.1%
-text   38,299  8. Kuro
-text  282,299  R3 OUT  82.6%
+text   32,223  5.
+text   49,223  Yuki
+text  281,223  1L
+text  305,223  22%
+text  337,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  280,251  R5
+text  305,251  OUT
+text  337,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  280,275  R4
+text  305,275  OUT
+text  337,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  280,299  R3
+text  305,299  OUT
+text  337,299  82.6%
 text  411,365  T
 text  425,365  Write a message...
 text  279,426  Leave  (Esc)
@@ -125,17 +155,32 @@ text  356,117  3. Kitsune
 text   52,126  82% HP · 99.1%
 text  200,129  96% HP · 99.8%
 text  348,132  61% HP · 97.2%
-text   26,199  4. Oniko
-text  342,199  1L  35% HP  95.0%
+text   32,199  4.
+text   49,199  Oniko
+text  367,199  1L
+text  391,199  35%
+text  423,199  95.0%
 text  556,206  no messages yet
-text   26,223  5. Yuki
-text  342,223  1L  22% HP  91.5%
-text   38,251  6. Shiro
-text  368,251  R5 OUT  92.2%
-text   38,275  7. Amane
-text  368,275  R4 OUT  89.1%
-text   38,299  8. Kuro
-text  368,299  R3 OUT  82.6%
+text   32,223  5.
+text   49,223  Yuki
+text  367,223  1L
+text  391,223  22%
+text  423,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  366,251  R5
+text  391,251  OUT
+text  423,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  366,275  R4
+text  391,275  OUT
+text  423,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  366,299  R3
+text  391,299  OUT
+text  423,299  82.6%
 text  497,365  T
 text  510,365  Write a message...
 text  343,426  Leave  (Esc)
@@ -151,17 +196,32 @@ text  419,117  3. Kitsune
 text   65,126  82% HP · 99.1%
 text  238,129  96% HP · 99.8%
 text  411,132  61% HP · 97.2%
-text   26,199  4. Oniko
-text  418,199  1L  35% HP  95.0%
+text   32,199  4.
+text   49,199  Oniko
+text  442,199  1L
+text  466,199  35%
+text  498,199  95.0%
 text  636,206  no messages yet
-text   26,223  5. Yuki
-text  418,223  1L  22% HP  91.5%
-text   38,251  6. Shiro
-text  443,251  R5 OUT  92.2%
-text   38,275  7. Amane
-text  443,275  R4 OUT  89.1%
-text   38,299  8. Kuro
-text  443,299  R3 OUT  82.6%
+text   32,223  5.
+text   49,223  Yuki
+text  442,223  1L
+text  466,223  22%
+text  498,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  441,251  R5
+text  466,251  OUT
+text  498,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  441,275  R4
+text  466,275  OUT
+text  498,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  441,299  R3
+text  466,299  OUT
+text  498,299  82.6%
 text  572,365  T
 text  586,365  Write a message...
 text  386,426  Leave  (Esc)
@@ -177,17 +237,32 @@ text  641,117  3. Kitsune
 text  109,126  82% HP · 99.1%
 text  371,129  96% HP · 99.8%
 text  633,132  61% HP · 97.2%
-text   26,199  4. Oniko
-text  684,199  1L  35% HP  95.0%
+text   32,199  4.
+text   49,199  Oniko
+text  709,199  1L
+text  733,199  35%
+text  765,199  95.0%
 text  903,206  no messages yet
-text   26,223  5. Yuki
-text  684,223  1L  22% HP  91.5%
-text   38,251  6. Shiro
-text  710,251  R5 OUT  92.2%
-text   38,275  7. Amane
-text  710,275  R4 OUT  89.1%
-text   38,299  8. Kuro
-text  710,299  R3 OUT  82.6%
+text   32,223  5.
+text   49,223  Yuki
+text  709,223  1L
+text  733,223  22%
+text  765,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  708,251  R5
+text  733,251  OUT
+text  765,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  708,275  R4
+text  733,275  OUT
+text  765,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  708,299  R3
+text  733,299  OUT
+text  765,299  82.6%
 text  839,365  T
 text  853,365  Write a message...
 text  519,426  Leave  (Esc)

@@ -132,10 +132,50 @@ fn main_menu_counts_down_to_the_last_man_and_opens_multiplayer() {
         "{underway}"
     );
     assert!(underway.contains("IN PROGRESS"), "{underway}");
+    // The start time alone doesn't open the lobby: staff open it.
     s.event_clock = Some(1_797_087_600 + 60);
-    assert!(shot(&mut s, &mut now).contains("The Last Man is on"));
+    let soon = shot(&mut s, &mut now);
+    assert!(soon.contains("The Last Man is starting soon"), "{soon}");
+    assert!(!soon.contains("LOBBY OPEN"), "{soon}");
     s.click(crate::hit::Hit::LastManBanner, None);
     assert_eq!(scene_name(&s), "MpMenu");
+}
+
+#[test]
+fn main_menu_says_the_last_man_lobby_is_open_once_it_has_seen_it() {
+    let (mut s, _songs, mut now) = client("screen-menu-last-man-open");
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    s.event_clock = Some(1_797_087_600 - 5 * 60);
+    assert!(shot(&mut s, &mut now).contains("The Last Man in 5m"));
+    s.social_down(crate::online::Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    s.social.notes.clear();
+    let open = shot(&mut s, &mut now);
+    assert!(open.contains("The Last Man is on"), "{open}");
+    assert!(open.contains("LOBBY OPEN"), "{open}");
+    // The note goes stale once the lobby has had its time to fill.
+    s.event_clock = Some(1_797_087_600 + 30 * 60);
+    let later = shot(&mut s, &mut now);
+    assert!(later.contains("The Last Man is in progress"), "{later}");
+    // A Last Man room in the lobby list that hasn't started is an open lobby too.
+    s.mp_menu.rooms = vec![crate::online::RoomInfo {
+        id: 9,
+        title: "The Last Man".into(),
+        host: "staff".into(),
+        players: 3,
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        locked: false,
+        slots: 64,
+        defense: false,
+        last_man: true,
+    }];
+    s.event_clock = Some(1_797_087_600 + 60);
+    assert!(shot(&mut s, &mut now).contains("LOBBY OPEN"));
 }
 
 #[test]
@@ -598,4 +638,63 @@ fn fps_overlay_cycles_through_simple_detailed_and_off() {
     // F10 -> back to Simple.
     press(&mut s, KeyCode::F10, now);
     assert_eq!(s.cfg.show_fps, config::FpsOverlay::Simple);
+}
+
+#[test]
+fn the_last_man_banner_fits_the_main_menu_at_every_width_and_language() {
+    use crate::lang::Lang;
+
+    let (mut s, _songs, mut now) = client("screen-menu-last-man-widths");
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    shot(&mut s, &mut now);
+    s.event_clock = Some(1_797_087_600);
+    s.social_down(crate::online::Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    s.social.notes.clear();
+    let mut problems = Vec::new();
+    for (label, clock) in [
+        ("open", 1_797_087_600 + 60),
+        ("countdown", 1_797_087_600 - 8_040),
+    ] {
+        s.event_clock = Some(clock);
+        for language in [Lang::En, Lang::Ru, Lang::ZhCn] {
+            s.cfg.language = language;
+            for width in crate::layout_tests::WIDTHS {
+                s.scene_since = now - Duration::from_secs(5);
+                harness::frame_on(&mut s, now, width);
+                let c = harness::frame_on(&mut s, now + Duration::from_millis(16), width);
+                let name = format!("lm-banner-{label}-{}", language.code());
+                if let Some(dir) = std::env::var_os("TAIKO_LAYOUT_SHOTS") {
+                    let (w, h, rgb) = crate::debug::rasterize(&c, 2.0);
+                    let path = std::path::Path::new(&dir).join(format!("{name}-{width:.0}.png"));
+                    crate::debug::write_png(&path, w, h, &rgb).unwrap();
+                }
+                problems.extend(
+                    crate::debug::layout_problems(&c)
+                        .into_iter()
+                        .map(|p| format!("[{name} @{width:.0}] {p}")),
+                );
+                let banner = c
+                    .hits
+                    .iter()
+                    .find(|h| h.hit == crate::hit::Hit::LastManBanner)
+                    .expect("the banner is drawn");
+                let [x, _, w, _] = banner.rect;
+                if x < crate::settings::brand_end() || x + w > width {
+                    problems.push(format!("[{name} @{width:.0}] the banner covers the logo"));
+                }
+                let texts = screen(&c, &[]);
+                if texts
+                    .lines()
+                    .any(|l| l.contains("The Last Man") && l.ends_with("..."))
+                {
+                    problems.push(format!("[{name} @{width:.0}] the banner's text is cut"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
