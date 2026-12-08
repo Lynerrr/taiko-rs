@@ -322,7 +322,16 @@ impl Screen for MpPlay {
             if finished {
                 state.stop_audio();
                 state.clear_pending_play();
-                return Some(super::lobby::Lobby::scene());
+                let round = state
+                    .mp
+                    .as_ref()
+                    .and_then(|room| room.last_man.as_ref())
+                    .and_then(|event| event.playing)
+                    .unwrap_or(0);
+                return Some(super::last_man_results::Finale::scene(
+                    round,
+                    state.play.take(),
+                ));
             }
             return None;
         }

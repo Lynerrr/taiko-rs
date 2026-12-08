@@ -64,7 +64,6 @@ text  140,351  1L 35%
 text   21,368  Yuki
 text  140,368  1L 22%
 standings 600
-text   13,10   62 fps
 text  381,57   CHAT
 text   40,58   Final standings
 text   49,111  > 2. Rin
@@ -101,11 +100,12 @@ text  278,299  OUT
 text  310,299  82.6%
 text  384,365  T
 text  398,365  Write a message...
-text  259,426  Leave  (Esc)
-hit   563,360   236x16   LobbyChat
-hit   372,420   110x20   Key(Escape)
+text  169,426  View results  (Enter)
+text  349,426  Leave  (Esc)
+hit   375,360   171x16   LobbyChat
+hit   155,420   172x20   Key(Enter)
+hit   335,420   110x20   Key(Escape)
 standings 640
-text   13,10   62 fps
 text  408,57   CHAT
 text   40,58   Final standings
 text   53,111  > 2. Rin
@@ -142,11 +142,12 @@ text  305,299  OUT
 text  337,299  82.6%
 text  411,365  T
 text  425,365  Write a message...
-text  279,426  Leave  (Esc)
-hit   375,360   171x16   LobbyChat
-hit   245,420   110x20   Key(Escape)
+text  189,426  View results  (Enter)
+text  369,426  Leave  (Esc)
+hit   402,360   184x16   LobbyChat
+hit   175,420   172x20   Key(Enter)
+hit   355,420   110x20   Key(Escape)
 standings 768
-text   13,10   62 fps
 text  494,57   CHAT
 text   40,58   Final standings
 text   67,111  > 2. Rin
@@ -183,11 +184,12 @@ text  391,299  OUT
 text  423,299  82.6%
 text  497,365  T
 text  510,365  Write a message...
-text  343,426  Leave  (Esc)
-hit   402,360   184x16   LobbyChat
-hit   265,420   110x20   Key(Escape)
+text  253,426  View results  (Enter)
+text  433,426  Leave  (Esc)
+hit   488,360   226x16   LobbyChat
+hit   239,420   172x20   Key(Enter)
+hit   419,420   110x20   Key(Escape)
 standings 853.3
-text   13,10   62 fps
 text  569,57   CHAT
 text   40,58   Final standings
 text   80,111  > 2. Rin
@@ -224,11 +226,12 @@ text  466,299  OUT
 text  498,299  82.6%
 text  572,365  T
 text  586,365  Write a message...
-text  386,426  Leave  (Esc)
-hit   488,360   226x16   LobbyChat
-hit   329,420   110x20   Key(Escape)
+text  296,426  View results  (Enter)
+text  476,426  Leave  (Esc)
+hit   563,360   236x16   LobbyChat
+hit   282,420   172x20   Key(Enter)
+hit   462,420   110x20   Key(Escape)
 standings 1120
-text   13,10   62 fps
 text  836,57   CHAT
 text   40,58   Final standings
 text  124,111  > 2. Rin
@@ -265,6 +268,8 @@ text  733,299  OUT
 text  765,299  82.6%
 text  839,365  T
 text  853,365  Write a message...
-text  519,426  Leave  (Esc)
-hit   563,360   236x16   LobbyChat
-hit   372,420   110x20   Key(Escape)
+text  429,426  View results  (Enter)
+text  609,426  Leave  (Esc)
+hit   830,360   236x16   LobbyChat
+hit   415,420   172x20   Key(Enter)
+hit   595,420   110x20   Key(Escape)
