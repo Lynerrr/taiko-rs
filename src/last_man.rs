@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -204,6 +204,10 @@ impl Featured {
 }
 
 pub(crate) const FEATURED_HEIGHT: f32 = 66.0;
+
+pub(crate) fn draw_crown(c: &mut Canvas, center: [f32; 2], size: f32) {
+    style::icon(c, &ICON_CROWN, center, size, OPEN_COLOUR, 1.0);
+}
 
 pub(crate) fn draw_featured(
     c: &mut Canvas,
@@ -627,6 +631,9 @@ pub(crate) struct Session {
     next_map: Option<net::MapInfo>,
     next_entry: Option<usize>,
     sequence: u32,
+    strikes: HashSet<(u8, u32, u32)>,
+    received_strikes: usize,
+    pub(crate) medals: Vec<crate::online::MedalNote>,
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
     /// Our ghost vote: its round and twist.
@@ -703,6 +710,34 @@ impl Session {
             return Some((next, self.next_entry));
         }
         room.map.as_ref().map(|map| (map, room.map_entry))
+    }
+
+    pub(crate) fn placement(&self, id: Option<u32>) -> Option<(usize, &Standing)> {
+        self.snapshot
+            .players
+            .iter()
+            .enumerate()
+            .find(|(_, player)| Some(player.id) == id)
+            .map(|(index, player)| (index + 1, player))
+    }
+
+    pub(crate) fn winner(&self) -> Option<&Standing> {
+        (self.snapshot.finished && self.snapshot.players.len() > 1)
+            .then(|| &self.snapshot.players[0])
+    }
+
+    pub(crate) fn is_eliminated(&self, id: Option<u32>) -> bool {
+        self.placement(id)
+            .is_some_and(|(_, player)| player.eliminated.is_some())
+    }
+
+    pub(crate) fn observed_strikes(&self) -> Option<(usize, usize)> {
+        (!self.strikes.is_empty()).then(|| {
+            (
+                self.strikes.len() - self.received_strikes,
+                self.received_strikes,
+            )
+        })
     }
 
     pub fn cycle_overlay(&mut self) -> &'static str {
@@ -961,7 +996,11 @@ impl State {
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
         };
-        if rules.combo_step == 0 || rules.lives == 0 || round < event.snapshot.round {
+        if event.snapshot.finished
+            || rules.combo_step == 0
+            || rules.lives == 0
+            || round < event.snapshot.round
+        {
             return;
         }
         event.prepare(round, map.clone(), next_map, &self.library);
@@ -995,22 +1034,38 @@ impl State {
     }
 
     pub(crate) fn last_man_stop(&mut self, round: u8) {
-        if self.scene.screen_is::<crate::screens::spectate::Spectate>() {
-            self.stop_audio();
-            self.scene = Lobby::scene();
-        }
+        use crate::screens::{last_man_results::Finale, spectate::Spectate};
+
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
         };
-        if event.playing != Some(round) {
-            return;
+        let playing = event.playing == Some(round);
+        if playing {
+            event.playing = None;
+            event.pending = None;
         }
-        event.playing = None;
-        event.pending = None;
-        if self.scene.screen_is::<MpWait>() || self.scene.screen_is::<crate::MpPlay>() {
+        let in_play = self.scene.screen_is::<crate::MpPlay>();
+        let spectate = self
+            .scene
+            .screen_mut::<Spectate>()
+            .filter(|_| event.snapshot.round <= round);
+        let watching = spectate.is_some();
+        let frozen = if playing && in_play {
+            self.play.take()
+        } else {
+            spectate.and_then(|watch| {
+                let games = &mut watch.view.games;
+                let index = watch.view.focus.unwrap_or(0);
+                (index < games.len()).then(|| games.swap_remove(index).1)
+            })
+        };
+        if let Some(frozen) = frozen {
             self.stop_audio();
             self.clear_pending_play();
-            self.play = None;
+            self.scene = Finale::scene(round, Some(frozen));
+        } else if watching || (playing && self.scene.screen_is::<MpWait>()) {
+            self.stop_audio();
+            self.clear_pending_play();
             self.scene = Lobby::scene();
         }
     }
@@ -1020,9 +1075,12 @@ impl State {
         let Some(event) = &mut room.last_man else {
             return;
         };
-        if snapshot.round < event.snapshot.round {
+        if snapshot.round < event.snapshot.round || (event.snapshot.finished && !snapshot.finished)
+        {
             return;
         }
+        let finishing = snapshot.finished && !event.snapshot.finished;
+        let final_round = snapshot.round;
         event.load_pending = snapshot.load_left_ms.map(Duration::from_millis);
         if event.load_pending.is_none() {
             event.load_until = None;
@@ -1048,6 +1106,17 @@ impl State {
         }
         if let Some(round) = stop {
             self.last_man_stop(round);
+        } else if finishing {
+            self.last_man_stop(final_round);
+        }
+        if finishing
+            && self.scene.screen().is_some_and(|screen| screen.in_room())
+            && !self
+                .scene
+                .screen_is::<crate::screens::last_man_results::Finale>()
+        {
+            self.stop_audio();
+            self.scene = crate::screens::last_man_results::Finale::scene(final_round, None);
         }
     }
 
@@ -1085,6 +1154,12 @@ impl State {
             }
         } else if room.client.id != Some(from) {
             return;
+        }
+        if !event.strikes.insert((round, target, sequence)) {
+            return;
+        }
+        if incoming {
+            event.received_strikes += 1;
         }
         event.hit = Some(HitCue {
             at: Instant::now(),
@@ -2081,7 +2156,13 @@ pub(crate) fn draw_lobby(
         );
     }
     let mut buttons = Vec::new();
-    if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
+    if event.snapshot.finished {
+        buttons.push((
+            tr!("View results  (Enter)"),
+            Hit::Key(crate::KeyCode::Enter),
+            true,
+        ));
+    } else if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
         buttons.push((
             tr!("Start event  (Enter)"),
             Hit::Key(crate::KeyCode::Enter),
@@ -2457,7 +2538,7 @@ fn draw_board(
     );
 }
 
-fn draw_podium(
+pub(crate) fn draw_podium(
     c: &mut Canvas,
     players: &[Standing],
     local_id: Option<u32>,
@@ -2487,8 +2568,9 @@ fn draw_podium(
         let cy = y + top_drop;
         let ch = (h - top_drop).max(48.0);
         let rank = rank_idx + 1;
+        let winner = rank == 1 && players.len() > 1;
 
-        let fill = if rank == 1 {
+        let fill = if winner {
             0x241f18
         } else if own {
             0x192332
@@ -2502,9 +2584,9 @@ fn draw_podium(
             rgba(fill, 0.96),
             rgba(
                 if own { LOCAL_NAME } else { col },
-                if rank == 1 { 0.95 } else { 0.65 },
+                if winner { 0.95 } else { 0.65 },
             ),
-            if rank == 1 || own { 1.5 } else { 1.0 },
+            if winner || own { 1.5 } else { 1.0 },
         );
 
         // Top color bar.
@@ -2517,26 +2599,23 @@ fn draw_podium(
             0.0,
         );
 
-        if rank == 1 {
-            style::icon(
-                c,
-                &ICON_CROWN,
-                [cx + card_w / 2.0, cy + 15.0],
-                13.0,
-                OPEN_COLOUR,
-                1.0,
-            );
+        if winner {
+            draw_crown(c, [cx + card_w / 2.0, cy + 15.0], 13.0);
         }
 
-        let name_y = cy + if rank == 1 { 26.0 } else { 11.0 };
+        let name_y = cy + if winner { 26.0 } else { 11.0 };
         let marker = if own { "> " } else { "" };
-        let label = format!("{marker}{rank}. {}", row.name);
+        let label = if players.len() > 1 {
+            format!("{marker}{rank}. {}", row.name)
+        } else {
+            row.name.clone()
+        };
         c.text_centered(
             cx + card_w / 2.0,
             name_y,
-            if rank == 1 { 8.5 } else { 7.5 },
+            if winner { 8.5 } else { 7.5 },
             rgba(if own { LOCAL_NAME } else { style::ink::PRIMARY }, 1.0),
-            &Canvas::fit(if rank == 1 { 8.5 } else { 7.5 }, card_w - 12.0, &label),
+            &Canvas::fit(if winner { 8.5 } else { 7.5 }, card_w - 12.0, &label),
         );
 
         let stat = match row.eliminated {

@@ -6220,6 +6220,15 @@ fn the_last_man_hit_drains_hp_and_a_miss_spends_a_life_without_restarting() {
     )));
 }
 
+fn finish_last_man_ceremony(s: &mut State, now: &mut Instant) {
+    assert_eq!(scene_name(s), "LastManFinale");
+    frame(s, *now);
+    *now += Duration::from_secs(2);
+    frame(s, *now);
+    assert_eq!(scene_name(s), "LastManResults");
+    settle(s, now);
+}
+
 #[test]
 fn the_last_man_finishes_in_the_room_without_ranked_submission() {
     let (server, score_seen) = super::flows::score_server(super::flows::FirstPlay::Kept);
@@ -6244,7 +6253,7 @@ fn the_last_man_finishes_in_the_room_without_ranked_submission() {
         .as_ref()
         .and_then(|mp| mp.last_man.as_ref())
         .is_some_and(|event| event.snapshot.finished)));
-    assert_eq!(scene_name(&s), "Lobby");
+    finish_last_man_ceremony(&mut s, &mut now);
     assert!(shows(&frame(&mut s, now), "Final standings"));
     assert!(s.select.clears.get(hash).is_none());
     assert!(s.play_mark.is_none());
@@ -6253,6 +6262,122 @@ fn the_last_man_finishes_in_the_room_without_ranked_submission() {
     assert!(seen.marks_given.is_empty());
     assert!(seen.submits.is_empty());
     assert!(seen.played.is_empty());
+}
+
+#[test]
+fn the_last_man_freezes_the_chart_and_shows_the_winner_stats_and_medals() {
+    use crate::screens::last_man_results::Finale;
+    let songs = Songs::new("last-man-ceremony", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    for (from, target) in [(1, 2), (2, 3), (2, 3)] {
+        room.send(&ServerMsg::LastManHit {
+            round: 6,
+            from,
+            target,
+            amount: 300,
+            sequence: 1,
+        });
+    }
+    let before = harness::game(&s).unwrap().time();
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "LastManFinale"));
+    let frozen = |s: &State| s.scene.screen_as::<Finale>().and_then(Finale::frozen_time);
+    let chart_time = frozen(&s).unwrap();
+    assert!(chart_time >= before);
+    let mut standings = last_man_snapshot(true);
+    standings.players.swap(0, 1);
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    let finale = frame(&mut s, now);
+    assert!(shows(&finale, "LAST ONE STANDING"));
+    now += Duration::from_millis(200);
+    frame(&mut s, now);
+    assert_eq!(frozen(&s), Some(chart_time), "the chart stays frozen");
+
+    let medal = online::MedalNote {
+        id: "v_last_man_winner".into(),
+        name: std::array::from_fn(|_| "A golden crown".into()),
+        tier: 4,
+        ..Default::default()
+    };
+    s.social_down(Down::Medals(vec![medal.clone()]));
+    finish_last_man_ceremony(&mut s, &mut now);
+    s.social_down(Down::Medals(vec![medal]));
+    assert!(!s.unlock.busy());
+    let ceremony = frame(&mut s, now);
+    for key in [KeyCode::Enter, KeyCode::Escape] {
+        assert!(
+            ceremony
+                .hits
+                .iter()
+                .any(|hit| hit.hit == crate::hit::Hit::Key(key))
+        );
+    }
+    for label in [
+        "1. Rin",
+        "Placed #1",
+        "Rounds survived 6/6",
+        "Accuracy 99.12%",
+        "1 dealt · 1 received",
+        "Medals earned",
+        "A golden crown",
+    ] {
+        assert!(shows(&ceremony, label), "missing {label}");
+    }
+    assert_eq!(event_of(&s).medals.len(), 1);
+    #[cfg(target_os = "linux")]
+    assert_snapshot("last-man-ceremony", &screen(&ceremony, &["fps"]));
+
+    s.click(crate::hit::Hit::Key(KeyCode::Enter), None);
+    assert_eq!(scene_name(&s), "Lobby");
+    room.send(&ServerMsg::LastManState(standings));
+    let lobby = frame(&mut s, now);
+    assert!(shows(&lobby, "View results"));
+    s.click(crate::hit::Hit::Key(KeyCode::Enter), None);
+    assert_eq!(scene_name(&s), "LastManResults");
+    frame(&mut s, now);
+    s.click(crate::hit::Hit::Key(KeyCode::Escape), None);
+    assert_eq!(scene_name(&s), "MpMenu");
+    assert!(s.mp.is_none());
+}
+
+#[test]
+fn the_last_man_presents_solo_runs_spectators_and_eliminated_players() {
+    for (count, id, eliminated, finale, summary) in [
+        (1, 1, false, "Solo run complete", "Your run"),
+        (8, 99, false, "Event complete", "Spectator"),
+        (8, 2, true, "ELIMINATED · #4", "Placed #4"),
+    ] {
+        let (mut s, mut now, room) = ghost_lobby(true);
+        room.send(&ServerMsg::Welcome { id });
+        let mut standings = last_man_snapshot(true);
+        standings.players.truncate(count);
+        if eliminated {
+            standings.players.swap(1, 3);
+            standings.players[3].eliminated = Some(5);
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+            .snapshot
+            .finished));
+        assert!(shows(&frame(&mut s, now), finale));
+        finish_last_man_ceremony(&mut s, &mut now);
+        let card = frame(&mut s, now);
+        assert!(shows(&card, summary));
+        assert_eq!(event_of(&s).winner().is_some(), count > 1);
+        if eliminated {
+            assert!(shows(&card, "Rounds survived 4/6"));
+        }
+        if id == 99 {
+            assert!(!shows(&card, "Rounds survived"));
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -6297,10 +6422,13 @@ fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
         .as_ref()
         .and_then(|mp| mp.last_man.as_ref())
         .is_some_and(|event| event.snapshot.finished)));
+    finish_last_man_ceremony(&mut s, &mut now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(scene_name(&s), "Lobby");
     for width in crate::layout_tests::WIDTHS {
         writeln!(audit, "standings {width}").unwrap();
         let c = frame_on(&mut s, now, width);
-        let standings = screen(&c, &[]);
+        let standings = screen(&c, &["fps"]);
         assert!(standings.contains("> 2. Rin"));
         assert_eq!(standings.matches("> ").count(), 1);
         write!(audit, "{standings}").unwrap();
@@ -6857,6 +6985,15 @@ fn the_last_man_screens_fit_every_width_with_a_full_field() {
     assert!(wait_for(&mut s, &mut now, |s| event_of(s)
         .snapshot
         .finished));
+    finish_last_man_ceremony(&mut s, &mut now);
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(
+            &frame_on(&mut s, now, width),
+            "lm-ceremony",
+            width,
+        ));
+    }
+    press(&mut s, KeyCode::Enter, now);
     for width in crate::layout_tests::WIDTHS {
         problems.extend(reviewed(
             &frame_on(&mut s, now, width),

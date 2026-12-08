@@ -165,6 +165,9 @@ impl Screen for Lobby {
         };
         if let Some(event) = &s.last_man {
             match code {
+                KeyCode::Enter | KeyCode::NumpadEnter if event.snapshot.finished => {
+                    state.scene = super::last_man_results::Ceremony::scene();
+                }
                 KeyCode::Enter | KeyCode::NumpadEnter
                     if (s.is_host() || state.admin) && !event.snapshot.started =>
                 {

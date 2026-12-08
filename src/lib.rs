@@ -3010,7 +3010,21 @@ impl State {
     }
 
     /// Medals to celebrate; past the few that get the full show, a line says how many more.
-    fn medals_earned(&mut self, new: Vec<online::MedalNote>) {
+    fn medals_earned(&mut self, mut new: Vec<online::MedalNote>) {
+        if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) {
+            new.retain(|medal| {
+                if !medal.id.starts_with("v_last_man_") {
+                    return true;
+                }
+                if !event.medals.iter().any(|earned| earned.id == medal.id) {
+                    event.medals.push(medal.clone());
+                    event
+                        .medals
+                        .sort_by_key(|earned| std::cmp::Reverse(earned.tier));
+                }
+                false
+            });
+        }
         let more = self.unlock.add(new);
         if more > 0 {
             self.toast(
@@ -16261,10 +16275,13 @@ impl State {
             view.poll();
         }
         // The splash and startup screens cover everything, so wait for them as well as for a song.
-        if let Some((tier, secret)) = self
-            .unlock
-            .tick(!self.in_song() && !self.startup_blocking())
-        {
+        if let Some((tier, secret)) = self.unlock.tick(
+            !self.in_song()
+                && !self.startup_blocking()
+                && !self
+                    .scene
+                    .screen_is::<screens::last_man_results::Ceremony>(),
+        ) {
             self.sfx(audio::Sfx::medal(tier, secret));
         }
         self.tick_guide();
