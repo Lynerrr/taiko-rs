@@ -2423,6 +2423,8 @@ mod tests {
             eliminated,
             done: false,
             struck: false,
+            shielded: false,
+            curse: None,
         };
         let players = vec![
             mk(1, None),

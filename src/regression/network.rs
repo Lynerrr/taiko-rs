@@ -5824,6 +5824,8 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
                     accuracy,
                     done: finished,
                     struck: false,
+                    shielded: false,
+                    curse: None,
                 },
             )
             .collect(),
@@ -6308,4 +6310,35 @@ fn an_opened_last_man_is_a_note_that_joins_it_in_one_click() {
     assert!(s.mp_connecting.is_some(), "joining");
     assert_eq!(scene_name(&s), "MpMenu");
     assert_eq!(s.mp_status, "joining The Last Man...");
+}
+
+#[test]
+fn last_man_state_reads_shields_curses_the_duel_and_the_load_clock_and_older_states() {
+    let newer: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {
+        "round": 5, "rounds": 10, "started": true, "finished": false, "duel": true,
+        "load_left_ms": 42_000,
+        "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 1, "eliminated": null,
+            "accuracy": 9000, "done": false, "shielded": true, "curse": 5}],
+    }}))
+    .unwrap();
+    let ServerMsg::LastManState(snapshot) = newer else {
+        panic!("not a Last Man state");
+    };
+    assert!(snapshot.duel);
+    assert_eq!(snapshot.load_left_ms, Some(42_000));
+    assert!(snapshot.players[0].shielded);
+    assert_eq!(snapshot.players[0].curse, Some(5));
+
+    let ServerMsg::LastManState(older) = serde_json::from_value(serde_json::json!({"LastManState": {
+        "round": 5, "rounds": 10, "started": true, "finished": false,
+        "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 1, "eliminated": null,
+            "accuracy": 9000, "done": false}],
+    }}))
+    .unwrap() else {
+        panic!("not a Last Man state");
+    };
+    assert!(!older.duel && older.load_left_ms.is_none());
+    assert!(!older.players[0].shielded && older.players[0].curse.is_none());
+    let sent = serde_json::to_value(&older).unwrap();
+    assert!(sent.get("duel").is_none() && sent["players"][0].get("curse").is_none());
 }
