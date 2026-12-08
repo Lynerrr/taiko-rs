@@ -647,6 +647,8 @@ struct State {
     play_marks: bool,
     /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
     last_man_ghosts: bool,
+    /// The Last Man lobby the server said was open, and when (unix seconds).
+    last_man_open: Option<(u32, u64)>,
     /// The Last Man lobby to join again after its connection dropped mid-event.
     last_man_rejoin: Option<last_man::Rejoin>,
     /// The answer to `Request::PlayMark` for the play going on.
@@ -13162,12 +13164,16 @@ impl State {
                 mode,
             } => self.mapping_invited(from, session, title, mode),
             Down::MappingClosed { session } => self.mapping_closed(session),
-            Down::LastManOpen { room, title } => self.social.notify(
-                tr!("The Last Man is open"),
-                tr!("{title} · click to join"; title),
-                last_man::OPEN_COLOUR,
-                NoteAction::JoinLastMan(room),
-            ),
+            Down::LastManOpen { room, title } => {
+                let clock = self.event_clock.unwrap_or_else(discord::unix_now);
+                self.last_man_open = Some((room, clock));
+                self.social.notify(
+                    tr!("The Last Man is open"),
+                    tr!("{title} · click to join"; title),
+                    last_man::OPEN_COLOUR,
+                    NoteAction::JoinLastMan(room),
+                );
+            }
             // The social link acts on it itself: it reconnects without reporting a lost link.
             Down::Moving => {}
             Down::AdminOverview(o) => self.social.set_overview(*o, self.mp.is_some()),
@@ -17135,7 +17141,13 @@ impl State {
             }
             Hit::LastManStrike(target) => self.last_man_strike(target),
             Hit::LastManVote(choice) => self.last_man_vote(choice),
-            Hit::LastManBanner => self.open_multiplayer(),
+            Hit::LastManBanner => {
+                let clock = self.event_clock.unwrap_or_else(discord::unix_now);
+                match self.open_last_man_lobby(clock) {
+                    Some(room) => self.join_last_man(room),
+                    None => self.open_multiplayer(),
+                }
+            }
             Hit::LobbyDifficulty(i) => self.pick_lobby_difficulty(i),
             Hit::LobbyDifficultyMenu => self.toggle_lobby_difficulty_menu(),
             Hit::LobbyDifficultyMenuClose => {

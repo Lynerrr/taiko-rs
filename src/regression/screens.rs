@@ -132,10 +132,50 @@ fn main_menu_counts_down_to_the_last_man_and_opens_multiplayer() {
         "{underway}"
     );
     assert!(underway.contains("IN PROGRESS"), "{underway}");
+    // The start time alone doesn't open the lobby: staff open it.
     s.event_clock = Some(1_797_087_600 + 60);
-    assert!(shot(&mut s, &mut now).contains("The Last Man is on"));
+    let soon = shot(&mut s, &mut now);
+    assert!(soon.contains("The Last Man is starting soon"), "{soon}");
+    assert!(!soon.contains("LOBBY OPEN"), "{soon}");
     s.click(crate::hit::Hit::LastManBanner, None);
     assert_eq!(scene_name(&s), "MpMenu");
+}
+
+#[test]
+fn main_menu_says_the_last_man_lobby_is_open_once_it_has_seen_it() {
+    let (mut s, _songs, mut now) = client("screen-menu-last-man-open");
+    s.cfg.main_menu = true;
+    s.main_menu = Some(menu::Menu::new());
+    s.event_clock = Some(1_797_087_600 - 5 * 60);
+    assert!(shot(&mut s, &mut now).contains("The Last Man in 5m"));
+    s.social_down(crate::online::Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    s.social.notes.clear();
+    let open = shot(&mut s, &mut now);
+    assert!(open.contains("The Last Man is on"), "{open}");
+    assert!(open.contains("LOBBY OPEN"), "{open}");
+    // The note goes stale once the lobby has had its time to fill.
+    s.event_clock = Some(1_797_087_600 + 30 * 60);
+    let later = shot(&mut s, &mut now);
+    assert!(later.contains("The Last Man is in progress"), "{later}");
+    // A Last Man room in the lobby list that hasn't started is an open lobby too.
+    s.mp_menu.rooms = vec![crate::online::RoomInfo {
+        id: 9,
+        title: "The Last Man".into(),
+        host: "staff".into(),
+        players: 3,
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        locked: false,
+        slots: 64,
+        defense: false,
+        last_man: true,
+    }];
+    s.event_clock = Some(1_797_087_600 + 60);
+    assert!(shot(&mut s, &mut now).contains("LOBBY OPEN"));
 }
 
 #[test]

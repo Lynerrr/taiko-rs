@@ -182,6 +182,8 @@ pub(crate) enum Countdown {
     Live,
     /// Rounds already underway: latecomers cannot join the roster.
     InProgress,
+    /// The start time has come but no open lobby has been seen yet.
+    Soon,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,8 +208,19 @@ pub(crate) fn countdown(unix: u64) -> Option<Countdown> {
     (left <= COUNTDOWN_LEAD).then_some(Countdown::Starts(left))
 }
 
+/// The main menu's card at `unix`: "lobby open" only once the game has seen an open Last Man
+/// lobby, whatever the clock says, and only inside the event's window.
+pub(crate) fn banner(unix: u64, lobby_open: bool) -> Option<Countdown> {
+    Some(match countdown(unix)? {
+        _ if lobby_open => Countdown::Live,
+        Countdown::Live => Countdown::Soon,
+        other => other,
+    })
+}
+
 pub(crate) fn countdown_text(countdown: Countdown) -> String {
     match countdown {
+        Countdown::Soon => tr!("The Last Man is starting soon").to_string(),
         Countdown::Live => tr!("The Last Man is on: join it from Multiplayer").to_string(),
         Countdown::InProgress => tr!("The Last Man is in progress").to_string(),
         Countdown::Starts(left) => {
@@ -231,17 +244,16 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
     let pulse = style::pulse();
     let kiai = style::kiai();
 
-    let badge = if live {
-        "LOBBY OPEN"
-    } else if in_progress {
-        "IN PROGRESS"
-    } else {
-        "WEEKLY EVENT"
+    let badge = match countdown {
+        Countdown::Live => tr!("LOBBY OPEN"),
+        Countdown::InProgress => tr!("IN PROGRESS"),
+        Countdown::Soon => tr!("STARTING SOON"),
+        Countdown::Starts(_) => tr!("WEEKLY EVENT"),
     };
     let action = if live {
-        "JOIN >"
+        tr!("JOIN >")
     } else if in_progress {
-        "VIEW >"
+        tr!("VIEW >")
     } else {
         "SAT 15:00 UTC"
     };
@@ -862,6 +874,22 @@ impl State {
             room.client
                 .send(net::ClientMsg::LastManVote { round, twist });
         }
+    }
+
+    /// An open Last Man lobby the game has seen at `clock` (unix seconds): one in the lobby list
+    /// that hasn't started, or the server's lobby-open note from the last `LOBBY_OPEN_FOR`.
+    pub(crate) fn open_last_man_lobby(&self, clock: u64) -> Option<u32> {
+        let listed = self
+            .mp_menu
+            .rooms
+            .iter()
+            .find(|r| r.last_man && !r.in_match)
+            .map(|r| r.id);
+        listed.or_else(|| {
+            self.last_man_open
+                .filter(|&(_, at)| clock.saturating_sub(at) < LOBBY_OPEN_FOR)
+                .map(|(room, _)| room)
+        })
     }
 
     pub(crate) fn rejoin_last_man(&mut self, room: u32) {

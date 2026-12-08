@@ -462,7 +462,8 @@ fn draw_menu(state: &mut State, canvas: &mut Canvas, frame: &Frame, layer: Layer
         }
         let clock = state.event_clock.unwrap_or_else(crate::discord::unix_now);
         if matches!(layer, Layer::Whole)
-            && let Some(countdown) = crate::last_man::countdown(clock)
+            && let Some(countdown) =
+                crate::last_man::banner(clock, state.open_last_man_lobby(clock).is_some())
         {
             crate::last_man::draw_banner(canvas, countdown);
         }
