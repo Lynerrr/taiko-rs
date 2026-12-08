@@ -6688,6 +6688,103 @@ fn the_last_man_play_overlay_cycles_with_tab_and_respects_scoreboard_hud() {
 }
 
 #[test]
+fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships() {
+    let songs = Songs::new("last-man-play-ranks", &[maps::stream()]);
+    let mut cfg = harness::config();
+    cfg.animations = true;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
+    let mut standings = last_man_snapshot(false);
+    standings.players[0].hp = 9_000;
+    standings.players[2].hp = 8_500;
+    standings.players[2].shielded = true;
+    standings.players.reverse();
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        event_of(s).snapshot.players[0].name == "Kuro"
+    }));
+    let position = |c: &Canvas, name: &str| {
+        c.texts.iter().find_map(|(range, text)| {
+            let shape = c.shapes.get(range.start)?;
+            (text == name && shape.center[1] > 298.0).then_some(shape.center)
+        })
+    };
+    now += Duration::from_millis(500);
+    let before = frame(&mut s, now);
+    assert!(shows(&before, "3 out"));
+    assert!(!shows(&before, "Kuro"));
+    assert!(shows(&before, "You strike") && shows(&before, "Strikes you"));
+    let maeko = position(&before, "Maeko").unwrap()[1];
+    let kitsune = position(&before, "Kitsune").unwrap()[1];
+    assert!(maeko < kitsune);
+    let outgoing = position(&before, "You strike").unwrap()[1];
+    let incoming = position(&before, "Strikes you").unwrap()[1];
+    assert!(
+        (outgoing - maeko - 7.0).abs() < 4.0,
+        "{}",
+        screen(&before, &[])
+    );
+    assert!((incoming - position(&before, "Oniko").unwrap()[1] - 7.0).abs() < 4.0);
+
+    standings.players.iter_mut().find(|p| p.id == 3).unwrap().hp = 9_500;
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        event_of(s).snapshot.players.iter().any(|p| p.hp == 9_500)
+    }));
+    let moving = position(&frame(&mut s, now), "Kitsune").unwrap()[1];
+    assert!((maeko..kitsune).contains(&moving));
+    for _ in 0..30 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let after = frame(&mut s, now);
+    assert!(position(&after, "Kitsune").unwrap()[1] < position(&after, "Maeko").unwrap()[1]);
+
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 4,
+        target: 2,
+        amount: 700,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .observed_strikes()
+        == Some((0, 1))));
+    let hit = frame(&mut s, now);
+    assert_eq!(
+        hit.texts
+            .iter()
+            .filter(|(range, text)| {
+                text == "-7%"
+                    && hit
+                        .shapes
+                        .get(range.start)
+                        .is_some_and(|shape| shape.center[0] < 180.0 && shape.center[1] > 298.0)
+            })
+            .count(),
+        2
+    );
+
+    let eliminated = standings.players.iter_mut().find(|p| p.id == 3).unwrap();
+    eliminated.eliminated = Some(6);
+    eliminated.lives = 0;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).is_eliminated(Some(3))));
+    let departing = frame(&mut s, now);
+    assert!(position(&departing, "Kitsune").unwrap()[0] > position(&after, "Kitsune").unwrap()[0]);
+    for _ in 0..20 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let collapsed = frame(&mut s, now);
+    assert!(shows(&collapsed, "4 out"));
+    assert!(!shows(&collapsed, "Kitsune"));
+}
+
+#[test]
 fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
     let (mut s, mut now, room) = ghost_lobby(true);
     s.mp.as_mut().unwrap().have_map = true;

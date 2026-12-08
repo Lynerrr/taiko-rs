@@ -20,6 +20,7 @@ const REJOIN_RETRY: Duration = Duration::from_secs(2);
 const HIT_TIME: Duration = Duration::from_millis(1100);
 const LIFE_LOST_TIME: Duration = Duration::from_millis(2200);
 const LIFE_LOST_PULSE: Duration = Duration::from_millis(640);
+const PLAY_ROWS: usize = 6;
 const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
 
 const RED: u32 = 0xff5575;
@@ -97,6 +98,25 @@ const ICON_GHOST: Icon = [
     ".##############.",
     ".###..####..###.",
     ".##....##....##.",
+    "................",
+];
+
+const ICON_SHIELD: Icon = [
+    "................",
+    "................",
+    "..############..",
+    "..##........##..",
+    "..##........##..",
+    "..##........##..",
+    "..##........##..",
+    "...##......##...",
+    "...##......##...",
+    "....##....##....",
+    ".....##..##.....",
+    "......####......",
+    ".......##.......",
+    "................",
+    "................",
     "................",
 ];
 
@@ -638,6 +658,8 @@ pub(crate) struct Session {
     pub(crate) medals: Vec<crate::online::MedalNote>,
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
+    row_hits: HashMap<u32, RowHit>,
+    play_rows: HashMap<u32, PlayRowPosition>,
     /// Our ghost vote: its round and twist.
     voted: Option<(u8, Twist)>,
     /// In-game overlay density, cycled with Tab.
@@ -660,6 +682,18 @@ struct HitCue {
     other: u32,
     incoming: bool,
     amount: u16,
+}
+
+struct RowHit {
+    at: Instant,
+    amount: u16,
+    incoming: bool,
+}
+
+#[derive(Default)]
+struct PlayRowPosition {
+    slot: f32,
+    exit: f32,
 }
 
 pub(crate) fn fraction(hp: u16) -> f64 {
@@ -692,6 +726,8 @@ impl Session {
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
+        self.row_hits.clear();
+        self.play_rows.clear();
         self.lives_seen = Some(lives);
         self.life_lost = None;
     }
@@ -813,6 +849,35 @@ impl Session {
         self.lives_seen = Some(lives);
     }
 
+    fn move_play_rows(
+        positions: &mut HashMap<u32, PlayRowPosition>,
+        dt_ms: f32,
+        alive: &[&Standing],
+        visible: &[u32],
+    ) {
+        let animate = render::animations();
+        let follow = if animate {
+            1.0 - (-dt_ms / 90.0).exp()
+        } else {
+            1.0
+        };
+        positions.retain(|id, row| {
+            if visible.contains(id) {
+                row.exit = 0.0;
+                return true;
+            }
+            row.exit += dt_ms / 250.0;
+            animate && row.exit < 1.0 && !alive.iter().any(|p| p.id == *id)
+        });
+        for (slot, id) in visible.iter().enumerate() {
+            let slot = slot as f32;
+            let row = positions
+                .entry(*id)
+                .or_insert(PlayRowPosition { slot, exit: 0.0 });
+            row.slot += (slot - row.slot) * follow;
+        }
+    }
+
     fn smoothed_hp(&self, id: u32, raw_hp: u16) -> (f32, f32) {
         let raw = fraction(raw_hp) as f32;
         if !render::animations() {
@@ -908,6 +973,27 @@ impl Session {
         self.hit
             .as_ref()
             .filter(|hit| now.saturating_duration_since(hit.at) < HIT_TIME)
+    }
+
+    fn row_hit(&self, id: u32, now: Instant) -> Option<(&RowHit, f32)> {
+        let hit = self.row_hits.get(&id)?;
+        let progress = now.saturating_duration_since(hit.at).as_secs_f32() / HIT_TIME.as_secs_f32();
+        (progress < 1.0).then_some((hit, 1.0 - progress))
+    }
+
+    fn record_row_hit(&mut self, at: Instant, from: u32, target: u32, amount: u16) {
+        self.row_hits
+            .retain(|_, hit| at.saturating_duration_since(hit.at) < HIT_TIME);
+        for (id, incoming) in [(from, false), (target, true)] {
+            self.row_hits.insert(
+                id,
+                RowHit {
+                    at,
+                    amount,
+                    incoming,
+                },
+            );
+        }
     }
 
     /// Out of the game while it goes on: a ghost, who strikes and votes.
@@ -1087,7 +1173,11 @@ impl State {
         } else {
             spectate.and_then(|watch| {
                 let games = &mut watch.view.games;
-                let index = watch.view.focus.unwrap_or(0);
+                let index = watch
+                    .view
+                    .focus
+                    .and_then(|id| games.iter().position(|(player, _)| *player == id))
+                    .unwrap_or(0);
                 (index < games.len()).then(|| games.swap_remove(index).1)
             })
         };
@@ -1187,7 +1277,10 @@ impl State {
                     event.loading_hits.push(amount);
                 }
             }
-        } else if room.client.id != Some(from) {
+        }
+        let at = render::frame_now();
+        if !incoming && room.client.id != Some(from) {
+            event.record_row_hit(at, from, target, amount);
             return;
         }
         if !event.strikes.insert((round, target, sequence)) {
@@ -1197,11 +1290,12 @@ impl State {
             event.received_strikes += 1;
         }
         event.hit = Some(HitCue {
-            at: Instant::now(),
+            at,
             other: if incoming { from } else { target },
             incoming,
             amount,
         });
+        event.record_row_hit(at, from, target, amount);
     }
 
     pub(crate) fn last_man_strike(&mut self, target: u32) {
@@ -1410,60 +1504,62 @@ fn draw_life_lost(c: &mut Canvas, lives: u8, [x, y, w]: [f32; 3]) {
 
 fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
     let total = snapshot.players.len();
-    let alive = snapshot
-        .players
-        .iter()
-        .filter(|p| p.eliminated.is_none() && p.lives > 0)
-        .count();
+    let alive = snapshot.players.iter().filter(|p| is_alive(p)).count();
     (alive, total)
 }
 
-/// Who the local player's strikes hit, as the room picks: the nearest player above by HP (ties:
-/// the lower id ranks higher), else the nearest below, passing over the out and the shielded.
-fn strike_target(players: &[Standing], local_id: u32, local_hp: Option<u16>) -> Option<u32> {
-    let rank = |p: &Standing| (p.hp, std::cmp::Reverse(p.id));
-    let me = players.iter().find(|p| p.id == local_id)?;
-    let own = (local_hp.unwrap_or(me.hp), std::cmp::Reverse(local_id));
-    let targets = || {
-        players
-            .iter()
-            .filter(|p| p.id != local_id && p.eliminated.is_none() && p.lives > 0 && !p.shielded)
-            .map(|p| (rank(p), p.id))
-    };
-    let above = targets().filter(|(key, _)| *key > own).min();
-    let below = targets().filter(|(key, _)| *key < own).max();
-    above.or(below).map(|(_, id)| id)
+fn is_alive(player: &Standing) -> bool {
+    player.eliminated.is_none() && player.lives > 0
 }
 
-/// Focused neighborhood around `local_id` for the in-game overlay: up to 5 players (2 above,
-/// self, 2 below) plus the index of the player the local player's strikes hit.
+fn hp_rank(player: &Standing, local_hp: Option<(u32, u16)>) -> (u16, std::cmp::Reverse<u32>) {
+    let hp = local_hp
+        .filter(|&(id, _)| id == player.id)
+        .map_or(player.hp, |(_, hp)| hp);
+    (hp, std::cmp::Reverse(player.id))
+}
+
+pub(crate) fn alive_by_hp(players: &[Standing], local_hp: Option<(u32, u16)>) -> Vec<&Standing> {
+    let mut alive: Vec<_> = players.iter().filter(|p| is_alive(p)).collect();
+    alive.sort_unstable_by_key(|p| std::cmp::Reverse(hp_rank(p, local_hp)));
+    alive
+}
+
+/// At the top of the standings, the server falls back to striking down.
+fn strike_target(players: &[&Standing], from: u32) -> Option<u32> {
+    let index = players.iter().position(|p| p.id == from)?;
+    players[..index]
+        .iter()
+        .rev()
+        .chain(&players[index + 1..])
+        .find(|p| !p.shielded)
+        .map(|p| p.id)
+}
+
 fn play_neighborhood(
-    players: &[Standing],
+    alive: &[&Standing],
     local_id: Option<u32>,
-    local_hp: Option<u16>,
-) -> (std::ops::Range<usize>, Option<usize>) {
-    let n = players.len();
-    if n == 0 {
-        return (0..0, None);
-    }
-    let me_idx = local_id.and_then(|id| players.iter().position(|p| p.id == id));
-    let target_idx = local_id
-        .and_then(|id| strike_target(players, id, local_hp))
-        .and_then(|target| players.iter().position(|p| p.id == target));
-    let max_rows = 5;
-    if n <= max_rows {
-        return (0..n, target_idx);
-    }
-    let anchor = me_idx.unwrap_or(0);
-    let start = anchor.saturating_sub(2).min(n - max_rows);
-    (start..start + max_rows, target_idx)
+    nearby: [Option<u32>; 3],
+) -> Vec<u32> {
+    let own = alive
+        .iter()
+        .position(|p| Some(p.id) == local_id)
+        .unwrap_or(0);
+    let mut indices: Vec<_> = (0..alive.len()).collect();
+    indices.sort_by_key(|&index| {
+        let id = Some(alive[index].id);
+        (id != local_id && !nearby.contains(&id), index.abs_diff(own))
+    });
+    indices.truncate(PLAY_ROWS);
+    indices.sort_unstable();
+    indices.iter().map(|&index| alive[index].id).collect()
 }
 
 /// Compact, translucent in-game event overlay anchored to `Part::Scoreboard` (`[12, 276]`) so it
 /// never crowds the playfield or obscures notes.
 pub(crate) fn draw_play(
     c: &mut Canvas,
-    event: &Session,
+    event: &mut Session,
     local_id: Option<u32>,
     local_health: Option<(u16, u8)>,
     now: Instant,
@@ -1507,14 +1603,35 @@ pub(crate) fn draw_play(
         return;
     }
 
-    let (range, target_idx) =
-        play_neighborhood(&snapshot.players, local_id, local_health.map(|(hp, _)| hp));
-    let row_count = range.len().max(1);
-    let has_minimap = snapshot.players.len() > 5;
+    let local_hp = local_id.zip(local_health.map(|(hp, _)| hp));
+    let ranked = alive_by_hp(&snapshot.players, local_hp);
+    let target = local_id.and_then(|id| strike_target(&ranked, id));
+    let attacker = local_id.and_then(|id| {
+        let own = ranked.iter().position(|p| p.id == id)?;
+        ranked[own + 1..]
+            .iter()
+            .chain(ranked[..own].iter().rev())
+            .find(|p| strike_target(&ranked, p.id) == Some(id))
+            .map(|p| p.id)
+    });
+    let visible = play_neighborhood(
+        &ranked,
+        local_id,
+        [target, attacker, event.cue(now).map(|hit| hit.other)],
+    );
+    Session::move_play_rows(&mut event.play_rows, c.dt_ms, &ranked, &visible);
+    let row_count = event
+        .play_rows
+        .values()
+        .map(|row| row.slot + 1.0)
+        .fold(visible.len() as f32, f32::max);
+    let out = total - alive;
     let row_h = 17.0;
     let header_h = 20.0;
-    let minimap_h = if has_minimap { 14.0 } else { 4.0 };
-    let height = header_h + row_count as f32 * row_h + minimap_h + 6.0;
+    let minimap_h = if alive > visible.len() { 12.0 } else { 0.0 };
+    let out_h = if out > 0 { 13.0 } else { 0.0 };
+    let rows_bottom = y + header_h + row_count * row_h;
+    let height = rows_bottom - y + minimap_h + out_h + 3.0;
 
     c.round_rect(
         [x, y],
@@ -1559,35 +1676,73 @@ pub(crate) fn draw_play(
         rgba(style::tone::EDGE, 0.35),
     );
 
-    // Focused neighborhood rows.
-    let cue = event.cue(now);
-    for (slot, index) in range.enumerate() {
-        let row = &snapshot.players[index];
+    for row in snapshot
+        .players
+        .iter()
+        .filter(|p| !is_alive(p))
+        .chain(ranked.iter().copied())
+    {
+        let Some(pos) = event.play_rows.get(&row.id) else {
+            continue;
+        };
+        let start = c.shapes.len();
+        let ry = y + header_h + 2.0 + pos.slot * row_h;
         let own = Some(row.id) == local_id;
-        let is_target = target_idx == Some(index);
-        let ry = y + header_h + 2.0 + slot as f32 * row_h;
+        let marker = match (target == Some(row.id), attacker == Some(row.id)) {
+            (true, true) => tr!("Trade strikes"),
+            (true, false) => tr!("You strike"),
+            (false, true) => tr!("Strikes you"),
+            _ => "",
+        };
         draw_play_row(
             c,
             event,
             row,
-            [x + 5.0, ry, width - 10.0, row_h - 2.0],
+            [x + 5.0 + pos.exit * width, ry, width - 10.0, row_h - 2.0],
             own,
-            is_target,
+            marker,
             local_health.filter(|_| own),
-            cue,
-            now,
+            event.row_hit(row.id, now),
         );
+        if pos.exit > 0.0 {
+            c.clip_since(
+                start,
+                x + 5.0,
+                y + header_h,
+                width - 10.0,
+                rows_bottom - y - header_h,
+            );
+        }
     }
 
-    // Peripheral battle-royale minimap strip of all players' HP bars.
-    if has_minimap {
-        let my = y + header_h + 4.0 + row_count as f32 * row_h;
+    if minimap_h > 0.0 {
         draw_minimap_strip(
             c,
             event,
-            &snapshot.players,
+            ranked.iter().copied(),
             local_id,
-            [x + 6.0, my, width - 12.0, 8.0],
+            [x + 6.0, rows_bottom + 3.0, width - 12.0, 8.0],
+        );
+    }
+    if out > 0 {
+        let gy = rows_bottom + minimap_h + 4.0;
+        let icons = out.min(3);
+        for i in 0..icons {
+            style::icon(
+                c,
+                &ICON_GHOST,
+                [x + 11.0 + i as f32 * 9.0, gy + 3.5],
+                7.5,
+                GHOST,
+                0.85,
+            );
+        }
+        c.text(
+            x + 9.0 + icons as f32 * 9.0,
+            gy,
+            7.0,
+            rgba(GHOST, 0.95),
+            &tr!("{out} out"; out),
         );
     }
 }
@@ -1597,161 +1752,98 @@ fn draw_play_row(
     c: &mut Canvas,
     event: &Session,
     row: &Standing,
-    [x, y, width, height]: [f32; 4],
+    rect: [f32; 4],
     own: bool,
-    is_target: bool,
+    marker: &str,
     local_health: Option<(u16, u8)>,
-    cue: Option<&HitCue>,
-    now: Instant,
+    hit: Option<(&RowHit, f32)>,
 ) {
+    let [x, y, width, height] = rect;
     let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
-    let out = row.eliminated.is_some() || lives == 0;
-    let flash = cue.is_some_and(|hit| {
-        if hit.incoming {
-            own
-        } else {
-            hit.other == row.id
-        }
-    });
-    let shake = if flash && render::animations() {
-        cue.map_or(0.0, |hit| {
-            let t = now.saturating_duration_since(hit.at).as_secs_f32();
-            (t * 48.0).sin() * 1.8 * (1.0 - t / HIT_TIME.as_secs_f32()).max(0.0)
-        })
-    } else {
-        0.0
-    };
-    let rx = x + shake;
-
+    let hit_ink = hit.map_or(RED, |(hit, _)| if hit.incoming { RED } else { OPEN_COLOUR });
     if own {
         c.round_rect(
-            [rx, y],
+            [x, y],
             [width, height],
             3.0,
             rgba(LOCAL_NAME, 0.11),
             rgba(0, 0.0),
             0.0,
         );
-        c.rect(rx, y + 2.0, 2.0, height - 4.0, rgba(LOCAL_NAME, 0.9));
-    } else if flash {
+        c.rect(x, y + 2.0, 2.0, height - 4.0, rgba(LOCAL_NAME, 0.9));
+    }
+    if let Some((_, fade)) = hit {
         c.round_rect(
-            [rx, y],
+            [x, y],
             [width, height],
             3.0,
-            rgba(RED, 0.18),
-            rgba(0, 0.0),
-            0.0,
+            rgba(hit_ink, 0.18 * fade),
+            rgba(hit_ink, 0.65 * fade),
+            0.75,
         );
     }
 
-    let name_x = rx + if is_target { 13.0 } else { 4.0 };
-    if is_target {
-        style::icon(c, &ICON_TARGET, [rx + 6.5, y + 5.0], 7.5, OPEN_COLOUR, 0.95);
+    let mut name_x = x + 5.0;
+    if row.shielded {
+        style::icon(
+            c,
+            &ICON_SHIELD,
+            [name_x + 4.5, y + 5.0],
+            8.5,
+            LOCAL_NAME,
+            1.0,
+        );
+        name_x += 10.0;
     }
-
+    if row.curse.is_some_and(|round| Some(round) == event.playing) {
+        style::icon(c, &ICON_GHOST, [name_x + 4.0, y + 5.0], 7.5, GHOST, 0.95);
+        name_x += 9.0;
+    }
     let label = if own {
         format!("> {}", row.name)
     } else {
         row.name.clone()
     };
-    let name_ink = if own {
-        LOCAL_NAME
-    } else if out {
-        0x7a7e96
-    } else if is_target {
-        OPEN_COLOUR
-    } else {
-        0xe8eaf6
-    };
-    let detail = if out {
-        tr!("OUT").to_string()
-    } else {
-        format!("{lives}L {:.0}%", fraction(hp) * 100.0)
+    let detail = match hit {
+        Some((hit, _)) => format!("-{:.0}%", fraction(hit.amount) * 100.0),
+        None => format!("{lives}L {:.0}%", fraction(hp) * 100.0),
     };
     let size = 6.5;
-    let cursed = !out && row.curse.is_some_and(|round| Some(round) == event.playing);
-    let curse_w = if cursed { 10.0 } else { 0.0 };
-    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45) + curse_w;
-    if cursed {
-        style::icon(
-            c,
-            &ICON_GHOST,
-            [rx + width - 3.0 - detail_w + 4.0, y + 4.5],
-            7.0,
-            GHOST,
-            0.95,
-        );
-    }
+    let right = x + width - 4.0;
+    let name_right = right - Canvas::text_width(size, &detail) - 6.0;
     c.text(
         name_x,
         y + 1.5,
         size,
-        rgba(name_ink, if out { 0.7 } else { 0.95 }),
-        &Canvas::fit(
-            size,
-            (width - (name_x - rx) - detail_w - 6.0).max(16.0),
-            &label,
-        ),
+        rgba(if own { LOCAL_NAME } else { style::ink::PRIMARY }, 0.95),
+        &Canvas::fit(size, (name_right - name_x - 5.0).max(0.0), &label),
     );
-    c.text_right(
-        rx + width - 3.0,
-        y + 1.5,
-        size,
-        rgba(
-            if out || flash { RED } else { 0xc8d2e8 },
-            if out { 0.75 } else { 0.92 },
-        ),
-        &detail,
+    let marker_width = if marker.is_empty() {
+        0.0
+    } else {
+        c.text_right(right, y + 9.0, 5.5, rgba(OPEN_COLOUR, 0.95), marker);
+        Canvas::text_width(5.5, marker) + 4.0
+    };
+    let detail_ink = if hit.is_some() {
+        hit_ink
+    } else {
+        style::ink::SECONDARY
+    };
+    c.text_right(right, y + 1.5, size, rgba(detail_ink, 0.98), &detail);
+    draw_row_bar(
+        c,
+        event,
+        row.id,
+        hp,
+        [x, y + 1.0, width - marker_width, height + 1.0],
+        hit.is_some_and(|(hit, _)| hit.incoming),
     );
-
-    // Smooth HP bar with damage trail.
-    let bar_y = y + size + 3.5;
-    let bar_h = 2.5;
-    let bar_w = width - 6.0;
-    c.round_rect(
-        [rx + 3.0, bar_y],
-        [bar_w, bar_h],
-        1.25,
-        rgba(0x282c3f, 0.75),
-        rgba(0, 0.0),
-        0.0,
-    );
-    if !out {
-        let (cur, trail) = event.smoothed_hp(row.id, hp);
-        if trail > cur + 0.005 {
-            c.round_rect(
-                [rx + 3.0, bar_y],
-                [bar_w * trail.clamp(0.0, 1.0), bar_h],
-                1.25,
-                rgba(RED, 0.75),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
-        let bar_col = if flash {
-            RED
-        } else if cur < 0.25 {
-            AMBER
-        } else {
-            GREEN
-        };
-        if cur > 0.0 {
-            c.round_rect(
-                [rx + 3.0, bar_y],
-                [bar_w * cur.clamp(0.0, 1.0), bar_h],
-                1.25,
-                rgba(bar_col, 0.95),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
-    }
 }
 
-fn draw_minimap_strip(
+fn draw_minimap_strip<'a>(
     c: &mut Canvas,
     event: &Session,
-    players: &[Standing],
+    players: impl ExactSizeIterator<Item = &'a Standing>,
     local_id: Option<u32>,
     [x, y, w, h]: [f32; 4],
 ) {
@@ -1763,7 +1855,7 @@ fn draw_minimap_strip(
     let bar_w = ((w - gap * (count.saturating_sub(1)) as f32) / count as f32).clamp(1.5, 8.0);
     let used_w = bar_w * count as f32 + gap * (count.saturating_sub(1)) as f32;
     let start_x = x + (w - used_w) / 2.0;
-    for (i, p) in players.iter().take(count).enumerate() {
+    for (i, p) in players.take(count).enumerate() {
         let bx = start_x + i as f32 * (bar_w + gap);
         let own = Some(p.id) == local_id;
         let out = p.eliminated.is_some() || p.lives == 0;
@@ -1986,7 +2078,7 @@ pub(crate) fn draw_waiting(
         draw_minimap_strip(
             c,
             event,
-            &snapshot.players,
+            snapshot.players.iter(),
             room.client.id,
             [strip_x + 10.0, strip_y + 7.0, strip_w - 20.0, 12.0],
         );
@@ -3152,45 +3244,6 @@ mod tests {
     }
 
     #[test]
-    fn play_neighborhood_focuses_on_neighbors_and_picks_alive_target_above() {
-        let mk = |id: u32, eliminated: Option<u8>| Standing {
-            cheers: 0,
-            id,
-            name: format!("P{id}"),
-            hp: if eliminated.is_some() {
-                0
-            } else {
-                9000 - id as u16 * 100
-            },
-            lives: if eliminated.is_some() { 0 } else { 3 },
-            accuracy: 9500,
-            eliminated,
-            done: false,
-            struck: false,
-            shielded: false,
-            curse: None,
-        };
-        let players = vec![
-            mk(1, None),
-            mk(2, Some(1)),
-            mk(3, None),
-            mk(4, None),
-            mk(5, None),
-            mk(6, None),
-            mk(7, None),
-        ];
-        // Local player is P3 (index 2): P2 is eliminated, so target above is P1 (index 0).
-        let (range, target) = play_neighborhood(&players, Some(3), None);
-        assert_eq!(range, 0..5);
-        assert_eq!(target, Some(0));
-
-        // Local player is P6 (index 5): window shifts to 2..7, target above is P5 (index 4).
-        let (range, target) = play_neighborhood(&players, Some(6), None);
-        assert_eq!(range, 2..7);
-        assert_eq!(target, Some(4));
-    }
-
-    #[test]
     fn the_strike_target_is_the_rooms_nearest_above_by_hp_past_the_shielded() {
         let mk = |id: u32, hp: u16, shielded: bool| Standing {
             cheers: 0,
@@ -3214,13 +3267,16 @@ mod tests {
             mk(5, 7_000, true),
         ];
         // Tied with P3 at 6000: the lower id ranks higher, so P3 is above P4.
-        assert_eq!(strike_target(&players, 4, None), Some(3));
+        assert_eq!(strike_target(&alive_by_hp(&players, None), 4), Some(3));
         // P5 above P3 is shielded: the strike goes on to P2.
-        assert_eq!(strike_target(&players, 3, None), Some(2));
+        assert_eq!(strike_target(&alive_by_hp(&players, None), 3), Some(2));
         // Our own fresher HP counts: at 9500 nobody is above, so the nearest below.
-        assert_eq!(strike_target(&players, 1, Some(9_500)), Some(2));
+        assert_eq!(
+            strike_target(&alive_by_hp(&players, Some((1, 9_500))), 1),
+            Some(2)
+        );
         // The top player strikes down.
-        assert_eq!(strike_target(&players, 2, None), Some(3));
+        assert_eq!(strike_target(&alive_by_hp(&players, None), 2), Some(3));
     }
 
     #[test]
