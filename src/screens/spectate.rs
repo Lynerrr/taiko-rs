@@ -33,6 +33,8 @@ pub(crate) struct SpectateView {
     /// Players who skipped the intro; once all have, so does the view.
     pub(crate) skipped: std::collections::HashSet<u32>,
     pub(crate) skip_done: bool,
+    /// When the server says the intro was skipped (local clock); None: as it happens.
+    pub(crate) skipped_at: Option<Instant>,
     /// Watching everyone: what each player's strip shows (see `draw_spectate_all`), and when it
     /// was last drawn.
     pub(crate) zones: Vec<[f32; 4]>,
@@ -44,7 +46,7 @@ pub(crate) struct SpectateView {
 
 impl SpectateView {
     /// When every player has skipped the intro, skips it too, staying `SPECTATE_DELAY` behind.
-    pub(crate) fn follow_skip(&mut self, audio: Option<&audio::Engine>, offset: f64) {
+    pub(crate) fn follow_skip(&mut self, audio: Option<&audio::Engine>, offset: f64, now: Instant) {
         if self.skip_done
             || self.games.is_empty()
             || !self.players.iter().all(|(id, _)| self.skipped.contains(id))
@@ -52,8 +54,12 @@ impl SpectateView {
             return;
         }
         self.skip_done = true;
-        let target =
-            self.games[0].1.skip_target() - SPECTATE_DELAY.as_secs_f64() * 1000.0 * self.rate;
+        // The players jumped to the skip target then and have played on since.
+        let since = self
+            .skipped_at
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let behind = since.as_secs_f64() - SPECTATE_DELAY.as_secs_f64();
+        let target = self.games[0].1.skip_target() + behind * 1000.0 * self.rate;
         if self.games[0].1.time() < target {
             for (_, g) in &mut self.games {
                 g.seek(target, audio.map(|a| a as &dyn game::Audio), offset);
@@ -425,7 +431,7 @@ impl Screen for Spectate {
                 v.games.push((*id, Box::new(g)));
             }
             // Players may have skipped the intro before the view was ready.
-            v.follow_skip(state.audio.as_ref(), state.play_offset);
+            v.follow_skip(state.audio.as_ref(), state.play_offset, frame.now);
         }
         let event_room = state.mp.as_ref().filter(|room| room.last_man.is_some());
         let alive = event_room

@@ -233,7 +233,7 @@ fn server_messages() -> Vec<ServerMsg> {
             inputs: vec![(1000.0, 0)],
             anti_mash: true,
         },
-        ServerMsg::Skipped { from: 1 },
+        ServerMsg::Skipped { from: 1, at: None },
         ServerMsg::SkipVotes { votes: 1, of: 2 },
         ServerMsg::SkipNow,
         ServerMsg::Chat {
@@ -7097,6 +7097,42 @@ fn the_last_man_ceremony_shows_cheer_counts_and_the_crowd_favourite() {
     }
     press(&mut s, KeyCode::KeyC, now);
     assert!(shows(&frame(&mut s, now), "Cheers  (C)"));
+}
+
+#[test]
+fn a_late_last_man_spectator_finds_the_players_past_a_skipped_intro() {
+    let mut chart = maps::basics();
+    chart.name = "long-intro-watch";
+    chart.objects = (0..300).map(|k| maps::Obj::Don(30_000 + k * 150)).collect();
+    let songs = Songs::new("last-man-late-skip", &[chart]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    ready(&mut s, &mut now);
+    let mut map = lobby_map(&s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    // The round started 20 s ago; its intro was skipped 5 s in, to 2 s before the first note.
+    let clock = room.clock();
+    room.send(&ServerMsg::Spectate {
+        map,
+        at: clock - 20_000.0,
+        players: vec![(1, "Maeko".into())],
+    });
+    room.send(&ServerMsg::Skipped {
+        from: 1,
+        at: Some(clock - 15_000.0),
+    });
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .scene
+        .screen_as::<Spectate>()
+        .is_some_and(|watch| !watch.view.games.is_empty())));
+    let time = s.scene.screen_as::<Spectate>().unwrap().view.games[0]
+        .1
+        .time();
+    let players_at = 28_000.0 + 15_000.0 - screens::spectate::SPECTATE_DELAY.as_secs_f64() * 1000.0;
+    assert!(
+        (time - players_at).abs() < 500.0,
+        "watching at {time} ms, the players were at {players_at} ms"
+    );
 }
 
 fn start_last_man_spectate(

@@ -724,6 +724,10 @@ pub enum ServerMsg {
     /// A player skipped the intro, to spectators.
     Skipped {
         from: u32,
+        /// Server time the intro was skipped at, for a spectator who joins after it: the
+        /// players are ahead of the round's start by what the skip jumped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<f64>,
     },
     /// To the players: how many of them have asked to skip the intro (Space), of how many still
     /// playing. The intro is only skipped once they all have.
@@ -1559,7 +1563,7 @@ fn room_loop(
                             && match_skips.insert(id)
                         {
                             for s in players.iter().filter(|p| p.spectating) {
-                                let _ = s.tx.send(ServerMsg::Skipped { from: id });
+                                let _ = s.tx.send(ServerMsg::Skipped { from: id, at: None });
                             }
                             let playing = || {
                                 players
@@ -1633,7 +1637,7 @@ fn room_loop(
                                 });
                             }
                             for &from in &match_skips {
-                                let _ = p.tx.send(ServerMsg::Skipped { from });
+                                let _ = p.tx.send(ServerMsg::Skipped { from, at: None });
                             }
                         }
                         continue;
@@ -2165,6 +2169,10 @@ pub struct Client {
     offset: f64,
     pub rtt_ms: f64,
     pub id: Option<u32>,
+    /// Messages for `poll`.
+    ready: std::collections::VecDeque<ServerMsg>,
+    /// Waiting for the first clock sync: a message with a server time, and what came after it.
+    held: Vec<ServerMsg>,
 }
 
 impl Drop for Client {
@@ -2429,6 +2437,8 @@ impl Client {
             offset: 0.0,
             rtt_ms: 0.0,
             id: None,
+            ready: std::collections::VecDeque::new(),
+            held: Vec::new(),
         })
     }
 
@@ -2448,15 +2458,45 @@ impl Client {
 
     /// Drains incoming messages, handling clock sync internally.
     pub fn poll(&mut self) -> Vec<ServerMsg> {
-        let mut out = Vec::new();
         while let Ok((arrived, msg)) = self.rx.try_recv() {
-            out.extend(self.take_in(arrived, msg));
+            self.take_in(arrived, msg);
         }
-        out
+        self.ready.drain(..).collect()
     }
 
-    /// One incoming message: what the clock sync keeps for itself never comes out.
-    fn take_in(&mut self, arrived: Instant, msg: ServerMsg) -> Option<ServerMsg> {
+    fn synced(&self) -> bool {
+        self.best_rtt.is_finite()
+    }
+
+    /// One incoming message, queued for `poll`; what the clock sync keeps for itself never comes
+    /// out. Before the first sync a server time can't be placed on our clock (a late spectator
+    /// would watch from the wrong point), so such a message waits for it, and in order, so does
+    /// what came after it.
+    fn take_in(&mut self, arrived: Instant, msg: ServerMsg) {
+        let msg = match self.clock_sync(arrived, msg) {
+            Some(msg) => msg,
+            None => {
+                if self.synced() {
+                    self.ready.extend(self.held.drain(..));
+                }
+                return;
+            }
+        };
+        let timed = matches!(
+            msg,
+            ServerMsg::Start { .. }
+                | ServerMsg::Spectate { .. }
+                | ServerMsg::LastManStart { .. }
+                | ServerMsg::Skipped { at: Some(_), .. }
+        );
+        if !self.synced() && (timed || !self.held.is_empty()) {
+            self.held.push(msg);
+        } else {
+            self.ready.push_back(msg);
+        }
+    }
+
+    fn clock_sync(&mut self, arrived: Instant, msg: ServerMsg) -> Option<ServerMsg> {
         match msg {
             ServerMsg::Pong { t, server } => {
                 let now = arrived.duration_since(self.epoch).as_secs_f64() * 1000.0;
@@ -2601,13 +2641,46 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
             while let Ok((arrived, msg)) = c.rx.try_recv() {
-                if let Some(m) = c.take_in(arrived, msg).filter(|m| pred(m)) {
-                    return m;
+                c.take_in(arrived, msg);
+                while let Some(m) = c.ready.pop_front() {
+                    if pred(&m) {
+                        return m;
+                    }
                 }
             }
             assert!(Instant::now() < until, "timed out waiting for message");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_server_time_and_what_follows_it_wait_for_the_first_clock_sync() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c =
+            Client::connect(&listener.local_addr().unwrap().to_string(), "me", None).unwrap();
+        let now = Instant::now();
+        c.take_in(now, ServerMsg::Welcome { id: 3 });
+        c.take_in(now, ServerMsg::Start { at: 5_000.0 });
+        c.take_in(now, ServerMsg::SkipNow);
+        assert_eq!(c.ready.len(), 1, "only the welcome is out");
+        c.take_in(
+            now,
+            ServerMsg::Pong {
+                t: 0.0,
+                server: 1_000.0,
+            },
+        );
+        let order: Vec<_> = c.ready.drain(..).collect();
+        assert!(matches!(
+            order[..],
+            [
+                ServerMsg::Welcome { id: 3 },
+                ServerMsg::Start { .. },
+                ServerMsg::SkipNow
+            ]
+        ));
+        c.take_in(now, ServerMsg::Start { at: 9_000.0 });
+        assert_eq!(c.ready.len(), 1, "synced: straight out");
     }
 
     #[test]

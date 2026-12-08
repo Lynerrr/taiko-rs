@@ -13800,6 +13800,7 @@ impl State {
                             pending: std::collections::HashMap::new(),
                             skipped: std::collections::HashSet::new(),
                             skip_done: false,
+                            skipped_at: None,
                             zones: Vec::new(),
                             zones_at: None,
                             ended: None,
@@ -13811,10 +13812,12 @@ impl State {
                     }
                 }
             }
-            ServerMsg::Skipped { from } => {
+            ServerMsg::Skipped { from, at } => {
+                let at = at.and_then(|at| Some(self.mp.as_ref()?.client.local_instant(at)));
                 if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
                     v.skipped.insert(from);
-                    v.follow_skip(self.audio.as_ref(), self.play_offset);
+                    v.skipped_at = v.skipped_at.max(at);
+                    v.follow_skip(self.audio.as_ref(), self.play_offset, Instant::now());
                 }
             }
             ServerMsg::Inputs { from, inputs, .. } => {
