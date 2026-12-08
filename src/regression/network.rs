@@ -6312,6 +6312,100 @@ fn an_opened_last_man_is_a_note_that_joins_it_in_one_click() {
     assert_eq!(s.mp_status, "joining The Last Man...");
 }
 
+/// An online server that refuses every request, and the lobbies The Last Man was joined in.
+fn refusing_event_server() -> (String, Arc<Mutex<Vec<u32>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let joins = Arc::new(Mutex::new(Vec::new()));
+    let seen = joins.clone();
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut out = stream;
+            let Ok(line) = online::read_line(&mut reader) else {
+                continue;
+            };
+            if let Ok(Request::JoinLastMan { room, .. }) =
+                serde_json::from_str::<Envelope>(&line).map(|env| env.request)
+            {
+                seen.lock().unwrap().push(room);
+            }
+            let _ = online::write_line(&mut out, &Reply::Error("the lobby is busy".into()));
+        }
+    });
+    (address, joins)
+}
+
+#[test]
+fn a_dropped_last_man_connection_joins_the_event_again_for_a_while() {
+    let songs = Songs::new("last-man-rejoin", &[maps::basics()]);
+    let (server, joins) = refusing_event_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server;
+    cfg.online_token = "token".into();
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    s.mp.as_mut().unwrap().online_room = Some(42);
+    room.close();
+    assert!(wait_for(&mut s, &mut now, |_| !joins
+        .lock()
+        .unwrap()
+        .is_empty()));
+    assert_eq!(*joins.lock().unwrap(), [42]);
+    assert!(wait_for(&mut s, &mut now, |_| joins.lock().unwrap().len() >= 2));
+    assert_eq!(*joins.lock().unwrap(), [42, 42], "tried again");
+
+    for _ in 0..40 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+    }
+    let tries = joins.lock().unwrap().len();
+    for _ in 0..10 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        joins.lock().unwrap().len(),
+        tries,
+        "gives up once the room no longer keeps the run"
+    );
+}
+
+#[test]
+fn a_finished_last_man_is_not_joined_again_when_its_connection_drops() {
+    let songs = Songs::new("last-man-no-rejoin", &[maps::basics()]);
+    let (server, joins) = refusing_event_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server;
+    cfg.online_token = "token".into();
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    s.mp.as_mut().unwrap().online_room = Some(42);
+    room.send(&ServerMsg::LastManState(last_man_snapshot(true)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.last_man.as_ref())
+            .is_some_and(|event| event.snapshot.finished)
+    }));
+    room.close();
+    assert!(wait_for(&mut s, &mut now, |s| s.mp.is_none()));
+    for _ in 0..5 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(joins.lock().unwrap().is_empty());
+}
+
 #[test]
 fn last_man_state_reads_shields_curses_the_duel_and_the_load_clock_and_older_states() {
     let newer: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {
@@ -6329,12 +6423,14 @@ fn last_man_state_reads_shields_curses_the_duel_and_the_load_clock_and_older_sta
     assert!(snapshot.players[0].shielded);
     assert_eq!(snapshot.players[0].curse, Some(5));
 
-    let ServerMsg::LastManState(older) = serde_json::from_value(serde_json::json!({"LastManState": {
-        "round": 5, "rounds": 10, "started": true, "finished": false,
-        "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 1, "eliminated": null,
-            "accuracy": 9000, "done": false}],
-    }}))
-    .unwrap() else {
+    let ServerMsg::LastManState(older) =
+        serde_json::from_value(serde_json::json!({"LastManState": {
+            "round": 5, "rounds": 10, "started": true, "finished": false,
+            "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 1, "eliminated": null,
+                "accuracy": 9000, "done": false}],
+        }}))
+        .unwrap()
+    else {
         panic!("not a Last Man state");
     };
     assert!(!older.duel && older.load_left_ms.is_none());

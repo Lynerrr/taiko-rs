@@ -647,6 +647,8 @@ struct State {
     play_marks: bool,
     /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
     last_man_ghosts: bool,
+    /// The Last Man lobby to join again after its connection dropped mid-event.
+    last_man_rejoin: Option<last_man::Rejoin>,
     /// The answer to `Request::PlayMark` for the play going on.
     play_mark: Option<Receiver<Option<String>>>,
     /// The map of the play going on, read for its pp while it's played so that the play's
@@ -13490,6 +13492,7 @@ impl State {
                 Ok(Ok(session)) => {
                     self.mp = Some(session);
                     self.mp_connecting = None;
+                    self.last_man_rejoin = None;
                     self.mp_status.clear();
                     if self.scene.screen_is::<MpMenu>() {
                         self.scene = Lobby::scene();
@@ -13503,6 +13506,7 @@ impl State {
                 Err(mpsc::TryRecvError::Disconnected) => self.mp_connecting = None,
             }
         }
+        self.retry_last_man_rejoin(now);
         if self.mp.is_none() {
             self.guessr = None;
         }
@@ -13576,6 +13580,9 @@ impl State {
 
     fn handle_server_msg(&mut self, msg: net::ServerMsg) {
         use net::ServerMsg;
+        let rejoin = matches!(msg, ServerMsg::Disconnected(_))
+            .then(|| self.mp.as_ref().and_then(last_man::rejoin_room))
+            .flatten();
         match msg {
             ServerMsg::Room {
                 players,
@@ -13840,6 +13847,9 @@ impl State {
                     self.scene = MpMenu::scene();
                     self.drop_finished_play();
                     self.clear_pending_play();
+                }
+                if let Some(room) = rejoin {
+                    self.rejoin_last_man(room);
                 }
             }
             ServerMsg::GuessRound {

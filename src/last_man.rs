@@ -13,6 +13,10 @@ use crate::style::{self, Icon};
 use crate::{Game, State, multiplayer, net};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(220);
+/// How long the game tries to join a running event again after its connection dropped: the
+/// room keeps a contestant's run as long.
+const REJOIN_FOR: Duration = Duration::from_secs(30);
+const REJOIN_RETRY: Duration = Duration::from_secs(2);
 const HIT_TIME: Duration = Duration::from_millis(1100);
 const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
 
@@ -453,6 +457,22 @@ fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
     }
 }
 
+/// The Last Man lobby being joined again, until when, and the next try.
+pub(crate) struct Rejoin {
+    room: u32,
+    until: Option<Instant>,
+    next: Option<Instant>,
+}
+
+/// The online lobby of `room` if it runs an event that hasn't finished: worth joining again
+/// when its connection drops.
+pub(crate) fn rejoin_room(room: &multiplayer::Session) -> Option<u32> {
+    let event = room.last_man.as_ref()?;
+    (!event.snapshot.finished)
+        .then_some(room.online_room)
+        .flatten()
+}
+
 /// A round is being played in the room (a ghost's strike counts only then).
 fn round_live(room: &multiplayer::Session) -> bool {
     room.players
@@ -824,6 +844,39 @@ impl State {
         }
     }
 
+    pub(crate) fn rejoin_last_man(&mut self, room: u32) {
+        self.last_man_rejoin = Some(Rejoin {
+            room,
+            until: None,
+            next: None,
+        });
+        self.join_last_man(room);
+        if self.mp_connecting.is_some() {
+            self.mp_status = tr!("rejoining The Last Man...").into();
+        }
+    }
+
+    pub(crate) fn retry_last_man_rejoin(&mut self, now: Instant) {
+        let Some(rejoin) = &mut self.last_man_rejoin else {
+            return;
+        };
+        if self.mp.is_some() || now >= *rejoin.until.get_or_insert(now + REJOIN_FOR) {
+            self.last_man_rejoin = None;
+            return;
+        }
+        if self.mp_connecting.is_some() {
+            return;
+        }
+        let next = *rejoin.next.get_or_insert(now + REJOIN_RETRY);
+        if now >= next {
+            let room = rejoin.room;
+            rejoin.next = None;
+            if self.connect_last_man(room) {
+                self.mp_status = tr!("rejoining The Last Man...").into();
+            }
+        }
+    }
+
     /// Joins The Last Man lobby `room` from wherever the player is (the lobby-open note).
     pub(crate) fn join_last_man(&mut self, room: u32) {
         let token = self.cfg.online_token.clone();
@@ -834,16 +887,25 @@ impl State {
             self.open_multiplayer();
             return;
         }
+        self.connect_last_man(room);
+        self.mp_status = tr!("joining The Last Man...").into();
+        self.open_multiplayer();
+    }
+
+    fn connect_last_man(&mut self, room: u32) -> bool {
+        let token = self.cfg.online_token.clone();
+        if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
+            return false;
+        }
         let server = self.cfg.online_server.clone();
         let account = self.mp_menu.account.clone().unwrap_or_default();
-        self.mp_status = tr!("joining The Last Man...").into();
         self.mp_connecting = Some(multiplayer::start_online(
             server,
             join_request(token, room),
             account,
             None,
         ));
-        self.open_multiplayer();
+        true
     }
 }
 
