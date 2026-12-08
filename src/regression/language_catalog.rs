@@ -189,12 +189,34 @@ fn catalogs_translate_single_language_calls() {
             "chart.osu として保存しました",
         ),
         (crate::lang::Lang::ZhCn, "文件", "已另存为 chart.osu"),
+        (crate::lang::Lang::El, "Αρχείο", "αποθηκεύτηκε ως chart.osu"),
     ] {
         crate::lang::with(lang, || {
             assert_eq!(tr!("File"), expected_file);
             assert_eq!(tr!("saved as {file}"; file), expected_saved);
         });
     }
+}
+
+#[test]
+fn greek_is_a_language_with_a_catalog_it_can_draw() {
+    assert_eq!(crate::lang::Lang::parse("el"), Some(crate::lang::Lang::El));
+    assert_eq!(crate::lang::Lang::El.name(), "Ελληνικά");
+    crate::lang::with(crate::lang::Lang::El, || {
+        assert_eq!(
+            tr!("fps cap: {}", "FPS: {}", "FPS: {}"; 120),
+            "όριο fps: 120"
+        );
+    });
+    let undrawable: BTreeSet<char> = crate::lang::entries(crate::lang::Lang::El)
+        .iter()
+        .flat_map(|&(_, _, greek)| greek.chars())
+        .filter(|&c| !c.is_whitespace() && !crate::font::drawable(c))
+        .collect();
+    assert!(
+        undrawable.is_empty(),
+        "Greek text draws as ?: {undrawable:?}"
+    );
 }
 
 #[test]

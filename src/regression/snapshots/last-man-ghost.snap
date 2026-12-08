@@ -1,36 +1,43 @@
-text   20,63   The Last Man  ·  6/10  ·  Sprint
-text  559,66   CHAT
-text   20,75   You're a ghost: click a player to strike them once this round
-text   20,85   Maeko
-text  474,85   3L  96%
-text   21,106  > Rin
-text  502,106  OUT
-text   20,127  Kitsune
-text  474,127  2L  61%
-text   20,148  Oniko
-text  475,148  1L  35%
-text   20,169  Yuki
-text  475,169  1L  22%
-text   20,190  Shiro
-text  502,190  OUT
-text   20,211  Amane
-text  502,211  OUT
-text  630,215  no messages yet
-text   20,232  Kuro
-text  502,232  OUT
-text  562,373  T
-text  576,373  Write a message...
-text   16,417  Next round's twist:
-text  155,417  Hidden
-text  231,417  Sprint
-text  298,417  Precision
-text  386,438  Leave  (Esc)
-hit    18,85    506x21   LastManStrike(1)
-hit    18,127   506x21   LastManStrike(3)
-hit    18,148   506x21   LastManStrike(4)
-hit    18,169   506x21   LastManStrike(5)
-hit   138,413    70x15   LastManVote(0)
-hit   214,413    70x15   LastManVote(1)
-hit   290,413    70x15   LastManVote(2)
-hit   553,368   244x16   LobbyChat
-hit   372,432   110x20   Key(Escape)
+text  569,57   CHAT
+text   40,58   The Last Man
+text  348,60   R6/10
+text  393,60   4 ALIVE
+text  460,60   4
+text  494,60   Sprint
+text   24,75   You're a ghost: click a player to strike them once this round
+text   26,91   Maeko
+text  510,91   96%
+text   39,119  > Rin
+text  490,119  R5 OUT
+text   26,139  Kitsune
+text  510,139  61%
+text   26,163  Oniko
+text  510,163  35%
+text   26,187  Yuki
+text  510,187  22%
+text  636,206  no messages yet
+text   38,215  Shiro
+text  490,215  R5 OUT
+text   38,239  Amane
+text  490,239  R4 OUT
+text   38,263  Kuro
+text  490,263  R3 OUT
+text  180,347  Hidden
+text  304,347  Sprint
+text  428,347  Precision
+text   37,355  Next round's twist:
+text  180,359  fade out
+text  304,359  speed up
+text  428,359  tight OD
+text  572,365  T
+text  586,365  Write a message...
+text  386,426  Leave  (Esc)
+hit    20,88    515x22   LastManStrike(1)
+hit    20,136   515x22   LastManStrike(3)
+hit    20,160   515x22   LastManStrike(4)
+hit    20,184   515x22   LastManStrike(5)
+hit   158,340   118x36   LastManVote(0)
+hit   282,340   118x36   LastManVote(1)
+hit   406,340   118x36   LastManVote(2)
+hit   563,360   236x16   LobbyChat
+hit   372,420   110x20   Key(Escape)

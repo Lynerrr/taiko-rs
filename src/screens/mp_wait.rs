@@ -217,7 +217,7 @@ impl Screen for MpWait {
             if let Some(t) = self.from {
                 game.start_from(t, sound(&state.audio), state.play_offset);
             }
-            game.set_record(self.event.is_none());
+            game.set_record(true);
             let defense_match = self.defense || defense.is_some();
             let eligible = self.event.is_none()
                 && !self.gone
@@ -247,9 +247,18 @@ impl Screen for MpWait {
             ));
         }
         if let Some(s) = &state.mp {
-            multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);
             if let Some(event) = &s.last_man {
-                last_man::draw_play(canvas, event, s.client.id, None, frame.now);
+                last_man::draw_waiting(
+                    canvas,
+                    s,
+                    event,
+                    self.event.as_ref().map(|(_, rules)| rules),
+                    self.start,
+                    self.loaded.is_some(),
+                    frame.now,
+                );
+            } else {
+                multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);
             }
         }
 

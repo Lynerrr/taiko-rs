@@ -1,220 +1,270 @@
 playing 600
-text  432,272  The Last Man  ·  6/10
-text  432,294  Maeko
-text  529,294  3L  96%
-text  433,309  > Rin
-text  529,309  3L  82%
-text  432,324  Kitsune
-text  529,324  2L  61%
-text  432,338  Oniko
-text  530,338  1L  35%
-text  432,353  Yuki
-text  530,353  1L  22%
-text  432,368  Shiro
-text  556,368  OUT
-text  432,383  Amane
-text  556,383  OUT
-text  432,397  Kuro
-text  556,397  OUT
+text   19,282  R6/10
+text   54,282  5/8
+text   30,300  Maeko
+text  139,300  3L 96%
+text   22,317  > Rin
+text  139,317  3L 82%
+text   21,334  Kitsune
+text  139,334  2L 61%
+text   21,351  Oniko
+text  140,351  1L 35%
+text   21,368  Yuki
+text  140,368  1L 22%
 playing 640
-text  472,272  The Last Man  ·  6/10
-text  472,294  Maeko
-text  569,294  3L  96%
-text  473,309  > Rin
-text  569,309  3L  82%
-text  472,324  Kitsune
-text  569,324  2L  61%
-text  472,338  Oniko
-text  570,338  1L  35%
-text  472,353  Yuki
-text  570,353  1L  22%
-text  472,368  Shiro
-text  596,368  OUT
-text  472,383  Amane
-text  596,383  OUT
-text  472,397  Kuro
-text  596,397  OUT
+text   19,282  R6/10
+text   54,282  5/8
+text   30,300  Maeko
+text  139,300  3L 96%
+text   22,317  > Rin
+text  139,317  3L 82%
+text   21,334  Kitsune
+text  139,334  2L 61%
+text   21,351  Oniko
+text  140,351  1L 35%
+text   21,368  Yuki
+text  140,368  1L 22%
 playing 768
-text  600,272  The Last Man  ·  6/10
-text  600,294  Maeko
-text  697,294  3L  96%
-text  601,309  > Rin
-text  697,309  3L  82%
-text  600,324  Kitsune
-text  697,324  2L  61%
-text  600,338  Oniko
-text  698,338  1L  35%
-text  600,353  Yuki
-text  698,353  1L  22%
-text  600,368  Shiro
-text  724,368  OUT
-text  600,383  Amane
-text  724,383  OUT
-text  600,397  Kuro
-text  724,397  OUT
+text   19,282  R6/10
+text   54,282  5/8
+text   30,300  Maeko
+text  139,300  3L 96%
+text   22,317  > Rin
+text  139,317  3L 82%
+text   21,334  Kitsune
+text  139,334  2L 61%
+text   21,351  Oniko
+text  140,351  1L 35%
+text   21,368  Yuki
+text  140,368  1L 22%
 playing 853.3
-text  685,272  The Last Man  ·  6/10
-text  685,294  Maeko
-text  782,294  3L  96%
-text  686,309  > Rin
-text  782,309  3L  82%
-text  685,324  Kitsune
-text  782,324  2L  61%
-text  685,338  Oniko
-text  783,338  1L  35%
-text  685,353  Yuki
-text  783,353  1L  22%
-text  685,368  Shiro
-text  810,368  OUT
-text  685,383  Amane
-text  810,383  OUT
-text  685,397  Kuro
-text  810,397  OUT
+text   19,282  R6/10
+text   54,282  5/8
+text   30,300  Maeko
+text  139,300  3L 96%
+text   22,317  > Rin
+text  139,317  3L 82%
+text   21,334  Kitsune
+text  139,334  2L 61%
+text   21,351  Oniko
+text  140,351  1L 35%
+text   21,368  Yuki
+text  140,368  1L 22%
 playing 1120
-text  952,272  The Last Man  ·  6/10
-text  952,294  Maeko
-text 1049,294  3L  96%
-text  953,309  > Rin
-text 1049,309  3L  82%
-text  952,324  Kitsune
-text 1049,324  2L  61%
-text  952,338  Oniko
-text 1050,338  1L  35%
-text  952,353  Yuki
-text 1050,353  1L  22%
-text  952,368  Shiro
-text 1076,368  OUT
-text  952,383  Amane
-text 1076,383  OUT
-text  952,397  Kuro
-text 1076,397  OUT
+text   19,282  R6/10
+text   54,282  5/8
+text   30,300  Maeko
+text  139,300  3L 96%
+text   22,317  > Rin
+text  139,317  3L 82%
+text   21,334  Kitsune
+text  139,334  2L 61%
+text   21,351  Oniko
+text  140,351  1L 35%
+text   21,368  Yuki
+text  140,368  1L 22%
 standings 600
 text   13,10   62 fps
-text   20,63   Final standings
-text  374,66   CHAT
-text   21,85   1. Maeko
-text  220,85   3L  96% HP  99.8%
-text   21,106  > 2. Rin
-text  220,106  3L  82% HP  99.1%
-text   20,127  3. Kitsune
-text  220,127  2L  61% HP  97.2%
-text   20,148  4. Oniko
-text  221,148  1L  35% HP  95.0%
-text   20,169  5. Yuki
-text  221,169  1L  22% HP  91.5%
-text   20,190  6. Shiro
-text  247,190  R5 OUT  92.2%
-text   20,211  7. Amane
-text  247,211  R4 OUT  89.1%
-text  411,215  no messages yet
-text   20,232  8. Kuro
-text  247,232  R3 OUT  82.6%
-text  377,373  T
-text  390,373  Write a message...
-text  259,438  Leave  (Esc)
-hit   553,368   244x16   LobbyChat
-hit   372,432   110x20   Key(Escape)
+text  381,57   CHAT
+text   40,58   Final standings
+text   49,111  > 2. Rin
+text  156,114  1. Maeko
+text  262,117  3. Kitsune
+text   33,126  82% HP · 99.1%
+text  144,129  96% HP · 99.8%
+text  254,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  254,199  1L
+text  278,199  35%
+text  310,199  95.0%
+text  416,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  254,223  1L
+text  278,223  22%
+text  310,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  253,251  R5
+text  278,251  OUT
+text  310,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  253,275  R4
+text  278,275  OUT
+text  310,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  253,299  R3
+text  278,299  OUT
+text  310,299  82.6%
+text  384,365  T
+text  398,365  Write a message...
+text  259,426  Leave  (Esc)
+hit   563,360   236x16   LobbyChat
+hit   372,420   110x20   Key(Escape)
 standings 640
 text   13,10   62 fps
-text   20,63   Final standings
-text  400,66   CHAT
-text   21,85   1. Maeko
-text  246,85   3L  96% HP  99.8%
-text   21,106  > 2. Rin
-text  246,106  3L  82% HP  99.1%
-text   20,127  3. Kitsune
-text  246,127  2L  61% HP  97.2%
-text   20,148  4. Oniko
-text  248,148  1L  35% HP  95.0%
-text   20,169  5. Yuki
-text  248,169  1L  22% HP  91.5%
-text   20,190  6. Shiro
-text  274,190  R5 OUT  92.2%
-text   20,211  7. Amane
-text  274,211  R4 OUT  89.1%
-text  444,215  no messages yet
-text   20,232  8. Kuro
-text  274,232  R3 OUT  82.6%
-text  403,373  T
-text  417,373  Write a message...
-text  279,438  Leave  (Esc)
-hit   368,368   176x16   LobbyChat
-hit   245,432   110x20   Key(Escape)
+text  408,57   CHAT
+text   40,58   Final standings
+text   53,111  > 2. Rin
+text  169,114  1. Maeko
+text  284,117  3. Kitsune
+text   38,126  82% HP · 99.1%
+text  157,129  96% HP · 99.8%
+text  276,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  281,199  1L
+text  305,199  35%
+text  337,199  95.0%
+text  449,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  281,223  1L
+text  305,223  22%
+text  337,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  280,251  R5
+text  305,251  OUT
+text  337,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  280,275  R4
+text  305,275  OUT
+text  337,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  280,299  R3
+text  305,299  OUT
+text  337,299  82.6%
+text  411,365  T
+text  425,365  Write a message...
+text  279,426  Leave  (Esc)
+hit   375,360   171x16   LobbyChat
+hit   245,420   110x20   Key(Escape)
 standings 768
 text   13,10   62 fps
-text   20,63   Final standings
-text  484,66   CHAT
-text   21,85   1. Maeko
-text  331,85   3L  96% HP  99.8%
-text   21,106  > 2. Rin
-text  331,106  3L  82% HP  99.1%
-text   20,127  3. Kitsune
-text  331,127  2L  61% HP  97.2%
-text   20,148  4. Oniko
-text  332,148  1L  35% HP  95.0%
-text   20,169  5. Yuki
-text  332,169  1L  22% HP  91.5%
-text   20,190  6. Shiro
-text  358,190  R5 OUT  92.2%
-text   20,211  7. Amane
-text  358,211  R4 OUT  89.1%
-text  550,215  no messages yet
-text   20,232  8. Kuro
-text  358,232  R3 OUT  82.6%
-text  487,373  T
-text  501,373  Write a message...
-text  343,438  Leave  (Esc)
-hit   394,368   190x16   LobbyChat
-hit   265,432   110x20   Key(Escape)
+text  494,57   CHAT
+text   40,58   Final standings
+text   67,111  > 2. Rin
+text  212,114  1. Maeko
+text  356,117  3. Kitsune
+text   52,126  82% HP · 99.1%
+text  200,129  96% HP · 99.8%
+text  348,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  367,199  1L
+text  391,199  35%
+text  423,199  95.0%
+text  556,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  367,223  1L
+text  391,223  22%
+text  423,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  366,251  R5
+text  391,251  OUT
+text  423,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  366,275  R4
+text  391,275  OUT
+text  423,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  366,299  R3
+text  391,299  OUT
+text  423,299  82.6%
+text  497,365  T
+text  510,365  Write a message...
+text  343,426  Leave  (Esc)
+hit   402,360   184x16   LobbyChat
+hit   265,420   110x20   Key(Escape)
 standings 853.3
 text   13,10   62 fps
-text   20,63   Final standings
-text  559,66   CHAT
-text   21,85   1. Maeko
-text  406,85   3L  96% HP  99.8%
-text   21,106  > 2. Rin
-text  406,106  3L  82% HP  99.1%
-text   20,127  3. Kitsune
-text  406,127  2L  61% HP  97.2%
-text   20,148  4. Oniko
-text  407,148  1L  35% HP  95.0%
-text   20,169  5. Yuki
-text  407,169  1L  22% HP  91.5%
-text   20,190  6. Shiro
-text  433,190  R5 OUT  92.2%
-text   20,211  7. Amane
-text  433,211  R4 OUT  89.1%
-text  630,215  no messages yet
-text   20,232  8. Kuro
-text  433,232  R3 OUT  82.6%
-text  562,373  T
-text  576,373  Write a message...
-text  386,438  Leave  (Esc)
-hit   478,368   234x16   LobbyChat
-hit   329,432   110x20   Key(Escape)
+text  569,57   CHAT
+text   40,58   Final standings
+text   80,111  > 2. Rin
+text  250,114  1. Maeko
+text  419,117  3. Kitsune
+text   65,126  82% HP · 99.1%
+text  238,129  96% HP · 99.8%
+text  411,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  442,199  1L
+text  466,199  35%
+text  498,199  95.0%
+text  636,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  442,223  1L
+text  466,223  22%
+text  498,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  441,251  R5
+text  466,251  OUT
+text  498,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  441,275  R4
+text  466,275  OUT
+text  498,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  441,299  R3
+text  466,299  OUT
+text  498,299  82.6%
+text  572,365  T
+text  586,365  Write a message...
+text  386,426  Leave  (Esc)
+hit   488,360   226x16   LobbyChat
+hit   329,420   110x20   Key(Escape)
 standings 1120
 text   13,10   62 fps
-text   20,63   Final standings
-text  826,66   CHAT
-text   21,85   1. Maeko
-text  672,85   3L  96% HP  99.8%
-text   21,106  > 2. Rin
-text  672,106  3L  82% HP  99.1%
-text   20,127  3. Kitsune
-text  672,127  2L  61% HP  97.2%
-text   20,148  4. Oniko
-text  674,148  1L  35% HP  95.0%
-text   20,169  5. Yuki
-text  674,169  1L  22% HP  91.5%
-text   20,190  6. Shiro
-text  700,190  R5 OUT  92.2%
-text   20,211  7. Amane
-text  700,211  R4 OUT  89.1%
-text  897,215  no messages yet
-text   20,232  8. Kuro
-text  700,232  R3 OUT  82.6%
-text  829,373  T
-text  843,373  Write a message...
-text  519,438  Leave  (Esc)
-hit   553,368   244x16   LobbyChat
-hit   372,432   110x20   Key(Escape)
+text  836,57   CHAT
+text   40,58   Final standings
+text  124,111  > 2. Rin
+text  383,114  1. Maeko
+text  641,117  3. Kitsune
+text  109,126  82% HP · 99.1%
+text  371,129  96% HP · 99.8%
+text  633,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  709,199  1L
+text  733,199  35%
+text  765,199  95.0%
+text  903,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  709,223  1L
+text  733,223  22%
+text  765,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  708,251  R5
+text  733,251  OUT
+text  765,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  708,275  R4
+text  733,275  OUT
+text  765,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  708,299  R3
+text  733,299  OUT
+text  765,299  82.6%
+text  839,365  T
+text  853,365  Write a message...
+text  519,426  Leave  (Esc)
+hit   563,360   236x16   LobbyChat
+hit   372,420   110x20   Key(Escape)

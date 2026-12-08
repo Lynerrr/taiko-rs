@@ -1490,7 +1490,7 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         );
         let mut info = format!("{} {}", tr!("host", "ホスト", "хост"), r.host);
         if r.last_man {
-            info.push_str("   LIVE EVENT");
+            info.push_str(tr!("   LIVE EVENT"));
         }
         if r.mapguessr {
             info.push_str("   MAPGUESSR");

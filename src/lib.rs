@@ -647,6 +647,10 @@ struct State {
     play_marks: bool,
     /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
     last_man_ghosts: bool,
+    /// The Last Man lobby the server said was open, and when (unix seconds).
+    last_man_open: Option<(u32, u64)>,
+    /// The Last Man lobby to join again after its connection dropped mid-event.
+    last_man_rejoin: Option<last_man::Rejoin>,
     /// The answer to `Request::PlayMark` for the play going on.
     play_mark: Option<Receiver<Option<String>>>,
     /// The map of the play going on, read for its pp while it's played so that the play's
@@ -13160,12 +13164,16 @@ impl State {
                 mode,
             } => self.mapping_invited(from, session, title, mode),
             Down::MappingClosed { session } => self.mapping_closed(session),
-            Down::LastManOpen { room, title } => self.social.notify(
-                tr!("The Last Man is open"),
-                tr!("{title} · click to join"; title),
-                last_man::OPEN_COLOUR,
-                NoteAction::JoinLastMan(room),
-            ),
+            Down::LastManOpen { room, title } => {
+                let clock = self.event_clock.unwrap_or_else(discord::unix_now);
+                self.last_man_open = Some((room, clock));
+                self.social.notify(
+                    tr!("The Last Man is open"),
+                    tr!("{title} · click to join"; title),
+                    last_man::OPEN_COLOUR,
+                    NoteAction::JoinLastMan(room),
+                );
+            }
             // The social link acts on it itself: it reconnects without reporting a lost link.
             Down::Moving => {}
             Down::AdminOverview(o) => self.social.set_overview(*o, self.mp.is_some()),
@@ -13490,6 +13498,7 @@ impl State {
                 Ok(Ok(session)) => {
                     self.mp = Some(session);
                     self.mp_connecting = None;
+                    self.last_man_rejoin = None;
                     self.mp_status.clear();
                     if self.scene.screen_is::<MpMenu>() {
                         self.scene = Lobby::scene();
@@ -13503,6 +13512,7 @@ impl State {
                 Err(mpsc::TryRecvError::Disconnected) => self.mp_connecting = None,
             }
         }
+        self.retry_last_man_rejoin(now);
         if self.mp.is_none() {
             self.guessr = None;
         }
@@ -13512,6 +13522,7 @@ impl State {
         }
         if let Some(s) = &mut self.mp {
             if let Some(event) = &mut s.last_man {
+                event.anchor_clock(now);
                 event.flush_report(&s.client, now);
             }
             let picking = self.picking_lobby_map && s.is_host() && !s.mapguessr && !s.in_match;
@@ -13576,6 +13587,9 @@ impl State {
 
     fn handle_server_msg(&mut self, msg: net::ServerMsg) {
         use net::ServerMsg;
+        let rejoin = matches!(msg, ServerMsg::Disconnected(_))
+            .then(|| self.mp.as_ref().and_then(last_man::rejoin_room))
+            .flatten();
         match msg {
             ServerMsg::Room {
                 players,
@@ -13840,6 +13854,9 @@ impl State {
                     self.scene = MpMenu::scene();
                     self.drop_finished_play();
                     self.clear_pending_play();
+                }
+                if let Some(room) = rejoin {
+                    self.rejoin_last_man(room);
                 }
             }
             ServerMsg::GuessRound {
@@ -17124,7 +17141,13 @@ impl State {
             }
             Hit::LastManStrike(target) => self.last_man_strike(target),
             Hit::LastManVote(choice) => self.last_man_vote(choice),
-            Hit::LastManBanner => self.open_multiplayer(),
+            Hit::LastManBanner => {
+                let clock = self.event_clock.unwrap_or_else(discord::unix_now);
+                match self.open_last_man_lobby(clock) {
+                    Some(room) => self.join_last_man(room),
+                    None => self.open_multiplayer(),
+                }
+            }
             Hit::LobbyDifficulty(i) => self.pick_lobby_difficulty(i),
             Hit::LobbyDifficultyMenu => self.toggle_lobby_difficulty_menu(),
             Hit::LobbyDifficultyMenuClose => {

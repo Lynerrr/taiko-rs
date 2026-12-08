@@ -170,8 +170,11 @@ impl Screen for Lobby {
                 {
                     s.client.send(net::ClientMsg::StartMatch);
                 }
+                KeyCode::KeyW if last_man::can_watch(s, event) && s.have_map => {
+                    s.client.send(net::ClientMsg::Spectate(true));
+                }
                 KeyCode::KeyT => state.focus_lobby_chat(),
-                KeyCode::KeyD if s.me().is_some_and(|p| !p.spectator) => state.download_lobby_map(),
+                KeyCode::KeyD => state.download_lobby_map(),
                 KeyCode::Escape => state.leave_room("left the room"),
                 _ => {}
             }
@@ -479,6 +482,11 @@ impl Screen for Lobby {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
+        if let Some(s) = &mut state.mp
+            && let Some(event) = &mut s.last_man
+        {
+            event.tick_visuals(canvas.dt_ms, s.client.id, None);
+        }
         match &state.mp {
             Some(s) if s.last_man.is_some() => {
                 if let Some(event) = &s.last_man {

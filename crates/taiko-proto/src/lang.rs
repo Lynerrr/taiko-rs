@@ -1,4 +1,5 @@
-//! The interface's language: English, Japanese, Russian or Simplified Chinese (Settings > System > Language).
+//! The interface's language: English, Japanese, Russian, Simplified Chinese or Greek (Settings >
+//! System > Language).
 //! Text is translated where it's written: `tr!("Play", "プレイ", "Играть")` picks one for the
 //! current language, and with format arguments after a `;` (`tr!("{} maps", "{}譜面",
 //! "{} карт"; n)`, or `tr!("{n} maps", "{n}譜面", "{n} карт";)` for captured variables) it formats
@@ -12,10 +13,11 @@ pub enum Lang {
     Ja,
     Ru,
     ZhCn,
+    El,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 4] = [Lang::En, Lang::Ja, Lang::Ru, Lang::ZhCn];
+    pub const ALL: [Lang; 5] = [Lang::En, Lang::Ja, Lang::Ru, Lang::ZhCn, Lang::El];
 
     /// Its own name for itself, so anyone can find theirs.
     pub fn name(self) -> &'static str {
@@ -24,6 +26,7 @@ impl Lang {
             Lang::Ja => "日本語",
             Lang::Ru => "Русский",
             Lang::ZhCn => "简体中文",
+            Lang::El => "Ελληνικά",
         }
     }
 
@@ -34,6 +37,7 @@ impl Lang {
             Lang::Ja => "ja",
             Lang::Ru => "ru",
             Lang::ZhCn => "zh-CN",
+            Lang::El => "el",
         }
     }
 
@@ -133,6 +137,8 @@ mod tables {
     pub static RU: &[super::Entry] = &[];
     #[cfg(not(feature = "client-catalog"))]
     pub static ZH_CN: &[super::Entry] = &[];
+    #[cfg(not(feature = "client-catalog"))]
+    pub static EL: &[super::Entry] = &[];
 }
 
 /// Every translation `lang` has.
@@ -142,6 +148,7 @@ pub fn entries(lang: Lang) -> &'static [Entry] {
         Lang::Ja => tables::JA,
         Lang::Ru => tables::RU,
         Lang::ZhCn => tables::ZH_CN,
+        Lang::El => tables::EL,
     }
 }
 
@@ -163,19 +170,19 @@ pub fn text(ctx: &str, en: &'static str) -> &'static str {
 #[cfg(test)]
 pub fn plural_forms(lang: Lang) -> usize {
     match lang {
-        Lang::En => 2,
+        Lang::En | Lang::El => 2,
         Lang::Ja | Lang::ZhCn => 1,
         Lang::Ru => 3,
     }
 }
 
-/// Which of `lang`'s forms a word takes for `n` of it: English one / other; Russian one (1, 21,
+/// Which of `lang`'s forms a word takes for `n` of it: English and Greek one / other; Russian one (1, 21,
 /// 31...), few (2-4, 22-24..., and fractions) or many (0, 5-20, 25-30...).
 pub fn plural(lang: Lang, n: f64) -> usize {
     let whole = n.fract() == 0.0;
     match lang {
         Lang::Ja | Lang::ZhCn => 0,
-        Lang::En => usize::from(n != 1.0),
+        Lang::En | Lang::El => usize::from(n != 1.0),
         Lang::Ru if !whole => 1,
         Lang::Ru => {
             let n = n.abs() as u64;
@@ -405,7 +412,7 @@ macro_rules! tr {
             $crate::lang::Lang::En => $en,
             $crate::lang::Lang::Ja => $ja,
             $crate::lang::Lang::Ru => $ru,
-            $crate::lang::Lang::ZhCn => $crate::lang::text("", $en),
+            $crate::lang::Lang::ZhCn | $crate::lang::Lang::El => $crate::lang::text("", $en),
         }
     }};
     ($en:literal, $ja:literal, $ru:literal; [$($arg:expr),* $(,)?] [$($var:ident),* $(,)?]) => {
@@ -413,7 +420,7 @@ macro_rules! tr {
             $crate::lang::Lang::En => format!($en $(, $arg)*),
             $crate::lang::Lang::Ja => format!($ja $(, $arg)*),
             $crate::lang::Lang::Ru => format!($ru $(, $arg)*),
-            $crate::lang::Lang::ZhCn => $crate::tr!(@catalog $en [$($arg),*] [$($var),*]),
+            $crate::lang::Lang::ZhCn | $crate::lang::Lang::El => $crate::tr!(@catalog $en [$($arg),*] [$($var),*]),
         }
     };
     (@catalog $en:literal [$($arg:expr),* $(,)?] [$($var:ident),* $(,)?]) => {{
@@ -435,7 +442,7 @@ macro_rules! tr {
             $crate::lang::Lang::En => format!($en $(, $arg)*),
             $crate::lang::Lang::Ja => format!($ja $(, $arg)*),
             $crate::lang::Lang::Ru => format!($ru $(, $arg)*),
-            $crate::lang::Lang::ZhCn => {
+            $crate::lang::Lang::ZhCn | $crate::lang::Lang::El => {
                 // Legacy calls can supply positional arguments. Captured names need the
                 // explicit argument list above so the catalog can format them.
                 match $crate::lang::translation("", $en)
@@ -525,7 +532,8 @@ mod tests {
         set(Lang::En);
         assert_eq!(tr!("{} maps", "{}譜面", "{} карт"; 5), "5 maps");
         assert_eq!(Lang::parse("JA"), Some(Lang::Ja));
-        assert_eq!(Lang::En.step(-1), Lang::ZhCn);
+        assert_eq!(Lang::En.step(-1), Lang::El);
+        assert_eq!(Lang::ZhCn.step(1), Lang::El);
     }
 
     #[test]
