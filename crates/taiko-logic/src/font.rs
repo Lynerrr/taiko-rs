@@ -1,4 +1,4 @@
-//! LCD glyphs for printable ASCII, Cyrillic and Japanese, and 11-pixel Simplified Chinese
+//! LCD glyphs for printable ASCII, Cyrillic, Greek and Japanese, and 11-pixel Simplified Chinese
 //! glyphs. The LCD bitmaps store one byte per column, with the top pixel in bit 0.
 
 const GLYPHS: [[u8; 5]; 95] = [
@@ -169,11 +169,78 @@ const CYRILLIC: [[u8; 5]; 66] = [
     [0x38, 0x55, 0x54, 0x55, 0x18], // ё
 ];
 
+/// Greek: U+0391..U+03CE. Capitals take no tonos or dialytika: no room above them in 7 rows.
+const GREEK: [[u8; 5]; 62] = [
+    [0x7E, 0x11, 0x11, 0x11, 0x7E], // Α
+    [0x7F, 0x49, 0x49, 0x49, 0x36], // Β
+    [0x7F, 0x01, 0x01, 0x01, 0x01], // Γ
+    [0x70, 0x4C, 0x43, 0x4C, 0x70], // Δ
+    [0x7F, 0x49, 0x49, 0x49, 0x41], // Ε
+    [0x61, 0x51, 0x49, 0x45, 0x43], // Ζ
+    [0x7F, 0x08, 0x08, 0x08, 0x7F], // Η
+    [0x3E, 0x49, 0x49, 0x49, 0x3E], // Θ
+    [0x00, 0x41, 0x7F, 0x41, 0x00], // Ι
+    [0x7F, 0x08, 0x14, 0x22, 0x41], // Κ
+    [0x70, 0x0C, 0x03, 0x0C, 0x70], // Λ
+    [0x7F, 0x02, 0x0C, 0x02, 0x7F], // Μ
+    [0x7F, 0x04, 0x08, 0x10, 0x7F], // Ν
+    [0x41, 0x49, 0x49, 0x49, 0x41], // Ξ
+    [0x3E, 0x41, 0x41, 0x41, 0x3E], // Ο
+    [0x7F, 0x01, 0x01, 0x01, 0x7F], // Π
+    [0x7F, 0x09, 0x09, 0x09, 0x06], // Ρ
+    [0x00, 0x00, 0x00, 0x00, 0x00], // U+03A2 is unassigned
+    [0x63, 0x55, 0x49, 0x41, 0x41], // Σ
+    [0x01, 0x01, 0x7F, 0x01, 0x01], // Τ
+    [0x07, 0x08, 0x70, 0x08, 0x07], // Υ
+    [0x1C, 0x22, 0x7F, 0x22, 0x1C], // Φ
+    [0x63, 0x14, 0x08, 0x14, 0x63], // Χ
+    [0x07, 0x08, 0x7F, 0x08, 0x07], // Ψ
+    [0x4E, 0x71, 0x01, 0x71, 0x4E], // Ω
+    [0x00, 0x41, 0x7F, 0x41, 0x00], // Ϊ
+    [0x07, 0x08, 0x70, 0x08, 0x07], // Ϋ
+    [0x38, 0x44, 0x46, 0x39, 0x44], // ά
+    [0x28, 0x54, 0x56, 0x45, 0x00], // έ
+    [0x3C, 0x08, 0x06, 0x05, 0x78], // ή
+    [0x00, 0x3C, 0x42, 0x41, 0x00], // ί
+    [0x3C, 0x41, 0x40, 0x41, 0x3C], // ΰ
+    [0x38, 0x44, 0x44, 0x38, 0x44], // α
+    [0x7E, 0x21, 0x25, 0x1A, 0x00], // β
+    [0x04, 0x08, 0x70, 0x08, 0x04], // γ
+    [0x30, 0x4B, 0x4D, 0x49, 0x30], // δ
+    [0x28, 0x54, 0x54, 0x44, 0x00], // ε
+    [0x11, 0x29, 0x25, 0x23, 0x41], // ζ
+    [0x3C, 0x08, 0x04, 0x04, 0x78], // η
+    [0x3C, 0x4A, 0x4A, 0x3C, 0x00], // θ
+    [0x00, 0x3C, 0x40, 0x40, 0x00], // ι
+    [0x7C, 0x10, 0x28, 0x44, 0x00], // κ
+    [0x61, 0x19, 0x06, 0x18, 0x60], // λ
+    [0x7C, 0x20, 0x20, 0x1C, 0x20], // μ
+    [0x0C, 0x30, 0x40, 0x20, 0x1C], // ν
+    [0x11, 0x2B, 0x25, 0x25, 0x40], // ξ
+    [0x38, 0x44, 0x44, 0x44, 0x38], // ο
+    [0x04, 0x7C, 0x04, 0x3C, 0x44], // π
+    [0x78, 0x14, 0x14, 0x08, 0x00], // ρ
+    [0x08, 0x54, 0x54, 0x24, 0x00], // ς
+    [0x38, 0x44, 0x44, 0x3C, 0x04], // σ
+    [0x04, 0x04, 0x3C, 0x44, 0x04], // τ
+    [0x3C, 0x40, 0x40, 0x40, 0x3C], // υ
+    [0x18, 0x24, 0x7E, 0x24, 0x18], // φ
+    [0x44, 0x28, 0x10, 0x28, 0x44], // χ
+    [0x0C, 0x10, 0x7E, 0x10, 0x0C], // ψ
+    [0x38, 0x44, 0x30, 0x44, 0x38], // ω
+    [0x01, 0x3C, 0x41, 0x40, 0x00], // ϊ
+    [0x3C, 0x41, 0x40, 0x41, 0x3C], // ϋ
+    [0x38, 0x44, 0x46, 0x45, 0x38], // ό
+    [0x3C, 0x40, 0x42, 0x41, 0x3C], // ύ
+    [0x38, 0x44, 0x32, 0x45, 0x38], // ώ
+];
+const GREEK_BASE: usize = 95 + 66;
+
 /// Japanese, and whatever else Misaki Gothic 2nd has that the glyphs above don't: 12 bytes each,
 /// in codepoint order (see assets/font/misaki.py): the codepoint, the width, 7 columns.
 static MISAKI: &[u8] = include_bytes!("../../../assets/font/misaki.bin");
 const MISAKI_GLYPHS: usize = MISAKI.len() / 12;
-const MISAKI_BASE: usize = 95 + 66;
+const MISAKI_BASE: usize = GREEK_BASE + GREEK.len();
 
 /// One codepoint, seven columns for the server's LCD text, then the 11-pixel bitmap.
 static CHINESE: &[u8] = include_bytes!("../../../assets/font/chinese.bin");
@@ -182,7 +249,7 @@ const CHINESE_RECORD: usize = 4 + 7 + CHINESE_SIDE * CHINESE_SIDE;
 const CHINESE_GLYPHS: usize = CHINESE.len() / CHINESE_RECORD;
 pub const CHINESE_BASE: usize = MISAKI_BASE + MISAKI_GLYPHS;
 
-/// How many glyphs there are: ASCII, Cyrillic, Misaki's, then the Chinese subset.
+/// How many glyphs there are: ASCII, Cyrillic, Greek, Misaki's, then the Chinese subset.
 pub const COUNT: usize = CHINESE_BASE + CHINESE_GLYPHS;
 
 /// LCD glyphs per row, each in a cell `CELL_W` x 7. The Chinese cells are below them.
@@ -216,7 +283,7 @@ fn lookup(codepoint: u32, len: usize, code_at: impl Fn(usize) -> u32) -> Option<
     None
 }
 
-/// The glyph `c` draws as, numbered 0..COUNT: printable ASCII, Cyrillic, Misaki's, then Chinese.
+/// The glyph `c` draws as, numbered 0..COUNT: printable ASCII, Cyrillic, Greek, Misaki's, then Chinese.
 #[inline]
 pub fn index(c: char) -> usize {
     index_for(c, Script::Default)
@@ -238,6 +305,15 @@ pub fn index_for(c: char, script: Script) -> usize {
         '\u{410}'..='\u{44F}' => 95 + (i - 0x410) as usize,
         'Ё' => 95 + 64,
         'ё' => 95 + 65,
+        '\u{391}'..='\u{3CE}' if c != '\u{3A2}' => GREEK_BASE + (i - 0x391) as usize,
+        'Ά' => index('Α'),
+        'Έ' => index('Ε'),
+        'Ή' => index('Η'),
+        'Ί' => index('Ι'),
+        'Ό' => index('Ο'),
+        'Ύ' => index('Υ'),
+        'Ώ' => index('Ω'),
+        'ΐ' => index('ϊ'),
         // Typographic marks drawn as their plain ASCII look-alikes.
         '«' | '»' | '“' | '”' | '„' => index('"'),
         '‘' | '’' => index('\''),
@@ -275,8 +351,10 @@ pub fn glyph(c: char) -> &'static [u8] {
 pub fn by_index(i: usize) -> &'static [u8] {
     if i < 95 {
         &GLYPHS[i]
-    } else if i < MISAKI_BASE {
+    } else if i < GREEK_BASE {
         &CYRILLIC[i - 95]
+    } else if i < MISAKI_BASE {
+        &GREEK[i - GREEK_BASE]
     } else if i < CHINESE_BASE {
         misaki(i - MISAKI_BASE).1
     } else {
@@ -360,6 +438,22 @@ mod tests {
         // Shared shapes are exactly the Latin ones.
         assert_eq!(glyph('А'), glyph('A'));
         assert_eq!(glyph('о'), glyph('o'));
+    }
+
+    #[test]
+    fn greek_letters_have_narrow_glyphs() {
+        for c in ('Α'..='ώ')
+            .filter(|&c| c != '\u{3A2}')
+            .chain("ΆΈΉΊΌΎΏΐ".chars())
+        {
+            assert!(drawable(c), "{c}");
+            assert!(glyph(c).iter().any(|&b| b != 0), "{c} is blank");
+            assert_eq!(advance(c), 6, "{c}");
+        }
+        assert_eq!(glyph('Α'), glyph('A'));
+        assert_eq!(glyph('ο'), glyph('o'));
+        assert_eq!(glyph('Ώ'), glyph('Ω'));
+        assert_ne!(glyph('ά'), glyph('α'));
     }
 
     #[test]
