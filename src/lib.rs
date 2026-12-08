@@ -1402,6 +1402,9 @@ impl State {
             return self.journey_play_speed(0);
         }
         let (rate, keep_pitch) = self.play_speed();
+        if lobby && let Some((map, _)) = self.last_man_preview_map() {
+            return (map.rate, keep_pitch);
+        }
         (lobby_rate.filter(|_| lobby).unwrap_or(rate), keep_pitch)
     }
 
@@ -2406,6 +2409,9 @@ impl State {
                 .is_some_and(|back| back.screen().is_some_and(|s| s.room_lobby())),
             Scene::Other(s) => s.over_lobby() || s.in_room() || s.spectating(),
         };
+        if lobby && self.mp.as_ref().is_some_and(|room| room.last_man.is_some()) {
+            return self.last_man_preview_map().and_then(|(_, entry)| entry);
+        }
         let lobby_map = self
             .mp
             .as_ref()
@@ -10780,6 +10786,9 @@ impl State {
     }
 
     fn find_lobby_map_with(&mut self, prev_diff: Option<PathBuf>) {
+        if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) {
+            event.find_next_map(&self.library);
+        }
         if let Some(s) = &mut self.mp
             && let Some(m) = &s.map
         {
@@ -14642,7 +14651,12 @@ impl State {
                     .mp
                     .as_ref()
                     .is_some_and(|s| !s.mapguessr && s.map_entry.is_some());
-            let in_select = self.in_song_select() || in_journey || lobby_preview;
+            let event_preview = (self.scene.screen_is::<Lobby>()
+                || self.scene.screen_is::<MpWait>())
+                && self
+                    .last_man_preview_map()
+                    .is_some_and(|(_, entry)| entry.is_some());
+            let in_select = self.in_song_select() || in_journey || lobby_preview || event_preview;
             let in_menu = in_select
                 || self
                     .scene
@@ -14675,7 +14689,12 @@ impl State {
             self.preview.from_top &= self.preview.menu;
             // The splash (and startup update / restart screens) own audio: preview waits for them.
             let in_menu = in_menu && !self.startup_blocking();
-            self.preview.mods = self.shown_mods();
+            self.preview.mods = if event_preview {
+                self.last_man_preview_map()
+                    .map_or(Mods::NONE, |(map, _)| Mods::from_list(&map.mods))
+            } else {
+                self.shown_mods()
+            };
             // Song select's main look shows the autoplay on its Preview tab only.
             self.preview.autoplay_hidden = self.scene.is_select()
                 && !self.on_menu()

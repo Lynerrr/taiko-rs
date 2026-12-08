@@ -174,7 +174,14 @@ impl Screen for Lobby {
                     s.client.send(net::ClientMsg::Spectate(true));
                 }
                 KeyCode::KeyT => state.focus_lobby_chat(),
-                KeyCode::KeyD => state.download_lobby_map(),
+                KeyCode::KeyD => {
+                    if let Some((map, None)) = event.lobby_map(s)
+                        && crate::download::map_download(&state.downloads, map).is_none()
+                    {
+                        let map = map.clone();
+                        state.fetch_map(map);
+                    }
+                }
                 KeyCode::Escape => state.leave_room("left the room"),
                 _ => {}
             }
@@ -489,17 +496,21 @@ impl Screen for Lobby {
         }
         match &state.mp {
             Some(s) if s.last_man.is_some() => {
-                if let Some(event) = &s.last_man {
-                    last_man::draw_lobby(
-                        canvas,
-                        s,
-                        event,
-                        state.admin,
-                        frame.lobby_download.clone(),
-                        state.last_man_ghosts,
-                        frame.now,
-                    );
-                }
+                let event = s.last_man.as_ref().unwrap();
+                last_man::draw_lobby(
+                    canvas,
+                    s,
+                    event,
+                    state.admin,
+                    frame.lobby_download.is_some()
+                        || event.lobby_map(s).is_some_and(|(map, _)| {
+                            crate::download::map_download(&state.downloads, map).is_some()
+                        }),
+                    state.last_man_ghosts,
+                    frame.now,
+                );
+                let width = canvas.width - crate::social::TAB_ROOM - 24.0;
+                state.draw_last_man_map(canvas, [12.0, 46.0, width], None);
             }
             Some(s) if s.mapguessr => {
                 if let Some(g) = &mut state.guessr {

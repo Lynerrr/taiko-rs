@@ -5949,6 +5949,108 @@ fn start_last_man(
 }
 
 #[test]
+fn the_last_man_previews_round_one_then_shows_the_next_chart_and_its_download() {
+    let songs = Songs::new("last-man-map-card", &[maps::basics()]);
+    let path = &songs.paths[0];
+    let text = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("[Events]\n", "[Events]\n0,0,\"cover.png\",0,0\n");
+    std::fs::write(path, text).unwrap();
+    image::RgbImage::new(16, 9)
+        .save(path.with_file_name("cover.png"))
+        .unwrap();
+
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let mut first = lobby_map(&s);
+    first.rate = 1.25;
+    first.mods = vec!["HD".into()];
+    room.send(&room_msg(Some(first.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| mp.have_map)
+    }));
+    settle(&mut s, &mut now);
+    let card = frame(&mut s, now);
+    assert!(
+        card.pictures_wanted
+            .contains(&render::path_picture_key(&path.with_file_name("cover.png")))
+    );
+    assert_eq!(s.preview_target(), Some(0));
+    assert_eq!(s.preview_rate().0, 1.25);
+    for text in [
+        &first.title,
+        &first.artist,
+        "NOTES",
+        "OD",
+        "BPM",
+        "LENGTH",
+        "HD",
+        "1.25x",
+    ] {
+        assert!(shows(&card, text), "missing {text}");
+    }
+
+    let mut next = map_info();
+    next.title = "The next round".into();
+    room.send(&ServerMsg::LastManPrepare {
+        round: 1,
+        map: first,
+        rules: last_man_rules(10_000),
+        next_map: Some(next.clone()),
+        twist: None,
+    });
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManLoaded { round: 1, ok: true }
+    )));
+    assert!(shows(&frame(&mut s, now), "NOTES"));
+    room.send(&ServerMsg::LastManStop { round: 1 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Lobby"));
+    assert_eq!(s.preview_target(), None);
+    let card = frame(&mut s, now);
+    assert!(shows(&card, "The next round"));
+    assert!(shows(&card, "5.25"));
+    assert!(shows(&card, "Download map"));
+
+    let (_download, rx) = std::sync::mpsc::channel();
+    s.downloads.push(download::Job {
+        set: download::SetInfo {
+            id: next.set_id.unwrap(),
+            title: next.title.clone(),
+            artist: next.artist.clone(),
+            ..Default::default()
+        },
+        done: Arc::new(std::sync::atomic::AtomicU64::new(42)),
+        total: Arc::new(std::sync::atomic::AtomicU64::new(100)),
+        rx,
+        maps: Vec::new(),
+        update: false,
+        cancel: Arc::default(),
+        old_version: Arc::default(),
+    });
+    let downloading = frame(&mut s, now);
+    assert!(shows(&downloading, "downloading 42%"));
+    #[cfg(target_os = "linux")]
+    assert_snapshot("last-man-map-card", &screen(&downloading, &["fps"]));
+
+    room.send(&room_msg(Some(next.clone()), true));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.map.as_ref())
+            .is_some_and(|map| map.hash == next.hash)
+    }));
+    assert!(shows(&frame(&mut s, now), "The next round"));
+}
+
+#[test]
 fn the_last_man_prefetches_the_next_chart_when_the_current_round_starts() {
     let songs = Songs::new("last-man-prefetch", &[maps::basics()]);
     let mut s = state_with(harness::config(), songs.entries());

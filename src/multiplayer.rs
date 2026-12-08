@@ -2122,38 +2122,29 @@ const NOT_READY_RED: u32 = 0xE5484D;
 /// How tall the map's picture is across the top of its panel (not on a phone).
 const BANNER_H: f32 = 74.0;
 
-/// `download`: what's happening with the lobby map while it's fetched, and how far along it is.
-pub fn draw_lobby(
+pub(crate) const EVENT_MAP_CARD_HEIGHT: f32 = 112.0;
+
+pub(crate) enum MapCard {
+    Lobby { have_map: bool },
+    Event { notes: Option<u32> },
+}
+
+pub(crate) fn draw_map_card(
     c: &mut Canvas,
     s: &Session,
-    have_map: bool,
-    download: Option<(String, Option<f32>)>,
+    [lx, top, lw, map_h]: [f32; 4],
+    card: MapCard,
+    m: Option<&net::MapInfo>,
+    download: Option<&(String, Option<f32>)>,
     shown: Option<LobbyPreview>,
 ) {
-    let w = c.width;
-    // The map's picture further back, darker still along the top and the bottom edges, so the
-    // header and the buttons don't sit straight on it.
-    let screen_h = c.height;
-    c.rect(0.0, 0.0, w, screen_h, rgba(0x07080d, 0.3));
-    edge_scrims(c, true);
-    let right = format!("{}   ping {:.0} ms", s.label, s.client.rtt_ms);
-    crate::settings::tab_bar(c, 2, &right);
     let phone = crate::mobile::active();
-    let (top, bottom) = if phone { (54.0, 428.0) } else { (52.0, 418.0) };
-    let lx = crate::mobile::pick(24.0, 0.0);
-    let lw = if phone {
-        (w * 0.56).round()
-    } else {
-        ((w - 64.0) * 0.6).max(300.0)
+    let compact = matches!(card, MapCard::Event { .. });
+    let (have_map, notes) = match card {
+        MapCard::Event { notes } => (shown.is_some(), notes),
+        MapCard::Lobby { have_map } => (have_map, None),
     };
-    let rx = lx + lw + crate::mobile::pick(16.0, 10.0);
-    // On a phone the friends' tab keeps its strip of the right edge.
-    let rw = w - crate::mobile::pick(24.0, crate::social::TAB_ROOM) - rx;
-    let host = s.is_host() && !s.in_match;
-
-    // The map.
-    let map_h = if phone { 102.0 } else { 184.0 };
-    let can_preview = s.map.is_some() && have_map;
+    let can_preview = !compact && m.is_some() && have_map;
     let hover = can_preview && s.difficulty_menu.is_none() && c.hovered(lx, top, lw, map_h);
     c.round_rect(
         [lx, top],
@@ -2169,7 +2160,7 @@ pub fn draw_lobby(
     let (ix, iw) = (lx + 14.0, lw - 28.0);
     let picture = shown
         .as_ref()
-        .filter(|_| !phone)
+        .filter(|_| !phone || compact)
         .and_then(|p| crate::preview::background_path(p.entry));
     if let Some(path) = &picture {
         let rect = [lx + 1.0, top + 1.0, lw - 2.0, BANNER_H + 24.0];
@@ -2183,21 +2174,19 @@ pub fn draw_lobby(
         c.shade_eased_fade_down(at, size, 7.0, deep(0.6), deep(0.0), 0.45);
     }
     // On a desktop the title sits on the bottom of the picture.
-    let t0 = if phone { top } else { top + BANNER_H - 50.0 };
-    let freestyle_choices = s
-        .map
-        .as_ref()
-        .filter(|m| m.freestyle)
-        .and(shown.as_ref())
-        .map(|p| p.difficulties.clone())
-        .unwrap_or_default();
-    let freestyle_playing = shown.as_ref().map(|p| p.playing);
-    match &s.map {
+    let t0 = if phone || compact {
+        top
+    } else {
+        top + BANNER_H - 50.0
+    };
+    match m {
         Some(m) => {
-            let own = shown.as_ref().and_then(|p| p.own.clone());
-            let choices = &freestyle_choices;
-            let playing = freestyle_playing;
-            let stats = match &own {
+            let own = shown.as_ref().and_then(|p| p.own.as_ref());
+            let choices = shown
+                .as_ref()
+                .map_or(&[][..], |p| p.difficulties.as_slice());
+            let playing = shown.as_ref().map(|p| p.playing);
+            let stats = match own {
                 Some((_, st)) => st.as_deref(),
                 None => m.stats.as_deref(),
             };
@@ -2258,19 +2247,26 @@ pub fn draw_lobby(
             if let Some(st) = stats {
                 if st.length_ms >= 0.0 {
                     let secs = (st.length_ms / rate / 1000.0).round() as u32;
-                    line.push(("LENGTH", format!("{}:{:02}", secs / 60, secs % 60)));
+                    line.push((tr!("LENGTH"), format!("{}:{:02}", secs / 60, secs % 60)));
                 }
                 if st.bpm > 0.0 {
-                    line.push(("BPM", format!("{:.0}", st.bpm * rate)));
+                    line.push((tr!("BPM"), format!("{:.0}", st.bpm * rate)));
                 }
-                line.push((
-                    "OD",
-                    format!("{:.1}", crate::beatmap::od_at_rate(st.od as f64, m.rate)),
-                ));
-                line.push(("HP", format!("{:.1}", st.hp)));
+                if st.od >= 0.0 {
+                    line.push((
+                        tr!("OD"),
+                        format!("{:.1}", crate::beatmap::od_at_rate(st.od as f64, m.rate)),
+                    ));
+                }
+                if !compact {
+                    line.push((tr!("HP"), format!("{:.1}", st.hp)));
+                }
             }
-            if (m.rate - 1.0).abs() > 1e-6 {
-                line.push(("RATE", format!("{:.2}x", m.rate)));
+            if compact || (m.rate - 1.0).abs() > 1e-6 {
+                line.push((tr!("RATE"), format!("{:.2}x", m.rate)));
+            }
+            if compact && let Some(notes) = notes {
+                line.push((tr!("NOTES"), notes.to_string()));
             }
             let mut sx = ix;
             for (name, value) in &line {
@@ -2286,10 +2282,22 @@ pub fn draw_lobby(
             // The match's mods and where it starts, after the numbers (who picks the mods is in
             // the room's settings).
             let played = Mods::from_list(&m.mods);
-            if played.iter().next().is_some() && sx < ix + iw {
+            if compact {
+                if played.iter().next().is_some() {
+                    mod_badges(c, ix, t0 + 73.0, played, iw);
+                } else {
+                    c.text(
+                        ix,
+                        t0 + 75.0,
+                        6.5,
+                        rgba(crate::style::ink::SECONDARY, 1.0),
+                        tr!("No mods"),
+                    );
+                }
+            } else if played.iter().next().is_some() && sx < ix + iw {
                 sx += mod_badges(c, sx, t0 + 56.5, played, ix + iw - sx) + 10.0;
             }
-            if let Some(t) = m.from {
+            if !compact && let Some(t) = m.from {
                 let (min, sec) = ((t / 1000.0) as u64 / 60, (t / 1000.0) as u64 % 60);
                 let from = tr!("from {min}:{sec:02}", "{min}:{sec:02}から", "с {min}:{sec:02}"; [] [min, sec]);
                 c.text(
@@ -2301,8 +2309,12 @@ pub fn draw_lobby(
                 );
             }
             // How it is for us: being fetched, about to change, missing, or there to preview.
-            let (note, colour) = match (&download, have_map) {
+            let (note, colour) = match (download, have_map) {
                 (Some((d, _)), _) => (d.clone(), 0xFFD34D),
+                (None, false) if s.last_man.is_some() => {
+                    (tr!("Download map  (D)").into(), 0xFF4B4B)
+                }
+                (None, true) if s.last_man.is_some() => (String::new(), 0x6f6f86),
                 _ if s.host_picking() && !s.is_host() => (
                     tr!(
                         "the host is picking another map...",
@@ -2331,16 +2343,16 @@ pub fn draw_lobby(
                     0x6f6f86,
                 ),
             };
-            if phone {
+            if phone || compact {
                 c.text(
                     ix,
-                    top + 87.0,
+                    top + if compact { 91.0 } else { 87.0 },
                     7.0,
                     rgba(colour, 1.0),
                     &Canvas::fit(7.0, iw, &note),
                 );
-                if let Some((_, done)) = &download {
-                    draw_fetch_bar(c, ix, top + 95.0, iw, *done);
+                if let Some((_, done)) = download {
+                    draw_fetch_bar(c, ix, top + if compact { 103.0 } else { 95.0 }, iw, *done);
                 }
             } else {
                 // The timeline writes its time and peak under the graph: room is left for them.
@@ -2371,7 +2383,7 @@ pub fn draw_lobby(
                         rgba(colour, 1.0),
                         &Canvas::fit(7.0, iw - 16.0, &note),
                     );
-                    if let Some((_, done)) = &download {
+                    if let Some((_, done)) = download {
                         draw_fetch_bar(c, ix + 8.0, lane[1] + 26.0, iw - 16.0, *done);
                     }
                 }
@@ -2414,6 +2426,54 @@ pub fn draw_lobby(
             );
         }
     }
+}
+
+/// `download`: what's happening with the lobby map while it's fetched, and how far along it is.
+pub fn draw_lobby(
+    c: &mut Canvas,
+    s: &Session,
+    have_map: bool,
+    download: Option<(String, Option<f32>)>,
+    shown: Option<LobbyPreview>,
+) {
+    let w = c.width;
+    // The map's picture further back, darker still along the top and the bottom edges, so the
+    // header and the buttons don't sit straight on it.
+    let screen_h = c.height;
+    c.rect(0.0, 0.0, w, screen_h, rgba(0x07080d, 0.3));
+    edge_scrims(c, true);
+    let right = format!("{}   ping {:.0} ms", s.label, s.client.rtt_ms);
+    crate::settings::tab_bar(c, 2, &right);
+    let phone = crate::mobile::active();
+    let (top, bottom) = if phone { (54.0, 428.0) } else { (52.0, 418.0) };
+    let lx = crate::mobile::pick(24.0, 0.0);
+    let lw = if phone {
+        (w * 0.56).round()
+    } else {
+        ((w - 64.0) * 0.6).max(300.0)
+    };
+    let rx = lx + lw + crate::mobile::pick(16.0, 10.0);
+    // On a phone the friends' tab keeps its strip of the right edge.
+    let rw = w - crate::mobile::pick(24.0, crate::social::TAB_ROOM) - rx;
+    let host = s.is_host() && !s.in_match;
+
+    // The map.
+    let map_h = if phone { 102.0 } else { 184.0 };
+    let (ix, iw) = (lx + 14.0, lw - 28.0);
+    let difficulty_menu = s
+        .difficulty_menu
+        .zip(shown.as_ref())
+        .filter(|(_, preview)| preview.difficulties.len() > 1)
+        .map(|(menu, preview)| (menu, preview.difficulties.clone(), preview.playing));
+    draw_map_card(
+        c,
+        s,
+        [lx, top, lw, map_h],
+        MapCard::Lobby { have_map },
+        s.map.as_ref(),
+        download.as_ref(),
+        shown,
+    );
 
     // The players, in two columns.
     let py = top + map_h + 8.0;
@@ -2918,16 +2978,15 @@ pub fn draw_lobby(
             );
         }
     }
-    if let Some(menu) = s.difficulty_menu
-        && freestyle_choices.len() > 1
-    {
+    if let Some((menu, choices, playing)) = difficulty_menu {
+        let t0 = if phone { top } else { top + BANNER_H - 50.0 };
         draw_difficulty_menu(
             c,
             [ix, t0 + 39.5, iw],
             bottom,
             phone,
-            &freestyle_choices,
-            freestyle_playing,
+            &choices,
+            Some(playing),
             menu,
         );
     }

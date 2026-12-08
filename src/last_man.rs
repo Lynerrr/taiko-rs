@@ -502,7 +502,9 @@ pub(crate) struct Session {
     pub playing: Option<u8>,
     last_sent: Option<Instant>,
     pending: Option<Report>,
+    round_map: Option<net::MapInfo>,
     next_map: Option<net::MapInfo>,
+    next_entry: Option<usize>,
     sequence: u32,
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
@@ -535,16 +537,51 @@ pub(crate) fn fraction(hp: u16) -> f64 {
 }
 
 impl Session {
-    fn prepare(&mut self, round: u8, next_map: Option<net::MapInfo>) {
+    fn prepare(
+        &mut self,
+        round: u8,
+        map: net::MapInfo,
+        next_map: Option<net::MapInfo>,
+        library: &[crate::library::Entry],
+    ) {
         self.playing = Some(round);
         self.last_sent = None;
         self.pending = None;
+        self.round_map = Some(map);
         self.next_map = next_map;
+        self.find_next_map(library);
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
         self.lives_seen = None;
         self.life_lost = None;
+    }
+
+    pub(crate) fn find_next_map(&mut self, library: &[crate::library::Entry]) {
+        self.next_entry = self
+            .next_map
+            .as_ref()
+            .and_then(|map| crate::library::find_map(library, map));
+    }
+
+    pub(crate) fn lobby_map<'a>(
+        &'a self,
+        room: &'a multiplayer::Session,
+    ) -> Option<(&'a net::MapInfo, Option<usize>)> {
+        if self.snapshot.finished {
+            return None;
+        }
+        if self.playing.is_none()
+            && let Some(next) = &self.next_map
+            && room
+                .map
+                .as_ref()
+                .zip(self.round_map.as_ref())
+                .is_none_or(|(room, previous)| room.hash == previous.hash)
+        {
+            return Some((next, self.next_entry));
+        }
+        room.map.as_ref().map(|map| (map, room.map_entry))
     }
 
     pub fn cycle_overlay(&mut self) -> &'static str {
@@ -722,6 +759,76 @@ impl Session {
 }
 
 impl State {
+    pub(crate) fn last_man_preview_map(&self) -> Option<(&net::MapInfo, Option<usize>)> {
+        let room = self.mp.as_ref()?;
+        let event = room.last_man.as_ref()?;
+        if let Some(wait) = self.scene.screen_as::<MpWait>()
+            && let Some(map) = event.round_map.as_ref()
+        {
+            return Some((map, (!wait.gone).then_some(wait.entry)));
+        }
+        event.lobby_map(room)
+    }
+
+    pub(crate) fn draw_last_man_map(
+        &mut self,
+        c: &mut Canvas,
+        [x, y, w]: [f32; 3],
+        waiting: Option<&MpWait>,
+    ) {
+        let Some(room) = self.mp.as_ref() else { return };
+        let Some(event) = room.last_man.as_ref() else {
+            return;
+        };
+        let selected = if let Some(wait) = waiting {
+            event
+                .round_map
+                .as_ref()
+                .map(|map| (map, (!wait.gone).then_some(wait.entry)))
+        } else {
+            event.lobby_map(room)
+        };
+        let Some((map, entry)) = selected else { return };
+        let notes = entry
+            .and_then(|entry| self.preview.loaded_stats_for(entry))
+            .map(|stats| stats.dons + stats.kats);
+        let mut stats = entry.and_then(|entry| self.map_stats(entry));
+        if let (Some(st), Some(remote)) = (&mut stats, &map.stats) {
+            if st.stars < 0.0 {
+                st.stars = remote.stars;
+            }
+            if st.bpm <= 0.0 {
+                st.bpm = remote.bpm;
+            }
+            if st.length_ms < 0.0 {
+                st.length_ms = remote.length_ms;
+            }
+        }
+        let shown = entry.and_then(|index| {
+            self.library
+                .get(index)
+                .map(|entry| multiplayer::LobbyPreview {
+                    entry,
+                    playing: index,
+                    preview: &mut self.preview,
+                    scroll_speed: self.cfg.scroll_speed,
+                    difficulties: Vec::new(),
+                    own: Some((map.version.clone(), stats.or_else(|| map.stats.clone()))),
+                })
+        });
+        let download = crate::download::map_download(&self.downloads, map)
+            .map(|done| (crate::download::download_text(done), done));
+        multiplayer::draw_map_card(
+            c,
+            room,
+            [x, y, w, multiplayer::EVENT_MAP_CARD_HEIGHT],
+            multiplayer::MapCard::Event { notes },
+            Some(map),
+            download.as_ref(),
+            shown,
+        );
+    }
+
     pub(crate) fn last_man_prepare(
         &mut self,
         round: u8,
@@ -736,7 +843,7 @@ impl State {
         if rules.combo_step == 0 || rules.lives == 0 || round < event.snapshot.round {
             return;
         }
-        event.prepare(round, next_map);
+        event.prepare(round, map.clone(), next_map, &self.library);
         event.snapshot.twist = twist;
         self.prepare_room_map(map, Some((round, rules)));
     }
@@ -750,7 +857,7 @@ impl State {
             if let Some(map) = room
                 .last_man
                 .as_mut()
-                .and_then(|event| event.next_map.take())
+                .and_then(|event| event.next_map.clone())
                 && map.set_id.is_some()
                 && crate::library::find_map(&self.library, &map).is_none()
                 && crate::download::map_download(&self.downloads, &map).is_none()
@@ -773,7 +880,6 @@ impl State {
         }
         event.playing = None;
         event.pending = None;
-        event.next_map = None;
         if self.scene.screen_is::<MpWait>() || self.scene.screen_is::<crate::MpPlay>() {
             self.stop_audio();
             self.clear_pending_play();
@@ -1415,7 +1521,7 @@ pub(crate) fn draw_waiting(
     let card_w = (c.width - 48.0).clamp(280.0, 420.0);
     let card_h = 200.0;
     let card_x = (c.width - card_w) / 2.0;
-    let card_y = 92.0;
+    let card_y = 50.0 + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
 
     style::panel(c, card_x, card_y, card_w, card_h);
 
@@ -1460,17 +1566,6 @@ pub(crate) fn draw_waiting(
     }
 
     style::rule(c, card_x + 14.0, card_y + 38.0, card_w - 28.0);
-
-    // Map label.
-    if let Some(m) = &room.map {
-        c.text_centered(
-            c.width / 2.0,
-            card_y + 52.0,
-            9.5,
-            rgba(style::ink::SECONDARY, 1.0),
-            &Canvas::fit(9.5, card_w - 32.0, &m.label()),
-        );
-    }
 
     // Countdown or loading status.
     let (big, size, col, split) = match start {
@@ -1768,7 +1863,7 @@ pub(crate) fn draw_lobby(
     room: &multiplayer::Session,
     event: &Session,
     staff: bool,
-    downloading: Option<(String, Option<f32>)>,
+    downloading: bool,
     ghosts: bool,
     now: Instant,
 ) {
@@ -1787,8 +1882,13 @@ pub(crate) fn draw_lobby(
         }
     });
 
-    let top = 46.0;
-    let total_h = 336.0;
+    let top = 46.0
+        + if event.lobby_map(room).is_some() {
+            multiplayer::EVENT_MAP_CARD_HEIGHT + 8.0
+        } else {
+            0.0
+        };
+    let total_h = 382.0 - top;
     let vote_h = if show_vote { 48.0 } else { 0.0 };
     let board_h = if show_vote {
         total_h - vote_h - 6.0
@@ -1819,53 +1919,6 @@ pub(crate) fn draw_lobby(
 
     multiplayer::draw_room_chat(c, room, [24.0 + board_w, top, sidebar, total_h]);
 
-    // Map / download bar cleanly docked below the board & chat.
-    let strip_y = top + total_h + 6.0;
-    let strip_h = 24.0;
-    if let Some((ref status, progress)) = downloading {
-        style::surface(
-            c,
-            [12.0, strip_y, w - 24.0, strip_h],
-            style::radius::CONTROL,
-            style::Surface::Raised,
-        );
-        c.text(
-            20.0,
-            strip_y + 4.0,
-            6.5,
-            rgba(style::ink::SECONDARY, 1.0),
-            &Canvas::fit(6.5, w - 44.0, status),
-        );
-        multiplayer::draw_fetch_bar(c, 20.0, strip_y + 14.0, (w - 44.0).min(280.0), progress);
-    } else if let Some(map) = &room.map
-        && !event.snapshot.finished
-    {
-        style::surface(
-            c,
-            [12.0, strip_y, w - 24.0, strip_h],
-            style::radius::CONTROL,
-            style::Surface::Raised,
-        );
-        let rate_str = format!("{:.2}x", map.rate);
-        let rate_w = Canvas::text_width(7.0, &rate_str) + 12.0;
-        let label = format!("{} - {} [{}]", map.artist, map.title, map.version);
-        c.text(
-            20.0,
-            strip_y + 8.0,
-            7.5,
-            rgba(style::ink::PRIMARY, 0.92),
-            &Canvas::fit(7.5, w - 52.0 - rate_w, &label),
-        );
-        draw_status_pill(
-            c,
-            w - 20.0 - rate_w,
-            strip_y + 4.5,
-            &rate_str,
-            OPEN_COLOUR,
-            None,
-        );
-    }
-
     let leave = (tr!("Leave  (Esc)"), Hit::Key(crate::KeyCode::Escape), false);
     let btn_y = 420.0;
     let alive = event
@@ -1883,57 +1936,28 @@ pub(crate) fn draw_lobby(
             &load_time_text(left),
         );
     }
+    let mut buttons = Vec::new();
     if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
-        c.button_row(
-            btn_y,
-            &[
-                (
-                    tr!("Start event  (Enter)"),
-                    Hit::Key(crate::KeyCode::Enter),
-                    true,
-                ),
-                leave,
-            ],
-        );
-    } else if load_left.is_some() && room.map.is_some() && downloading.is_none() {
-        c.button_row(
-            btn_y,
-            &[
-                (
-                    tr!("Retry download  (D)"),
-                    Hit::Key(crate::KeyCode::KeyD),
-                    true,
-                ),
-                leave,
-            ],
-        );
-    } else if can_watch(room, event) {
-        if room.have_map {
-            c.button_row(
-                btn_y,
-                &[
-                    (tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true),
-                    leave,
-                ],
-            );
-        } else if room.map.is_some() && downloading.is_none() {
-            c.button_row(
-                btn_y,
-                &[
-                    (
-                        tr!("Download map  (D)"),
-                        Hit::Key(crate::KeyCode::KeyD),
-                        false,
-                    ),
-                    leave,
-                ],
-            );
-        } else {
-            c.button_row(btn_y, &[leave]);
-        }
-    } else {
-        c.button_row(btn_y, &[leave]);
+        buttons.push((
+            tr!("Start event  (Enter)"),
+            Hit::Key(crate::KeyCode::Enter),
+            true,
+        ));
+    } else if can_watch(room, event) && room.have_map {
+        buttons.push((tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true));
     }
+    if let Some((_, None)) = event.lobby_map(room)
+        && !downloading
+    {
+        let label = if load_left.is_some() {
+            tr!("Retry download  (D)")
+        } else {
+            tr!("Download map  (D)")
+        };
+        buttons.push((label, Hit::Key(crate::KeyCode::KeyD), buttons.is_empty()));
+    }
+    buttons.push(leave);
+    c.button_row(btn_y, &buttons);
 }
 
 /// The ghost's line under the board's title, and whether alive rows take a strike.
