@@ -2479,9 +2479,19 @@ impl Client {
     }
 
     /// Local instant corresponding to a server timestamp.
+    /// A server time from before this connection (a round a late spectator joins) maps to an
+    /// instant before it.
     pub fn local_instant(&self, server_ms: f64) -> Instant {
-        let local_ms = (server_ms - self.offset).max(0.0);
-        self.epoch + Duration::from_secs_f64(local_ms / 1000.0)
+        let local_ms = server_ms - self.offset;
+        if !local_ms.is_finite() {
+            return self.epoch;
+        }
+        let span = Duration::from_secs_f64(local_ms.abs() / 1000.0);
+        if local_ms >= 0.0 {
+            self.epoch + span
+        } else {
+            self.epoch.checked_sub(span).unwrap_or(self.epoch)
+        }
     }
 }
 
