@@ -18,6 +18,7 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(220);
 const REJOIN_FOR: Duration = Duration::from_secs(30);
 const REJOIN_RETRY: Duration = Duration::from_secs(2);
 const HIT_TIME: Duration = Duration::from_millis(1100);
+const LIFE_LOST_TIME: Duration = Duration::from_millis(2200);
 const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
 
 const RED: u32 = 0xff5575;
@@ -514,6 +515,9 @@ pub(crate) struct Session {
     /// `load_until`, when loading ends on this game's clock.
     load_pending: Option<Duration>,
     load_until: Option<Instant>,
+    /// The local player's lives at the last frame, and when one was last lost.
+    lives_seen: Option<u8>,
+    life_lost: Option<Instant>,
 }
 
 struct HitCue {
@@ -536,6 +540,8 @@ impl Session {
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
+        self.lives_seen = None;
+        self.life_lost = None;
     }
 
     pub fn cycle_overlay(&mut self) -> &'static str {
@@ -566,6 +572,12 @@ impl Session {
         local_id: Option<u32>,
         local_health: Option<(u16, u8)>,
     ) {
+        if let Some((_, lives)) = local_health {
+            if self.lives_seen.is_some_and(|seen| lives < seen) {
+                self.life_lost = Some(render::frame_now());
+            }
+            self.lives_seen = Some(lives);
+        }
         let animate = render::animations();
         let fast = 1.0 - (-dt_ms / 60.0).exp();
         let slow = 1.0 - (-dt_ms / 340.0).exp();
@@ -655,6 +667,13 @@ impl Session {
     pub(crate) fn load_left(&self, now: Instant) -> Option<Duration> {
         self.load_until
             .map(|until| until.saturating_duration_since(now))
+    }
+
+    /// The lives left while a life just lost is called out.
+    fn life_lost(&self, now: Instant, local_health: Option<(u16, u8)>) -> Option<u8> {
+        let at = self.life_lost?;
+        let (_, lives) = local_health?;
+        (now.saturating_duration_since(at) < LIFE_LOST_TIME).then_some(lives)
     }
 
     fn cue(&self, now: Instant) -> Option<&HitCue> {
@@ -957,7 +976,9 @@ impl State {
     }
 }
 
-fn hit_cue_text(snapshot: &Snapshot, hit: &HitCue) -> (String, u32) {
+/// The sidebar header's callout: who hit whom, and the damage, which keeps its place at the
+/// right however long the name.
+fn draw_hit_cue(c: &mut Canvas, snapshot: &Snapshot, hit: &HitCue, [x, y, w]: [f32; 3]) {
     let name = snapshot
         .players
         .iter()
@@ -965,12 +986,31 @@ fn hit_cue_text(snapshot: &Snapshot, hit: &HitCue) -> (String, u32) {
         .map_or("player", |p| p.name.as_str());
     let percent = fraction(hit.amount) * 100.0;
     let text = if hit.incoming {
-        format!("Hit by {name}  -{percent:.0}%")
+        tr!("Hit by {name}"; name)
     } else {
-        format!("Hit {name}  -{percent:.0}%")
+        tr!("Hit {name}"; name)
     };
     let ink = if hit.incoming { RED } else { OPEN_COLOUR };
-    (text, ink)
+    let amount = format!("-{percent:.0}%");
+    let amount_w = Canvas::text_width(7.0, &amount);
+    c.text_right(x + w, y, 7.0, rgba(ink, 0.98), &amount);
+    c.text(
+        x,
+        y,
+        7.0,
+        rgba(ink, 0.98),
+        &Canvas::fit(7.0, (w - amount_w - 6.0).max(16.0), &text),
+    );
+}
+
+/// The callout for a life just lost, in place of the header while `LIFE_LOST_TIME` lasts.
+fn draw_life_lost(c: &mut Canvas, lives: u8, [x, y, w]: [f32; 3]) {
+    let text = if lives == 0 {
+        tr!("Last life lost: you're out").to_string()
+    } else {
+        tr!("Life lost: {lives} left"; lives)
+    };
+    c.text(x, y, 7.0, rgba(RED, 1.0), &Canvas::fit(7.0, w, &text));
 }
 
 fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
@@ -983,22 +1023,38 @@ fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
     (alive, total)
 }
 
+/// Who the local player's strikes hit, as the room picks: the nearest player above by HP (ties:
+/// the lower id ranks higher), else the nearest below, passing over the out and the shielded.
+fn strike_target(players: &[Standing], local_id: u32, local_hp: Option<u16>) -> Option<u32> {
+    let rank = |p: &Standing| (p.hp, std::cmp::Reverse(p.id));
+    let me = players.iter().find(|p| p.id == local_id)?;
+    let own = (local_hp.unwrap_or(me.hp), std::cmp::Reverse(local_id));
+    let targets = || {
+        players
+            .iter()
+            .filter(|p| p.id != local_id && p.eliminated.is_none() && p.lives > 0 && !p.shielded)
+            .map(|p| (rank(p), p.id))
+    };
+    let above = targets().filter(|(key, _)| *key > own).min();
+    let below = targets().filter(|(key, _)| *key < own).max();
+    above.or(below).map(|(_, id)| id)
+}
+
 /// Focused neighborhood around `local_id` for the in-game overlay: up to 5 players (2 above,
-/// self, 2 below) plus the index of the alive target directly above the local player.
+/// self, 2 below) plus the index of the player the local player's strikes hit.
 fn play_neighborhood(
     players: &[Standing],
     local_id: Option<u32>,
+    local_hp: Option<u16>,
 ) -> (std::ops::Range<usize>, Option<usize>) {
     let n = players.len();
     if n == 0 {
         return (0..0, None);
     }
     let me_idx = local_id.and_then(|id| players.iter().position(|p| p.id == id));
-    let target_idx = me_idx.and_then(|idx| {
-        (0..idx)
-            .rev()
-            .find(|&i| players[i].eliminated.is_none() && players[i].lives > 0)
-    });
+    let target_idx = local_id
+        .and_then(|id| strike_target(players, id, local_hp))
+        .and_then(|target| players.iter().position(|p| p.id == target));
     let max_rows = 5;
     if n <= max_rows {
         return (0..n, target_idx);
@@ -1032,15 +1088,10 @@ pub(crate) fn draw_play(
             rgba(style::tone::EDGE, 0.42),
             1.0,
         );
-        if let Some(hit) = event.cue(now) {
-            let (text, ink) = hit_cue_text(snapshot, hit);
-            c.text(
-                x + 7.0,
-                y + 7.0,
-                7.0,
-                rgba(ink, 0.95),
-                &Canvas::fit(7.0, width - 14.0, &text),
-            );
+        if let Some(lives) = event.life_lost(now, local_health) {
+            draw_life_lost(c, lives, [x + 7.0, y + 7.0, width - 14.0]);
+        } else if let Some(hit) = event.cue(now) {
+            draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 7.0, width - 14.0]);
         } else {
             let left = format!(
                 "R{}/{}  ·  {alive}/{total}",
@@ -1061,7 +1112,8 @@ pub(crate) fn draw_play(
         return;
     }
 
-    let (range, target_idx) = play_neighborhood(&snapshot.players, local_id);
+    let (range, target_idx) =
+        play_neighborhood(&snapshot.players, local_id, local_health.map(|(hp, _)| hp));
     let row_count = range.len().max(1);
     let has_minimap = snapshot.players.len() > 5;
     let row_h = 17.0;
@@ -1079,15 +1131,10 @@ pub(crate) fn draw_play(
     );
 
     // Header: round + alive count + twist badge (or active hit callout).
-    if let Some(hit) = event.cue(now) {
-        let (text, ink) = hit_cue_text(snapshot, hit);
-        c.text(
-            x + 7.0,
-            y + 6.0,
-            7.0,
-            rgba(ink, 0.98),
-            &Canvas::fit(7.0, width - 14.0, &text),
-        );
+    if let Some(lives) = event.life_lost(now, local_health) {
+        draw_life_lost(c, lives, [x + 7.0, y + 6.0, width - 14.0]);
+    } else if let Some(hit) = event.cue(now) {
+        draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 6.0, width - 14.0]);
     } else {
         let round_str = format!("R{}/{}", snapshot.round, snapshot.rounds);
         c.text(x + 7.0, y + 6.0, 7.0, rgba(OPEN_COLOUR, 0.92), &round_str);
@@ -1555,14 +1602,7 @@ pub(crate) fn draw_spectate_bar(
     cx += draw_status_pill(c, cx, py, &alive_str, GREEN, None) + 8.0;
 
     if let Some(hit) = event.cue(now) {
-        let (text, ink) = hit_cue_text(snapshot, hit);
-        c.text(
-            cx,
-            y + 11.5,
-            7.0,
-            rgba(ink, 1.0),
-            &Canvas::fit(7.0, 150.0, &text),
-        );
+        draw_hit_cue(c, snapshot, hit, [cx, y + 11.5, 150.0]);
     } else if can_strike && let Some(target_id) = watched_id {
         let label = "STRIKE  (S)";
         let bw = Canvas::text_width(7.0, label) + 26.0;
@@ -2003,14 +2043,7 @@ fn draw_board(
     // Sub-header line (hit cue, schedule minimum, or ghost hint).
     let sub_y = y + 29.0;
     if let Some(hit) = event.cue(now) {
-        let (text, ink) = hit_cue_text(snapshot, hit);
-        c.text(
-            x + 12.0,
-            sub_y,
-            7.0,
-            rgba(ink, 1.0),
-            &Canvas::fit(7.0, width - 24.0, &text),
-        );
+        draw_hit_cue(c, snapshot, hit, [x + 12.0, sub_y, width - 24.0]);
     } else if !snapshot.started {
         c.text(
             x + 12.0,
@@ -2579,7 +2612,11 @@ mod tests {
         let mk = |id: u32, eliminated: Option<u8>| Standing {
             id,
             name: format!("P{id}"),
-            hp: 8000,
+            hp: if eliminated.is_some() {
+                0
+            } else {
+                9000 - id as u16 * 100
+            },
             lives: if eliminated.is_some() { 0 } else { 3 },
             accuracy: 9500,
             eliminated,
@@ -2598,14 +2635,46 @@ mod tests {
             mk(7, None),
         ];
         // Local player is P3 (index 2): P2 is eliminated, so target above is P1 (index 0).
-        let (range, target) = play_neighborhood(&players, Some(3));
+        let (range, target) = play_neighborhood(&players, Some(3), None);
         assert_eq!(range, 0..5);
         assert_eq!(target, Some(0));
 
         // Local player is P6 (index 5): window shifts to 2..7, target above is P5 (index 4).
-        let (range, target) = play_neighborhood(&players, Some(6));
+        let (range, target) = play_neighborhood(&players, Some(6), None);
         assert_eq!(range, 2..7);
         assert_eq!(target, Some(4));
+    }
+
+    #[test]
+    fn the_strike_target_is_the_rooms_nearest_above_by_hp_past_the_shielded() {
+        let mk = |id: u32, hp: u16, shielded: bool| Standing {
+            id,
+            name: format!("P{id}"),
+            hp,
+            lives: 3,
+            accuracy: 9500,
+            eliminated: None,
+            done: false,
+            struck: false,
+            shielded,
+            curse: None,
+        };
+        // Listed out of HP order, as a join order would put them.
+        let players = vec![
+            mk(1, 4_000, false),
+            mk(2, 9_000, false),
+            mk(3, 6_000, false),
+            mk(4, 6_000, false),
+            mk(5, 7_000, true),
+        ];
+        // Tied with P3 at 6000: the lower id ranks higher, so P3 is above P4.
+        assert_eq!(strike_target(&players, 4, None), Some(3));
+        // P5 above P3 is shielded: the strike goes on to P2.
+        assert_eq!(strike_target(&players, 3, None), Some(2));
+        // Our own fresher HP counts: at 9500 nobody is above, so the nearest below.
+        assert_eq!(strike_target(&players, 1, Some(9_500)), Some(2));
+        // The top player strikes down.
+        assert_eq!(strike_target(&players, 2, None), Some(3));
     }
 
     #[test]

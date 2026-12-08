@@ -1484,3 +1484,7 @@
 "WEEKLY EVENT" = "ЕЖЕНЕДЕЛЬНОЕ СОБЫТИЕ"
 "JOIN >" = "ВОЙТИ >"
 "VIEW >" = "СМОТРЕТЬ >"
+"Hit by {name}" = "Удар от {name}"
+"Hit {name}" = "Удар по {name}"
+"Last life lost: you're out" = "Последняя жизнь потеряна: вы выбыли"
+"Life lost: {lives} left" = "Жизнь потеряна: осталось {lives}"

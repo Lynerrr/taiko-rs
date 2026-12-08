@@ -867,7 +867,8 @@ impl Play {
                 let alpha = (1.0 - progress).clamp(0.0, 1.0);
                 let dy = -progress * 8.0;
                 let label = format!("-{pct}%");
-                c.text(width + 6.0, dy, 7.5, rgba(0xff5575, alpha), &label);
+                // Left of the bar: the bar ends at the screen's right edge.
+                c.text_right(-5.0, dy, 7.5, rgba(0xff5575, alpha), &label);
             }
         } else if self.view.event_hp_flash > 0.0 {
             let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);

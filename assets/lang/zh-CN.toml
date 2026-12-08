@@ -3249,3 +3249,7 @@
 "WEEKLY EVENT" = "每周活动"
 "JOIN >" = "加入 >"
 "VIEW >" = "查看 >"
+"Hit by {name}" = "被 {name} 攻击"
+"Hit {name}" = "攻击 {name}"
+"Last life lost: you're out" = "失去最后一条命: 你出局了"
+"Life lost: {lives} left" = "失去一条命: 剩余 {lives}"

@@ -5997,6 +5997,8 @@ fn the_last_man_hit_drains_hp_and_a_miss_spends_a_life_without_restarting() {
             .and_then(Game::event_health)
             .is_some_and(|hp| hp.losses == 1)
     }));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("Life lost: 2 left"), "{shown}");
     let g = harness::game(&s).unwrap();
     assert_eq!(g.hp(), 0.5);
     assert_eq!(g.event_health().unwrap().lives, 2);
@@ -6287,7 +6289,9 @@ fn the_last_man_hit_takes_and_shows_the_amount_the_server_sent() {
     assert!(wait_for(&mut s, &mut now, |s| {
         harness::game(s).is_some_and(|g| (g.hp() - 0.97).abs() < 1e-8)
     }));
-    assert!(shows(&frame(&mut s, now), "Hit by Maeko  -3%"));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Hit by Maeko"));
+    assert!(shows(&c, "-3%"));
 }
 
 #[test]
@@ -6481,4 +6485,119 @@ fn a_contestant_still_without_the_map_sees_the_load_clock_and_a_retry() {
             .and_then(|mp| mp.last_man.as_ref())
             .is_some_and(|event| event.load_left(Instant::now()).is_none())
     }));
+}
+
+/// `count` contestants with long names, Rin (us, id 2) among them.
+fn crowd_snapshot(count: u32, started: bool, finished: bool) -> taiko_proto::last_man::Snapshot {
+    use taiko_proto::last_man::{Snapshot, Standing};
+
+    Snapshot {
+        round: if started { 6 } else { 0 },
+        rounds: 10,
+        started,
+        finished,
+        players: (1..=count)
+            .map(|id| {
+                let out = started && id > count / 2;
+                Standing {
+                    id,
+                    name: if id == 2 {
+                        "Rin".into()
+                    } else {
+                        format!("DrumMasterTheGreat{id:02}")
+                    },
+                    hp: if out { 0 } else { 10_000 - id as u16 * 150 },
+                    lives: if out { 0 } else { 3 - (id % 3) as u8 },
+                    eliminated: out.then_some((id % 5) as u8 + 1),
+                    accuracy: 9_990 - id as u16 * 17,
+                    done: finished,
+                    struck: false,
+                    shielded: false,
+                    curse: None,
+                }
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Saves `c` as `name`-`width`.png under `TAIKO_LAYOUT_SHOTS` and returns what the layout
+/// audit finds wrong with it.
+fn reviewed(c: &Canvas, name: &str, width: f32) -> Vec<String> {
+    if let Some(dir) = std::env::var_os("TAIKO_LAYOUT_SHOTS") {
+        let (w, h, rgb) = crate::debug::rasterize(c, 2.0);
+        let path = std::path::Path::new(&dir).join(format!("{name}-{width:.0}.png"));
+        crate::debug::write_png(&path, w, h, &rgb).unwrap();
+    }
+    crate::debug::layout_problems(c)
+        .into_iter()
+        .map(|p| format!("[{name} @{width:.0}] {p}"))
+        .collect()
+}
+
+fn event_of(s: &State) -> &last_man::Session {
+    s.mp.as_ref().unwrap().last_man.as_ref().unwrap()
+}
+
+#[test]
+fn the_last_man_screens_fit_every_width_with_a_full_field() {
+    let mut problems = Vec::new();
+
+    // The event lobby before the start, 30 players, the map loaded by some.
+    let (mut s, mut now, room) = ghost_lobby(true);
+    room.send(&ServerMsg::LastManState(crowd_snapshot(30, false, false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .players
+        .len()
+        == 30));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-lobby", width));
+    }
+
+    // A ghost's lobby mid-event: strikes and the twist vote.
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-ghost", width));
+    }
+
+    // The final standings of a full field.
+    room.send(&ServerMsg::LastManState(crowd_snapshot(30, true, true)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(
+            &frame_on(&mut s, now, width),
+            "lm-standings",
+            width,
+        ));
+    }
+
+    // Playing, hit by a player with a long name.
+    let songs = Songs::new("last-man-review", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    let mut crowd = crowd_snapshot(30, true, false);
+    crowd.players[0].name = "AnExtremelyLongPlayerName".into();
+    room.send(&ServerMsg::LastManState(crowd));
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 800,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.hp() < 1.0)
+    }));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-play", width));
+    }
+
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

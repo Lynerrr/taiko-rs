@@ -1484,3 +1484,7 @@
 "WEEKLY EVENT" = "週間イベント"
 "JOIN >" = "参加 >"
 "VIEW >" = "見る >"
+"Hit by {name}" = "{name} の攻撃"
+"Hit {name}" = "{name} に攻撃"
+"Last life lost: you're out" = "最後のライフを失った: 脱落"
+"Life lost: {lives} left" = "ライフを失った: 残り {lives}"
