@@ -2169,7 +2169,11 @@ fn draw_board(
             &Canvas::fit(
                 7.0,
                 width - 24.0,
-                tr!("Saturday 15:00 UTC · alone, it's a solo run"),
+                if snapshot.players.len() > 1 {
+                    tr!("Saturday 15:00 UTC")
+                } else {
+                    tr!("Saturday 15:00 UTC · alone: a solo run, no winner")
+                },
             ),
         );
     } else if let Some(hint) = ghost.hint {

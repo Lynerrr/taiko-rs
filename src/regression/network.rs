@@ -6006,10 +6006,10 @@ fn the_last_man_lobby_says_a_lone_player_plays_a_solo_run_in_each_language() {
     s.scene = Lobby::scene();
 
     for (language, minimum) in [
-        (Lang::En, "alone, it's a solo run"),
-        (Lang::Ru, "в одиночку — соло-забег"),
-        (Lang::Ja, "1人ならソロラン"),
-        (Lang::ZhCn, "一人也可单人挑战"),
+        (Lang::En, "alone: a solo run, no winner"),
+        (Lang::Ru, "в одиночку: соло-забег без победителя"),
+        (Lang::Ja, "1人ならソロラン（勝者なし）"),
+        (Lang::ZhCn, "一人则为单人挑战，不设胜者"),
     ] {
         s.cfg.language = language;
         let canvas = frame(&mut s, Instant::now());
@@ -6019,6 +6019,15 @@ fn the_last_man_lobby_says_a_lone_player_plays_a_solo_run_in_each_language() {
             language.code()
         );
     }
+
+    s.cfg.language = Lang::En;
+    let mut forming = last_man_snapshot(false);
+    forming.started = false;
+    forming.finished = false;
+    s.mp.as_mut().unwrap().last_man.as_mut().unwrap().snapshot = forming;
+    let text = screen(&frame(&mut s, Instant::now()), &[]);
+    assert!(text.contains("Saturday 15:00 UTC"), "{text}");
+    assert!(!text.contains("solo run"), "{text}");
 }
 
 #[test]
