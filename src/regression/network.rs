@@ -6438,3 +6438,47 @@ fn last_man_state_reads_shields_curses_the_duel_and_the_load_clock_and_older_sta
     let sent = serde_json::to_value(&older).unwrap();
     assert!(sent.get("duel").is_none() && sent["players"][0].get("curse").is_none());
 }
+
+#[test]
+fn a_contestant_still_without_the_map_sees_the_load_clock_and_a_retry() {
+    let songs = Songs::new("last-man-retry", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    let missing = map_info();
+    s.auto_fetched = Some(missing.hash);
+    room.send(&ServerMsg::Welcome { id: 2 });
+    room.send(&room_msg(Some(missing), true));
+    room.send(&ServerMsg::LastManState(taiko_proto::last_man::Snapshot {
+        load_left_ms: Some(60_000),
+        ..last_man_snapshot(false)
+    }));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.last_man.as_ref())
+            .is_some_and(|event| event.load_left(Instant::now()).is_some())
+    }));
+    let canvas = frame(&mut s, now);
+    let shown = screen(&canvas, &[]);
+    assert!(shown.contains("s left to load the map"), "{shown}");
+    assert!(shown.contains("Retry download  (D)"), "{shown}");
+
+    press(&mut s, KeyCode::KeyD, now);
+    assert!(
+        s.lobby_download_status().is_some() || !s.downloads.is_empty(),
+        "D downloads the map again"
+    );
+
+    room.send(&ServerMsg::LastManState(last_man_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.last_man.as_ref())
+            .is_some_and(|event| event.load_left(Instant::now()).is_none())
+    }));
+}

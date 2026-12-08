@@ -498,6 +498,10 @@ pub(crate) struct Session {
     visual_hp: HashMap<u32, (f32, f32)>,
     /// When the local player became a ghost during an active event.
     ghost_since: Option<Instant>,
+    /// The chart's load time left as the last state said, until `anchor_clock` turns it into
+    /// `load_until`, when loading ends on this game's clock.
+    load_pending: Option<Duration>,
+    load_until: Option<Instant>,
 }
 
 struct HitCue {
@@ -629,6 +633,18 @@ impl Session {
         }
     }
 
+    /// Puts the load time a state brought on the frame clock.
+    pub fn anchor_clock(&mut self, now: Instant) {
+        if let Some(left) = self.load_pending.take() {
+            self.load_until = Some(now + left);
+        }
+    }
+
+    pub(crate) fn load_left(&self, now: Instant) -> Option<Duration> {
+        self.load_until
+            .map(|until| until.saturating_duration_since(now))
+    }
+
     fn cue(&self, now: Instant) -> Option<&HitCue> {
         self.hit
             .as_ref()
@@ -739,6 +755,10 @@ impl State {
         };
         if snapshot.round < event.snapshot.round {
             return;
+        }
+        event.load_pending = snapshot.load_left_ms.map(Duration::from_millis);
+        if event.load_pending.is_none() {
+            event.load_until = None;
         }
         let was_ghost = event.ghost(room.client.id);
         let me = snapshot
@@ -1369,12 +1389,17 @@ pub(crate) fn draw_waiting(
             if render::animations() { 2.0 } else { 0.0 },
         ),
         None if loaded => (
-            "waiting for players...".into(),
+            tr!("waiting for players...").into(),
             12.0,
             style::ink::PRIMARY,
             0.0,
         ),
-        None => ("loading chart...".into(), 12.0, style::ink::SECONDARY, 0.0),
+        None => (
+            tr!("loading the map...").into(),
+            12.0,
+            style::ink::SECONDARY,
+            0.0,
+        ),
     };
     let text_w = Canvas::text_width(size, &big);
     style::glitch_text(
@@ -1386,6 +1411,17 @@ pub(crate) fn draw_waiting(
         &big,
         split,
     );
+    if start.is_none()
+        && let Some(left) = event.load_left(now)
+    {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + 134.0,
+            7.5,
+            rgba(style::ink::CAPTION, 1.0),
+            &load_time_text(left),
+        );
+    }
 
     // Subtitle / tip at the bottom of the card.
     if let Some(twist) = snapshot.twist {
@@ -1429,6 +1465,11 @@ pub(crate) fn draw_waiting(
             [strip_x + 10.0, strip_y + 7.0, strip_w - 20.0, 12.0],
         );
     }
+}
+
+fn load_time_text(left: Duration) -> String {
+    let seconds = left.as_secs();
+    tr!("{seconds}s left to load the map"; seconds)
 }
 
 /// Whether the local player can spectate the round currently in progress.
@@ -1659,15 +1700,42 @@ pub(crate) fn draw_lobby(
         );
     }
 
-    let leave = ("Leave  (Esc)", Hit::Key(crate::KeyCode::Escape), false);
+    let leave = (tr!("Leave  (Esc)"), Hit::Key(crate::KeyCode::Escape), false);
     let btn_y = 420.0;
+    let alive = event
+        .snapshot
+        .players
+        .iter()
+        .any(|p| Some(p.id) == me && p.eliminated.is_none());
+    let load_left = event.load_left(now).filter(|_| alive && !room.have_map);
+    if let Some(left) = load_left {
+        c.text_centered(
+            w / 2.0,
+            btn_y - 12.0,
+            7.0,
+            rgba(AMBER, 0.95),
+            &load_time_text(left),
+        );
+    }
     if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
         c.button_row(
             btn_y,
             &[
                 (
-                    "Start event  (Enter)",
+                    tr!("Start event  (Enter)"),
                     Hit::Key(crate::KeyCode::Enter),
+                    true,
+                ),
+                leave,
+            ],
+        );
+    } else if load_left.is_some() && room.map.is_some() && downloading.is_none() {
+        c.button_row(
+            btn_y,
+            &[
+                (
+                    tr!("Retry download  (D)"),
+                    Hit::Key(crate::KeyCode::KeyD),
                     true,
                 ),
                 leave,
@@ -1678,7 +1746,7 @@ pub(crate) fn draw_lobby(
             c.button_row(
                 btn_y,
                 &[
-                    ("Watch live  (W)", Hit::Key(crate::KeyCode::KeyW), true),
+                    (tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true),
                     leave,
                 ],
             );
@@ -1686,7 +1754,11 @@ pub(crate) fn draw_lobby(
             c.button_row(
                 btn_y,
                 &[
-                    ("Download map  (D)", Hit::Key(crate::KeyCode::KeyD), false),
+                    (
+                        tr!("Download map  (D)"),
+                        Hit::Key(crate::KeyCode::KeyD),
+                        false,
+                    ),
                     leave,
                 ],
             );

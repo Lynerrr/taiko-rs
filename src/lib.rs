@@ -13516,6 +13516,7 @@ impl State {
         }
         if let Some(s) = &mut self.mp {
             if let Some(event) = &mut s.last_man {
+                event.anchor_clock(now);
                 event.flush_report(&s.client, now);
             }
             let picking = self.picking_lobby_map && s.is_host() && !s.mapguessr && !s.in_match;
