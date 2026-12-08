@@ -27,7 +27,11 @@ impl Play {
         let t = self.game.time();
         let w = c.width;
         if let Some(text) = &self.view.banner {
+            // Between the fps counter and the score at the top right, centred when it fits.
+            let (left, right) = (64.0, w - 190.0);
+            let text = &Canvas::fit(9.0, (right - left).max(160.0) - 24.0, text);
             let tw = Canvas::text_width(9.0, text);
+            let bx = (w / 2.0 - tw / 2.0 - 12.0).min(right - tw - 24.0).max(left);
             // Defense has its lives panel up there: the banner goes under it.
             let by = if self.game.defense().is_some() {
                 90.0
@@ -35,14 +39,14 @@ impl Play {
                 14.0
             };
             c.round_rect(
-                [w / 2.0 - tw / 2.0 - 12.0, by],
+                [bx, by],
                 [tw + 24.0, 20.0],
                 10.0,
                 rgba(0x173049, 0.9),
                 rgba(0x4fb4ff, 1.0),
                 1.0,
             );
-            c.text_centered(w / 2.0, by + 5.5, 9.0, rgba(WHITE, 1.0), text);
+            c.text(bx + 12.0, by + 5.5, 9.0, rgba(WHITE, 1.0), text);
         }
 
         self.draw_defense(c, t, w);
@@ -867,7 +871,8 @@ impl Play {
                 let alpha = (1.0 - progress).clamp(0.0, 1.0);
                 let dy = -progress * 8.0;
                 let label = format!("-{pct}%");
-                c.text(width + 6.0, dy, 7.5, rgba(0xff5575, alpha), &label);
+                // Left of the bar: the bar ends at the screen's right edge.
+                c.text_right(-5.0, dy, 7.5, rgba(0xff5575, alpha), &label);
             }
         } else if self.view.event_hp_flash > 0.0 {
             let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);

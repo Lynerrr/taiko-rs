@@ -1399,6 +1399,8 @@ impl State {
             wanted_charts: wanted_charts::WantedChartsSync::default(),
             play_marks: false,
             last_man_ghosts: false,
+            last_man_rejoin: None,
+            last_man_open: None,
             play_mark: None,
             pp_prepared: Job::idle(),
             tja_lobby_files: false,

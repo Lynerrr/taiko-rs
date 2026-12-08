@@ -252,6 +252,7 @@ impl Screen for MpWait {
                     canvas,
                     s,
                     event,
+                    self.event.as_ref().map(|(_, rules)| rules),
                     self.start,
                     self.loaded.is_some(),
                     frame.now,

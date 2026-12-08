@@ -3103,7 +3103,7 @@ pub fn brand_with(c: &mut Canvas, logo: impl FnOnce(&mut Canvas, f32, f32, f32))
     let [x, y, size] = BRAND_LOGO;
     logo(c, x, y, size);
     // The name like the wordmark: letters alternating white and red, "-rs" red.
-    let mut tx = 54.0;
+    let mut tx = BRAND_NAME_X;
     for (i, ch) in "taiko.rs".chars().enumerate() {
         let s = ch.to_string();
         let col = match ch {
@@ -3115,6 +3115,13 @@ pub fn brand_with(c: &mut Canvas, logo: impl FnOnce(&mut Canvas, f32, f32, f32))
         tx += c.text(tx, 24.0, 16.0, rgba(col, 1.0), &s);
     }
     tx
+}
+
+const BRAND_NAME_X: f32 = 54.0;
+
+/// Where the logo and name `brand_with` draws end on the right.
+pub fn brand_end() -> f32 {
+    BRAND_NAME_X + Canvas::text_width(16.0, "taiko.rs")
 }
 
 /// The way back, as a button: what Esc does here.

@@ -13,7 +13,12 @@ use crate::style::{self, Icon};
 use crate::{Game, State, multiplayer, net};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(220);
+/// How long the game tries to join a running event again after its connection dropped: the
+/// room keeps a contestant's run as long.
+const REJOIN_FOR: Duration = Duration::from_secs(30);
+const REJOIN_RETRY: Duration = Duration::from_secs(2);
 const HIT_TIME: Duration = Duration::from_millis(1100);
+const LIFE_LOST_TIME: Duration = Duration::from_millis(2200);
 const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
 
 const RED: u32 = 0xff5575;
@@ -178,6 +183,8 @@ pub(crate) enum Countdown {
     Live,
     /// Rounds already underway: latecomers cannot join the roster.
     InProgress,
+    /// The start time has come but no open lobby has been seen yet.
+    Soon,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -202,8 +209,19 @@ pub(crate) fn countdown(unix: u64) -> Option<Countdown> {
     (left <= COUNTDOWN_LEAD).then_some(Countdown::Starts(left))
 }
 
+/// The main menu's card at `unix`: "lobby open" only once the game has seen an open Last Man
+/// lobby, whatever the clock says, and only inside the event's window.
+pub(crate) fn banner(unix: u64, lobby_open: bool) -> Option<Countdown> {
+    Some(match countdown(unix)? {
+        _ if lobby_open => Countdown::Live,
+        Countdown::Live => Countdown::Soon,
+        other => other,
+    })
+}
+
 pub(crate) fn countdown_text(countdown: Countdown) -> String {
     match countdown {
+        Countdown::Soon => tr!("The Last Man is starting soon").to_string(),
         Countdown::Live => tr!("The Last Man is on: join it from Multiplayer").to_string(),
         Countdown::InProgress => tr!("The Last Man is in progress").to_string(),
         Countdown::Starts(left) => {
@@ -227,17 +245,16 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
     let pulse = style::pulse();
     let kiai = style::kiai();
 
-    let badge = if live {
-        "LOBBY OPEN"
-    } else if in_progress {
-        "IN PROGRESS"
-    } else {
-        "WEEKLY EVENT"
+    let badge = match countdown {
+        Countdown::Live => tr!("LOBBY OPEN"),
+        Countdown::InProgress => tr!("IN PROGRESS"),
+        Countdown::Soon => tr!("STARTING SOON"),
+        Countdown::Starts(_) => tr!("WEEKLY EVENT"),
     };
     let action = if live {
-        "JOIN >"
+        tr!("JOIN >")
     } else if in_progress {
-        "VIEW >"
+        tr!("VIEW >")
     } else {
         "SAT 15:00 UTC"
     };
@@ -248,10 +265,13 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
         Canvas::text_width(badge_size, badge) + Canvas::text_width(badge_size, action) + 24.0;
     let icon_pad = 36.0;
     let right_pad = 14.0;
-    let width =
-        (text_w.max(top_w) + icon_pad + right_pad).clamp(224.0, (c.width - 300.0).max(224.0));
+    // Between the menu's logo and the window's right edge, centred when there's room.
+    let left = crate::settings::brand_end() + 12.0;
+    let right = c.width - 10.0;
+    let width = (text_w.max(top_w) + icon_pad + right_pad).clamp(224.0, (right - left).max(224.0));
     let height = 34.0;
-    let [x, y] = [(c.width - width) / 2.0, 18.0];
+    // Clear of the account buttons at the top right, which it can reach on a narrow window.
+    let [x, y] = [((c.width - width) / 2.0).max(left).min(right - width), 20.0];
     let hover = c.hovered(x, y, width, height);
 
     let accent = if live {
@@ -447,10 +467,26 @@ fn twist_name(twist: Twist) -> &'static str {
 
 fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
     match twist {
-        Twist::Hidden => (&ICON_HIDDEN, GHOST, "fade out"),
-        Twist::Sprint => (&ICON_SPRINT, AMBER, "speed up"),
-        Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, "tight OD"),
+        Twist::Hidden => (&ICON_HIDDEN, GHOST, tr!("fade out")),
+        Twist::Sprint => (&ICON_SPRINT, AMBER, tr!("speed up")),
+        Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, tr!("tight OD")),
     }
+}
+
+/// The Last Man lobby being joined again, until when, and the next try.
+pub(crate) struct Rejoin {
+    room: u32,
+    until: Option<Instant>,
+    next: Option<Instant>,
+}
+
+/// The online lobby of `room` if it runs an event that hasn't finished: worth joining again
+/// when its connection drops.
+pub(crate) fn rejoin_room(room: &multiplayer::Session) -> Option<u32> {
+    let event = room.last_man.as_ref()?;
+    (!event.snapshot.finished)
+        .then_some(room.online_room)
+        .flatten()
 }
 
 /// A round is being played in the room (a ghost's strike counts only then).
@@ -478,6 +514,13 @@ pub(crate) struct Session {
     visual_hp: HashMap<u32, (f32, f32)>,
     /// When the local player became a ghost during an active event.
     ghost_since: Option<Instant>,
+    /// The chart's load time left as the last state said, until `anchor_clock` turns it into
+    /// `load_until`, when loading ends on this game's clock.
+    load_pending: Option<Duration>,
+    load_until: Option<Instant>,
+    /// The local player's lives at the last frame, and when one was last lost.
+    lives_seen: Option<u8>,
+    life_lost: Option<Instant>,
 }
 
 struct HitCue {
@@ -500,6 +543,8 @@ impl Session {
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
+        self.lives_seen = None;
+        self.life_lost = None;
     }
 
     pub fn cycle_overlay(&mut self) -> &'static str {
@@ -509,9 +554,9 @@ impl Session {
             PlayOverlay::Hidden => PlayOverlay::Compact,
         };
         match self.overlay {
-            PlayOverlay::Compact => "event overlay: compact (Tab)",
-            PlayOverlay::Minimal => "event overlay: minimal (Tab)",
-            PlayOverlay::Hidden => "event overlay: hidden (Tab)",
+            PlayOverlay::Compact => tr!("event overlay: compact (Tab)"),
+            PlayOverlay::Minimal => tr!("event overlay: minimal (Tab)"),
+            PlayOverlay::Hidden => tr!("event overlay: hidden (Tab)"),
         }
     }
 
@@ -530,6 +575,12 @@ impl Session {
         local_id: Option<u32>,
         local_health: Option<(u16, u8)>,
     ) {
+        if let Some((_, lives)) = local_health {
+            if self.lives_seen.is_some_and(|seen| lives < seen) {
+                self.life_lost = Some(render::frame_now());
+            }
+            self.lives_seen = Some(lives);
+        }
         let animate = render::animations();
         let fast = 1.0 - (-dt_ms / 60.0).exp();
         let slow = 1.0 - (-dt_ms / 340.0).exp();
@@ -607,6 +658,25 @@ impl Session {
                 self.pending = None;
             }
         }
+    }
+
+    /// Puts the load time a state brought on the frame clock.
+    pub fn anchor_clock(&mut self, now: Instant) {
+        if let Some(left) = self.load_pending.take() {
+            self.load_until = Some(now + left);
+        }
+    }
+
+    pub(crate) fn load_left(&self, now: Instant) -> Option<Duration> {
+        self.load_until
+            .map(|until| until.saturating_duration_since(now))
+    }
+
+    /// The lives left while a life just lost is called out.
+    fn life_lost(&self, now: Instant, local_health: Option<(u16, u8)>) -> Option<u8> {
+        let at = self.life_lost?;
+        let (_, lives) = local_health?;
+        (now.saturating_duration_since(at) < LIFE_LOST_TIME).then_some(lives)
     }
 
     fn cue(&self, now: Instant) -> Option<&HitCue> {
@@ -720,6 +790,10 @@ impl State {
         if snapshot.round < event.snapshot.round {
             return;
         }
+        event.load_pending = snapshot.load_left_ms.map(Duration::from_millis);
+        if event.load_pending.is_none() {
+            event.load_until = None;
+        }
         let was_ghost = event.ghost(room.client.id);
         let me = snapshot
             .players
@@ -824,6 +898,55 @@ impl State {
         }
     }
 
+    /// An open Last Man lobby the game has seen at `clock` (unix seconds): one in the lobby list
+    /// that hasn't started, or the server's lobby-open note from the last `LOBBY_OPEN_FOR`.
+    pub(crate) fn open_last_man_lobby(&self, clock: u64) -> Option<u32> {
+        let listed = self
+            .mp_menu
+            .rooms
+            .iter()
+            .find(|r| r.last_man && !r.in_match)
+            .map(|r| r.id);
+        listed.or_else(|| {
+            self.last_man_open
+                .filter(|&(_, at)| clock.saturating_sub(at) < LOBBY_OPEN_FOR)
+                .map(|(room, _)| room)
+        })
+    }
+
+    pub(crate) fn rejoin_last_man(&mut self, room: u32) {
+        self.last_man_rejoin = Some(Rejoin {
+            room,
+            until: None,
+            next: None,
+        });
+        self.join_last_man(room);
+        if self.mp_connecting.is_some() {
+            self.mp_status = tr!("rejoining The Last Man...").into();
+        }
+    }
+
+    pub(crate) fn retry_last_man_rejoin(&mut self, now: Instant) {
+        let Some(rejoin) = &mut self.last_man_rejoin else {
+            return;
+        };
+        if self.mp.is_some() || now >= *rejoin.until.get_or_insert(now + REJOIN_FOR) {
+            self.last_man_rejoin = None;
+            return;
+        }
+        if self.mp_connecting.is_some() {
+            return;
+        }
+        let next = *rejoin.next.get_or_insert(now + REJOIN_RETRY);
+        if now >= next {
+            let room = rejoin.room;
+            rejoin.next = None;
+            if self.connect_last_man(room) {
+                self.mp_status = tr!("rejoining The Last Man...").into();
+            }
+        }
+    }
+
     /// Joins The Last Man lobby `room` from wherever the player is (the lobby-open note).
     pub(crate) fn join_last_man(&mut self, room: u32) {
         let token = self.cfg.online_token.clone();
@@ -834,20 +957,31 @@ impl State {
             self.open_multiplayer();
             return;
         }
+        self.connect_last_man(room);
+        self.mp_status = tr!("joining The Last Man...").into();
+        self.open_multiplayer();
+    }
+
+    fn connect_last_man(&mut self, room: u32) -> bool {
+        let token = self.cfg.online_token.clone();
+        if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
+            return false;
+        }
         let server = self.cfg.online_server.clone();
         let account = self.mp_menu.account.clone().unwrap_or_default();
-        self.mp_status = tr!("joining The Last Man...").into();
         self.mp_connecting = Some(multiplayer::start_online(
             server,
             join_request(token, room),
             account,
             None,
         ));
-        self.open_multiplayer();
+        true
     }
 }
 
-fn hit_cue_text(snapshot: &Snapshot, hit: &HitCue) -> (String, u32) {
+/// The sidebar header's callout: who hit whom, and the damage, which keeps its place at the
+/// right however long the name.
+fn draw_hit_cue(c: &mut Canvas, snapshot: &Snapshot, hit: &HitCue, [x, y, w]: [f32; 3]) {
     let name = snapshot
         .players
         .iter()
@@ -855,12 +989,31 @@ fn hit_cue_text(snapshot: &Snapshot, hit: &HitCue) -> (String, u32) {
         .map_or("player", |p| p.name.as_str());
     let percent = fraction(hit.amount) * 100.0;
     let text = if hit.incoming {
-        format!("Hit by {name}  -{percent:.0}%")
+        tr!("Hit by {name}"; name)
     } else {
-        format!("Hit {name}  -{percent:.0}%")
+        tr!("Hit {name}"; name)
     };
     let ink = if hit.incoming { RED } else { OPEN_COLOUR };
-    (text, ink)
+    let amount = format!("-{percent:.0}%");
+    let amount_w = Canvas::text_width(7.0, &amount);
+    c.text_right(x + w, y, 7.0, rgba(ink, 0.98), &amount);
+    c.text(
+        x,
+        y,
+        7.0,
+        rgba(ink, 0.98),
+        &Canvas::fit(7.0, (w - amount_w - 6.0).max(16.0), &text),
+    );
+}
+
+/// The callout for a life just lost, in place of the header while `LIFE_LOST_TIME` lasts.
+fn draw_life_lost(c: &mut Canvas, lives: u8, [x, y, w]: [f32; 3]) {
+    let text = if lives == 0 {
+        tr!("Last life lost: you're out").to_string()
+    } else {
+        tr!("Life lost: {lives} left"; lives)
+    };
+    c.text(x, y, 7.0, rgba(RED, 1.0), &Canvas::fit(7.0, w, &text));
 }
 
 fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
@@ -873,22 +1026,38 @@ fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
     (alive, total)
 }
 
+/// Who the local player's strikes hit, as the room picks: the nearest player above by HP (ties:
+/// the lower id ranks higher), else the nearest below, passing over the out and the shielded.
+fn strike_target(players: &[Standing], local_id: u32, local_hp: Option<u16>) -> Option<u32> {
+    let rank = |p: &Standing| (p.hp, std::cmp::Reverse(p.id));
+    let me = players.iter().find(|p| p.id == local_id)?;
+    let own = (local_hp.unwrap_or(me.hp), std::cmp::Reverse(local_id));
+    let targets = || {
+        players
+            .iter()
+            .filter(|p| p.id != local_id && p.eliminated.is_none() && p.lives > 0 && !p.shielded)
+            .map(|p| (rank(p), p.id))
+    };
+    let above = targets().filter(|(key, _)| *key > own).min();
+    let below = targets().filter(|(key, _)| *key < own).max();
+    above.or(below).map(|(_, id)| id)
+}
+
 /// Focused neighborhood around `local_id` for the in-game overlay: up to 5 players (2 above,
-/// self, 2 below) plus the index of the alive target directly above the local player.
+/// self, 2 below) plus the index of the player the local player's strikes hit.
 fn play_neighborhood(
     players: &[Standing],
     local_id: Option<u32>,
+    local_hp: Option<u16>,
 ) -> (std::ops::Range<usize>, Option<usize>) {
     let n = players.len();
     if n == 0 {
         return (0..0, None);
     }
     let me_idx = local_id.and_then(|id| players.iter().position(|p| p.id == id));
-    let target_idx = me_idx.and_then(|idx| {
-        (0..idx)
-            .rev()
-            .find(|&i| players[i].eliminated.is_none() && players[i].lives > 0)
-    });
+    let target_idx = local_id
+        .and_then(|id| strike_target(players, id, local_hp))
+        .and_then(|target| players.iter().position(|p| p.id == target));
     let max_rows = 5;
     if n <= max_rows {
         return (0..n, target_idx);
@@ -922,15 +1091,10 @@ pub(crate) fn draw_play(
             rgba(style::tone::EDGE, 0.42),
             1.0,
         );
-        if let Some(hit) = event.cue(now) {
-            let (text, ink) = hit_cue_text(snapshot, hit);
-            c.text(
-                x + 7.0,
-                y + 7.0,
-                7.0,
-                rgba(ink, 0.95),
-                &Canvas::fit(7.0, width - 14.0, &text),
-            );
+        if let Some(lives) = event.life_lost(now, local_health) {
+            draw_life_lost(c, lives, [x + 7.0, y + 7.0, width - 14.0]);
+        } else if let Some(hit) = event.cue(now) {
+            draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 7.0, width - 14.0]);
         } else {
             let left = format!(
                 "R{}/{}  ·  {alive}/{total}",
@@ -951,7 +1115,8 @@ pub(crate) fn draw_play(
         return;
     }
 
-    let (range, target_idx) = play_neighborhood(&snapshot.players, local_id);
+    let (range, target_idx) =
+        play_neighborhood(&snapshot.players, local_id, local_health.map(|(hp, _)| hp));
     let row_count = range.len().max(1);
     let has_minimap = snapshot.players.len() > 5;
     let row_h = 17.0;
@@ -969,18 +1134,20 @@ pub(crate) fn draw_play(
     );
 
     // Header: round + alive count + twist badge (or active hit callout).
-    if let Some(hit) = event.cue(now) {
-        let (text, ink) = hit_cue_text(snapshot, hit);
-        c.text(
-            x + 7.0,
-            y + 6.0,
-            7.0,
-            rgba(ink, 0.98),
-            &Canvas::fit(7.0, width - 14.0, &text),
-        );
+    if let Some(lives) = event.life_lost(now, local_health) {
+        draw_life_lost(c, lives, [x + 7.0, y + 6.0, width - 14.0]);
+    } else if let Some(hit) = event.cue(now) {
+        draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 6.0, width - 14.0]);
     } else {
-        let round_str = format!("R{}/{}", snapshot.round, snapshot.rounds);
-        c.text(x + 7.0, y + 6.0, 7.0, rgba(OPEN_COLOUR, 0.92), &round_str);
+        let (round_str, round_ink) = if snapshot.duel {
+            (tr!("FINAL DUEL").to_string(), RED)
+        } else {
+            (
+                format!("R{}/{}", snapshot.round, snapshot.rounds),
+                OPEN_COLOUR,
+            )
+        };
+        c.text(x + 7.0, y + 6.0, 7.0, rgba(round_ink, 0.92), &round_str);
         let alive_str = format!("{alive}/{total}");
         let rx = x + 12.0 + Canvas::text_width(7.0, &round_str);
         c.text(rx, y + 6.0, 6.5, rgba(GREEN, 0.85), &alive_str);
@@ -1105,12 +1272,24 @@ fn draw_play_row(
         0xe8eaf6
     };
     let detail = if out {
-        "OUT".to_string()
+        tr!("OUT").to_string()
     } else {
         format!("{lives}L {:.0}%", fraction(hp) * 100.0)
     };
     let size = 6.5;
-    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45);
+    let cursed = !out && row.curse.is_some_and(|round| Some(round) == event.playing);
+    let curse_w = if cursed { 10.0 } else { 0.0 };
+    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45) + curse_w;
+    if cursed {
+        style::icon(
+            c,
+            &ICON_GHOST,
+            [rx + width - 3.0 - detail_w + 4.0, y + 4.5],
+            7.0,
+            GHOST,
+            0.95,
+        );
+    }
     c.text(
         name_x,
         y + 1.5,
@@ -1221,10 +1400,12 @@ fn draw_minimap_strip(
 }
 
 /// Round intro / waiting screen before a Last Man round begins.
+/// `rules`: the local player's rules for the round, from the room's prepare.
 pub(crate) fn draw_waiting(
     c: &mut Canvas,
     room: &multiplayer::Session,
     event: &Session,
+    rules: Option<&RoundRules>,
     start: Option<Instant>,
     loaded: bool,
     now: Instant,
@@ -1243,11 +1424,15 @@ pub(crate) fn draw_waiting(
     let py = card_y + 14.0;
     let round_num = event.playing.unwrap_or(snapshot.round).max(1);
     let round_label = if snapshot.rounds > 0 {
-        format!("ROUND {round_num}/{}", snapshot.rounds)
+        let rounds = snapshot.rounds;
+        tr!("ROUND {round_num}/{rounds}"; round_num, rounds)
     } else {
-        format!("ROUND {round_num}")
+        tr!("ROUND {round_num}"; round_num)
     };
     px += draw_status_pill(c, px, py, &round_label, OPEN_COLOUR, None) + 6.0;
+    if snapshot.duel {
+        px += draw_status_pill(c, px, py, tr!("FINAL DUEL"), RED, None) + 6.0;
+    }
 
     if let Some(m) = &room.map
         && (m.rate - 1.0).abs() > 0.005
@@ -1262,7 +1447,7 @@ pub(crate) fn draw_waiting(
     }
 
     if total > 0 {
-        let alive_label = format!("{alive}/{total} ALIVE");
+        let alive_label = tr!("{alive}/{total} ALIVE"; alive, total);
         let aw = Canvas::text_width(6.5, &alive_label) + 12.0;
         draw_status_pill(
             c,
@@ -1307,12 +1492,17 @@ pub(crate) fn draw_waiting(
             if render::animations() { 2.0 } else { 0.0 },
         ),
         None if loaded => (
-            "waiting for players...".into(),
+            tr!("waiting for players...").into(),
             12.0,
             style::ink::PRIMARY,
             0.0,
         ),
-        None => ("loading chart...".into(), 12.0, style::ink::SECONDARY, 0.0),
+        None => (
+            tr!("loading the map...").into(),
+            12.0,
+            style::ink::SECONDARY,
+            0.0,
+        ),
     };
     let text_w = Canvas::text_width(size, &big);
     style::glitch_text(
@@ -1324,11 +1514,47 @@ pub(crate) fn draw_waiting(
         &big,
         split,
     );
+    if start.is_none()
+        && let Some(left) = event.load_left(now)
+    {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + 134.0,
+            7.5,
+            rgba(style::ink::CAPTION, 1.0),
+            &load_time_text(left),
+        );
+    }
+
+    // What this round does to the local player's own misses.
+    if let Some((note, ink)) = round_note(snapshot, room.client.id, event.playing) {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 40.0,
+            7.0,
+            rgba(ink, 0.95),
+            &Canvas::fit(7.0, card_w - 28.0, &note),
+        );
+    }
 
     // Subtitle / tip at the bottom of the card.
-    if let Some(twist) = snapshot.twist {
+    let step = rules.map_or(100, |rules| rules.combo_step);
+    if snapshot.duel {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.0,
+            rgba(RED, 0.95),
+            &Canvas::fit(
+                7.0,
+                card_w - 28.0,
+                &tr!("One life, no regeneration: every {step} combo strikes"; step),
+            ),
+        );
+    } else if let Some(twist) = snapshot.twist {
         let (_, tcol, hint) = twist_meta(twist);
-        let note = format!("Twist active: {} ({hint})", twist_name(twist));
+        let name = twist_name(twist);
+        let note = tr!("Twist active: {name} ({hint})"; name, hint);
         c.text_centered(
             c.width / 2.0,
             card_y + card_h - 24.0,
@@ -1342,7 +1568,11 @@ pub(crate) fn draw_waiting(
             card_y + card_h - 24.0,
             7.0,
             rgba(style::ink::CAPTION, 1.0),
-            "Every 100 combo strikes the player above you",
+            &Canvas::fit(
+                7.0,
+                card_w - 28.0,
+                &tr!("Every {step} combo strikes the player above you"; step),
+            ),
         );
     }
 
@@ -1366,6 +1596,45 @@ pub(crate) fn draw_waiting(
             room.client.id,
             [strip_x + 10.0, strip_y + 7.0, strip_w - 20.0, 12.0],
         );
+    }
+}
+
+fn load_time_text(left: Duration) -> String {
+    let seconds = left.as_secs();
+    tr!("{seconds}s left to load the map"; seconds)
+}
+
+/// The round intro's line about the local player's misses this round: a ghost's curse makes
+/// them cost more, being behind the leader on lives makes them cost less.
+fn round_note(snapshot: &Snapshot, me: Option<u32>, playing: Option<u8>) -> Option<(String, u32)> {
+    let row = snapshot.players.iter().find(|p| Some(p.id) == me)?;
+    if row.eliminated.is_some() || row.lives == 0 {
+        return None;
+    }
+    let round = playing.unwrap_or(snapshot.round);
+    let cursed = row.curse.is_some_and(|curse| curse == round);
+    let most = snapshot
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none())
+        .map(|p| p.lives)
+        .max()
+        .unwrap_or(0);
+    let behind = most.saturating_sub(row.lives);
+    match (cursed, behind) {
+        (true, 0) => Some((
+            tr!("A ghost cursed you: your misses cost more this round").into(),
+            GHOST,
+        )),
+        (true, _) => Some((
+            tr!("Cursed, but behind on lives: misses cost more, then less").into(),
+            GHOST,
+        )),
+        (false, 0) => None,
+        (false, behind) => Some((
+            tr!("{behind} lives behind the leader: your misses cost less this round"; behind),
+            GREEN,
+        )),
     }
 }
 
@@ -1424,16 +1693,9 @@ pub(crate) fn draw_spectate_bar(
     cx += draw_status_pill(c, cx, py, &alive_str, GREEN, None) + 8.0;
 
     if let Some(hit) = event.cue(now) {
-        let (text, ink) = hit_cue_text(snapshot, hit);
-        c.text(
-            cx,
-            y + 11.5,
-            7.0,
-            rgba(ink, 1.0),
-            &Canvas::fit(7.0, 150.0, &text),
-        );
+        draw_hit_cue(c, snapshot, hit, [cx, y + 11.5, 150.0]);
     } else if can_strike && let Some(target_id) = watched_id {
-        let label = "STRIKE  (S)";
+        let label = tr!("STRIKE  (S)");
         let bw = Canvas::text_width(7.0, label) + 26.0;
         let bh = 18.0;
         let by = y + 6.0;
@@ -1456,7 +1718,7 @@ pub(crate) fn draw_spectate_bar(
         );
         c.hit(cx, by, bw, bh, Hit::LastManStrike(target_id));
     } else if is_ghost {
-        c.text(cx, y + 11.5, 6.5, rgba(GHOST, 0.8), "Ghost mode");
+        c.text(cx, y + 11.5, 6.5, rgba(GHOST, 0.8), tr!("Ghost mode"));
     }
 
     if show_votes {
@@ -1534,6 +1796,12 @@ pub(crate) fn draw_lobby(
         total_h
     };
 
+    let maps: Vec<u32> = room
+        .players
+        .iter()
+        .filter(|p| p.has_map)
+        .map(|p| p.id)
+        .collect();
     draw_board(
         c,
         event,
@@ -1541,6 +1809,7 @@ pub(crate) fn draw_lobby(
         me,
         None,
         Ghost { hint, strike },
+        (!event.snapshot.started).then_some(maps.as_slice()),
         now,
     );
 
@@ -1597,15 +1866,42 @@ pub(crate) fn draw_lobby(
         );
     }
 
-    let leave = ("Leave  (Esc)", Hit::Key(crate::KeyCode::Escape), false);
+    let leave = (tr!("Leave  (Esc)"), Hit::Key(crate::KeyCode::Escape), false);
     let btn_y = 420.0;
+    let alive = event
+        .snapshot
+        .players
+        .iter()
+        .any(|p| Some(p.id) == me && p.eliminated.is_none());
+    let load_left = event.load_left(now).filter(|_| alive && !room.have_map);
+    if let Some(left) = load_left {
+        c.text_centered(
+            w / 2.0,
+            btn_y - 12.0,
+            7.0,
+            rgba(AMBER, 0.95),
+            &load_time_text(left),
+        );
+    }
     if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
         c.button_row(
             btn_y,
             &[
                 (
-                    "Start event  (Enter)",
+                    tr!("Start event  (Enter)"),
                     Hit::Key(crate::KeyCode::Enter),
+                    true,
+                ),
+                leave,
+            ],
+        );
+    } else if load_left.is_some() && room.map.is_some() && downloading.is_none() {
+        c.button_row(
+            btn_y,
+            &[
+                (
+                    tr!("Retry download  (D)"),
+                    Hit::Key(crate::KeyCode::KeyD),
                     true,
                 ),
                 leave,
@@ -1616,7 +1912,7 @@ pub(crate) fn draw_lobby(
             c.button_row(
                 btn_y,
                 &[
-                    ("Watch live  (W)", Hit::Key(crate::KeyCode::KeyW), true),
+                    (tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true),
                     leave,
                 ],
             );
@@ -1624,7 +1920,11 @@ pub(crate) fn draw_lobby(
             c.button_row(
                 btn_y,
                 &[
-                    ("Download map  (D)", Hit::Key(crate::KeyCode::KeyD), false),
+                    (
+                        tr!("Download map  (D)"),
+                        Hit::Key(crate::KeyCode::KeyD),
+                        false,
+                    ),
                     leave,
                 ],
             );
@@ -1647,16 +1947,26 @@ struct Ghost {
 fn draw_vote(c: &mut Canvas, event: &Session, [x, y, w, h]: [f32; 4]) {
     style::panel(c, x, y, w, h);
     let label = tr!("Next round's twist:");
-    style::icon(c, &ICON_GHOST, [x + 15.0, y + h / 2.0], 11.0, GHOST, 0.95);
-    c.text(x + 25.0, y + (h - 7.0) / 2.0, 7.0, rgba(GHOST, 1.0), label);
-
-    let cards_x = x + 32.0 + Canvas::text_width(7.0, label);
-    let avail = (x + w - 10.0 - cards_x).max(60.0);
     let count = event.snapshot.twists.len().max(1);
     let gap = 6.0;
-    let card_w = ((avail - gap * (count - 1) as f32) / count as f32).clamp(48.0, 118.0);
-    let card_h = h - 12.0;
-    let card_y = y + 6.0;
+    let card_width = |cards_x: f32| {
+        let avail = (x + w - 10.0 - cards_x).max(60.0);
+        ((avail - gap * (count - 1) as f32) / count as f32).clamp(48.0, 118.0)
+    };
+    let inline_x = x + 32.0 + Canvas::text_width(7.0, label);
+    // Too narrow for the cards beside the label: the label goes above them, so the twists'
+    // names keep their letters.
+    let stacked = card_width(inline_x) < 76.0;
+    let (cards_x, card_y, card_h) = if stacked {
+        style::icon(c, &ICON_GHOST, [x + 14.0, y + 8.5], 8.0, GHOST, 0.95);
+        c.text(x + 21.0, y + 5.5, 6.0, rgba(GHOST, 1.0), label);
+        (x + 10.0, y + 15.0, h - 20.0)
+    } else {
+        style::icon(c, &ICON_GHOST, [x + 15.0, y + h / 2.0], 11.0, GHOST, 0.95);
+        c.text(x + 25.0, y + (h - 7.0) / 2.0, 7.0, rgba(GHOST, 1.0), label);
+        (inline_x, y + 6.0, h - 12.0)
+    };
+    let card_w = card_width(cards_x);
     let round = event.snapshot.round;
 
     for (index, &twist) in event.snapshot.twists.iter().enumerate() {
@@ -1703,7 +2013,7 @@ fn draw_vote(c: &mut Canvas, event: &Session, [x, y, w, h]: [f32; 4]) {
             rgba(if chosen { style::ink::PRIMARY } else { col }, 1.0),
             &Canvas::fit(7.0, max_tw, twist_name(twist)),
         );
-        if card_w >= 76.0 {
+        if card_w >= 76.0 && card_h >= 26.0 {
             c.text(
                 tx,
                 card_y + 19.0,
@@ -1757,6 +2067,7 @@ fn draw_status_pill(
     w
 }
 
+/// `maps`: before the start, the players whose game has the first map.
 #[allow(clippy::too_many_arguments)]
 fn draw_board(
     c: &mut Canvas,
@@ -1765,6 +2076,7 @@ fn draw_board(
     local_id: Option<u32>,
     local_health: Option<(u16, u8)>,
     ghost: Ghost,
+    maps: Option<&[u32]>,
     now: Instant,
 ) {
     let snapshot = &event.snapshot;
@@ -1772,7 +2084,7 @@ fn draw_board(
 
     // Hero header.
     let title = if snapshot.finished {
-        "Final standings".to_string()
+        tr!("Final standings").to_string()
     } else {
         "The Last Man".to_string()
     };
@@ -1817,7 +2129,7 @@ fn draw_board(
                 rx -= 5.0;
             }
         }
-        let al = format!("{alive} ALIVE");
+        let al = tr!("{alive} ALIVE"; alive);
         let pw = Canvas::text_width(6.5, &al) + 12.0;
         if rx - pw > x + 110.0 {
             rx -= pw;
@@ -1830,8 +2142,14 @@ fn draw_board(
             rx -= pw;
             draw_status_pill(c, rx, py, &rl, OPEN_COLOUR, None);
         }
-    } else if !snapshot.started {
-        let count_label = format!("{} READY", snapshot.players.len());
+    } else if let Some(maps) = maps {
+        let total = snapshot.players.len();
+        let have = snapshot
+            .players
+            .iter()
+            .filter(|p| maps.contains(&p.id))
+            .count();
+        let count_label = tr!("{have}/{total} have the map"; have, total);
         let pw = Canvas::text_width(6.5, &count_label) + 12.0;
         if rx - pw > x + 110.0 {
             draw_status_pill(c, rx - pw, py, &count_label, LOCAL_NAME, None);
@@ -1841,14 +2159,7 @@ fn draw_board(
     // Sub-header line (hit cue, schedule minimum, or ghost hint).
     let sub_y = y + 29.0;
     if let Some(hit) = event.cue(now) {
-        let (text, ink) = hit_cue_text(snapshot, hit);
-        c.text(
-            x + 12.0,
-            sub_y,
-            7.0,
-            rgba(ink, 1.0),
-            &Canvas::fit(7.0, width - 24.0, &text),
-        );
+        draw_hit_cue(c, snapshot, hit, [x + 12.0, sub_y, width - 24.0]);
     } else if !snapshot.started {
         c.text(
             x + 12.0,
@@ -1858,7 +2169,7 @@ fn draw_board(
             &Canvas::fit(
                 7.0,
                 width - 24.0,
-                tr!("Saturday 15:00 UTC · 2 players minimum"),
+                tr!("Saturday 15:00 UTC · alone, it's a solo run"),
             ),
         );
     } else if let Some(hint) = ghost.hint {
@@ -1919,7 +2230,7 @@ fn draw_board(
                     &Canvas::fit(
                         7.0,
                         bw - 30.0,
-                        "ELIMINATED  ·  You're now a ghost: strike & vote!",
+                        tr!("ELIMINATED  ·  You're now a ghost: strike & vote!"),
                     ),
                 );
             }
@@ -1951,6 +2262,7 @@ fn draw_board(
                 local_id,
                 local_health,
                 Ghost::default(),
+                None,
                 true,
                 now,
             );
@@ -1967,6 +2279,7 @@ fn draw_board(
         local_id,
         local_health,
         ghost,
+        maps,
         snapshot.finished,
         now,
     );
@@ -2100,6 +2413,7 @@ fn draw_player_grid(
     local_id: Option<u32>,
     local_health: Option<(u16, u8)>,
     ghost: Ghost,
+    maps: Option<&[u32]>,
     finished: bool,
     now: Instant,
 ) {
@@ -2133,6 +2447,7 @@ fn draw_player_grid(
             local_health.filter(|_| own),
             cue,
             can_strike_row,
+            maps.map(|maps| maps.contains(&row.id)),
             now,
         );
         if can_strike_row {
@@ -2140,6 +2455,80 @@ fn draw_player_grid(
             c.hit(rx, ry, rw, rh, Hit::LastManStrike(row.id));
         }
     }
+}
+
+/// A row of the final standings: the rank, the name and stat columns that keep their place
+/// row to row, as many as the column's width holds (lives or the round out, then HP, then
+/// accuracy).
+fn draw_standing_text(
+    c: &mut Canvas,
+    row: &Standing,
+    rank: usize,
+    [x, y, width, height]: [f32; 4],
+    own: bool,
+    (hp, lives): (u16, u8),
+    out: bool,
+) {
+    let size = (height - 9.0).clamp(6.0, 7.5);
+    let text_y = if out {
+        y + (height - size) / 2.0
+    } else {
+        y + 2.5
+    };
+    let (ink, stat_ink) = if own {
+        (LOCAL_NAME, LOCAL_NAME)
+    } else if out {
+        (0x7f849c, RED)
+    } else {
+        (0xf1f1fa, 0xc8d2e8)
+    };
+    let state = match row.eliminated {
+        Some(round) => format!("R{round}"),
+        None => format!("{lives}L"),
+    };
+    let health = if out {
+        tr!("OUT").to_string()
+    } else {
+        format!("{:.0}%", fraction(hp) * 100.0)
+    };
+    let accuracy = format!("{:.1}%", fraction(row.accuracy) * 100.0);
+    let gap = 6.0;
+    let mut columns = vec![(state, Canvas::text_width(size, "R10"))];
+    if width >= 150.0 {
+        columns.push((health, Canvas::text_width(size, "100%")));
+    }
+    if width >= 215.0 {
+        columns.push((accuracy, Canvas::text_width(size, "100.0%")));
+    }
+    let mut right = x + width - 5.0;
+    for (text, column_w) in columns.iter().rev() {
+        c.text_right(right, text_y, size, rgba(stat_ink, 0.95), text);
+        right -= column_w + gap;
+    }
+
+    let rank_w = Canvas::text_width(size, "30.");
+    let left = x + 6.0;
+    let marker_w = if own {
+        c.text(left, text_y, size, rgba(LOCAL_NAME, 1.0), ">");
+        Canvas::text_width(size, "> ")
+    } else {
+        0.0
+    };
+    c.text_right(
+        left + marker_w + rank_w,
+        text_y,
+        size,
+        rgba(ink, 0.8),
+        &format!("{rank}."),
+    );
+    let name_x = left + marker_w + rank_w + 4.0;
+    c.text(
+        name_x,
+        text_y,
+        size,
+        rgba(ink, 1.0),
+        &Canvas::fit(size, (right + gap - name_x - 4.0).max(12.0), &row.name),
+    );
 }
 
 fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
@@ -2174,6 +2563,7 @@ fn draw_lobby_row(
     local_health: Option<(u16, u8)>,
     cue: Option<&HitCue>,
     strikeable: bool,
+    has_map: Option<bool>,
     now: Instant,
 ) {
     let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
@@ -2239,11 +2629,15 @@ fn draw_lobby_row(
         );
     }
 
+    if let Some(rank) = rank {
+        draw_standing_text(c, row, rank, [rx, y, width, height], own, (hp, lives), out);
+        if !out {
+            draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
+        }
+        return;
+    }
     let marker = if own { "> " } else { "" };
-    let label = match rank {
-        Some(rank) => format!("{marker}{rank}. {}", row.name),
-        None => format!("{marker}{}", row.name),
-    };
+    let label = format!("{marker}{}", row.name);
     let name_ink = if own {
         LOCAL_NAME
     } else if out {
@@ -2276,20 +2670,18 @@ fn draw_lobby_row(
         name_x = rx + 18.0;
     }
 
-    let detail = match (rank, row.eliminated) {
-        (Some(_), Some(round)) => format!("R{round} OUT  {:.1}%", fraction(row.accuracy) * 100.0),
-        (Some(_), None) => format!(
-            "{lives}L  {:.0}% HP  {:.1}%",
-            fraction(hp) * 100.0,
-            fraction(row.accuracy) * 100.0
-        ),
-        (_, Some(round)) => format!("R{round} OUT"),
-        (_, _) if out => "OUT".into(),
-        _ if hover => "STRIKE".into(),
-        _ => format!("{:.0}%", fraction(hp) * 100.0),
+    let detail = match row.eliminated {
+        Some(round) => tr!("R{round} OUT"; round),
+        None if out => tr!("OUT").to_string(),
+        None if hover => tr!("STRIKE").to_string(),
+        None => match has_map {
+            Some(true) => tr!("MAP").to_string(),
+            Some(false) => "--".to_string(),
+            None => format!("{:.0}%", fraction(hp) * 100.0),
+        },
     };
 
-    let show_hearts = !out && rank.is_none() && !hover && width >= 120.0;
+    let show_hearts = !out && !hover && has_map.is_none() && width >= 120.0;
     let hearts_w = if show_hearts { 28.0 } else { 0.0 };
     let detail_w = Canvas::text_width(size, &detail).min(width * 0.55);
 
@@ -2328,53 +2720,69 @@ fn draw_lobby_row(
             } else if out || flash {
                 RED
             } else {
-                0xc8d2e8
+                match has_map {
+                    Some(true) => GREEN,
+                    Some(false) => style::ink::CAPTION,
+                    None => 0xc8d2e8,
+                }
             },
             1.0,
         ),
         &Canvas::fit(size, detail_w + 0.1, &detail),
     );
 
-    if !out {
-        let bar_y = y + height - 5.0;
-        let bar_h = 3.0;
-        let bar_w = width - 10.0;
+    // Before the start every bar would be full: the map is what is worth showing.
+    if !out && has_map.is_none() {
+        draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
+    }
+}
+
+fn draw_row_bar(
+    c: &mut Canvas,
+    event: &Session,
+    id: u32,
+    hp: u16,
+    [rx, y, width, height]: [f32; 4],
+    flash: bool,
+) {
+    let bar_y = y + height - 5.0;
+    let bar_h = 3.0;
+    let bar_w = width - 10.0;
+    c.round_rect(
+        [rx + 5.0, bar_y],
+        [bar_w, bar_h],
+        1.5,
+        rgba(0x2a2e42, 0.9),
+        rgba(0, 0.0),
+        0.0,
+    );
+    let (cur, trail) = event.smoothed_hp(id, hp);
+    if trail > cur + 0.005 {
         c.round_rect(
             [rx + 5.0, bar_y],
-            [bar_w, bar_h],
+            [bar_w * trail.clamp(0.0, 1.0), bar_h],
             1.5,
-            rgba(0x2a2e42, 0.9),
+            rgba(RED, 0.8),
             rgba(0, 0.0),
             0.0,
         );
-        let (cur, trail) = event.smoothed_hp(row.id, hp);
-        if trail > cur + 0.005 {
-            c.round_rect(
-                [rx + 5.0, bar_y],
-                [bar_w * trail.clamp(0.0, 1.0), bar_h],
-                1.5,
-                rgba(RED, 0.8),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
-        let bar_col = if flash {
-            RED
-        } else if cur < 0.25 {
-            AMBER
-        } else {
-            GREEN
-        };
-        if cur > 0.0 {
-            c.round_rect(
-                [rx + 5.0, bar_y],
-                [bar_w * cur.clamp(0.0, 1.0), bar_h],
-                1.5,
-                rgba(bar_col, 1.0),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
+    }
+    let bar_col = if flash {
+        RED
+    } else if cur < 0.25 {
+        AMBER
+    } else {
+        GREEN
+    };
+    if cur > 0.0 {
+        c.round_rect(
+            [rx + 5.0, bar_y],
+            [bar_w * cur.clamp(0.0, 1.0), bar_h],
+            1.5,
+            rgba(bar_col, 1.0),
+            rgba(0, 0.0),
+            0.0,
+        );
     }
 }
 
@@ -2417,12 +2825,18 @@ mod tests {
         let mk = |id: u32, eliminated: Option<u8>| Standing {
             id,
             name: format!("P{id}"),
-            hp: 8000,
+            hp: if eliminated.is_some() {
+                0
+            } else {
+                9000 - id as u16 * 100
+            },
             lives: if eliminated.is_some() { 0 } else { 3 },
             accuracy: 9500,
             eliminated,
             done: false,
             struck: false,
+            shielded: false,
+            curse: None,
         };
         let players = vec![
             mk(1, None),
@@ -2434,14 +2848,46 @@ mod tests {
             mk(7, None),
         ];
         // Local player is P3 (index 2): P2 is eliminated, so target above is P1 (index 0).
-        let (range, target) = play_neighborhood(&players, Some(3));
+        let (range, target) = play_neighborhood(&players, Some(3), None);
         assert_eq!(range, 0..5);
         assert_eq!(target, Some(0));
 
         // Local player is P6 (index 5): window shifts to 2..7, target above is P5 (index 4).
-        let (range, target) = play_neighborhood(&players, Some(6));
+        let (range, target) = play_neighborhood(&players, Some(6), None);
         assert_eq!(range, 2..7);
         assert_eq!(target, Some(4));
+    }
+
+    #[test]
+    fn the_strike_target_is_the_rooms_nearest_above_by_hp_past_the_shielded() {
+        let mk = |id: u32, hp: u16, shielded: bool| Standing {
+            id,
+            name: format!("P{id}"),
+            hp,
+            lives: 3,
+            accuracy: 9500,
+            eliminated: None,
+            done: false,
+            struck: false,
+            shielded,
+            curse: None,
+        };
+        // Listed out of HP order, as a join order would put them.
+        let players = vec![
+            mk(1, 4_000, false),
+            mk(2, 9_000, false),
+            mk(3, 6_000, false),
+            mk(4, 6_000, false),
+            mk(5, 7_000, true),
+        ];
+        // Tied with P3 at 6000: the lower id ranks higher, so P3 is above P4.
+        assert_eq!(strike_target(&players, 4, None), Some(3));
+        // P5 above P3 is shielded: the strike goes on to P2.
+        assert_eq!(strike_target(&players, 3, None), Some(2));
+        // Our own fresher HP counts: at 9500 nobody is above, so the nearest below.
+        assert_eq!(strike_target(&players, 1, Some(9_500)), Some(2));
+        // The top player strikes down.
+        assert_eq!(strike_target(&players, 2, None), Some(3));
     }
 
     #[test]
