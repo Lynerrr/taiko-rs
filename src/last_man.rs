@@ -1217,7 +1217,6 @@ impl State {
 
     pub(crate) fn featured_last_man(&self) -> Option<Featured> {
         let clock = self.event_clock.unwrap_or_else(crate::discord::unix_now);
-        let schedule = countdown(clock)?;
         if let Some(room) = self.mp_menu.rooms.iter().find(|room| room.last_man) {
             return Some(if room.in_match {
                 Featured::Watching(room.id)
@@ -1228,6 +1227,7 @@ impl State {
                 }
             });
         }
+        let schedule = countdown(clock)?;
         if let Some(room) = self.open_last_man_lobby(clock) {
             return Some(Featured::Open {
                 room,

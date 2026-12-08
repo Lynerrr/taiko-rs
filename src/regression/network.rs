@@ -6789,10 +6789,22 @@ fn multiplayer_features_the_last_man_through_its_weekly_window() {
     assert!(wait_for(&mut s, &mut now, |s| s.mp_connecting.is_none()));
 
     s.event_clock = Some(saturday + 45 * 60);
+    let running_late = frame(&mut s, now);
+    assert!(shows(&running_late, "In progress"), "listed, it's still on");
+    s.mp_menu.rooms.truncate(1);
     let gone = frame(&mut s, now);
     assert!(!shows(&gone, "The Last Man"));
     assert!(!shows(&gone, "Event room (hidden"));
     assert!(shows(&gone, "Normal lobby"));
+
+    s.event_clock = Some(saturday - 3 * 86_400);
+    s.mp_menu.rooms.push(room(8, "Weekday event room", true));
+    let weekday = frame(&mut s, now);
+    assert!(
+        shows(&weekday, "Open · 3 players"),
+        "a staff-opened event any day"
+    );
+    assert!(!shows(&weekday, "Weekday event room"));
 }
 
 #[test]
