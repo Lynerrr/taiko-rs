@@ -1515,7 +1515,6 @@
 "Ghost mode" = "Режим призрака"
 "Final standings" = "Итоги"
 "ELIMINATED  ·  You're now a ghost: strike & vote!" = "ВЫБЫЛИ  ·  Теперь вы призрак: бейте и голосуйте!"
-"   LIVE EVENT" = "   СОБЫТИЕ"
 "Left/Right: other player   A: everyone   Esc: leave" = "Влево/Вправо: другой игрок   A: все   Esc: выйти"
 
 "LENGTH" = "ДЛИНА"
@@ -1523,3 +1522,15 @@
 "HP" = "HP"
 "RATE" = "СКОРОСТЬ"
 "No mods" = "Без модов"
+
+"The Last Man" = "The Last Man"
+"Starts in {hours}h {minutes}m" = "Начало через {hours} ч {minutes} мин"
+"Starts in {minutes}m" = "Начало через {minutes} мин"
+"Coming soon" = "Скоро начнётся"
+"In progress" = "Событие идёт"
+"Open · 1 player" = "Открыто · 1 игрок"
+"Open · {players} players" = "Открыто · Игроков: {players}"
+"Join" = "Войти"
+"Watch" = "Смотреть"
+"Sign in to join" = "Войдите для участия"
+"Lobby is open" = "Лобби открыто"

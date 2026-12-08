@@ -187,6 +187,127 @@ pub(crate) enum Countdown {
     Soon,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Featured {
+    Scheduled(Countdown),
+    Open { room: u32, players: Option<u32> },
+    Watching(u32),
+}
+
+impl Featured {
+    pub(crate) fn room(self) -> Option<u32> {
+        match self {
+            Self::Scheduled(_) => None,
+            Self::Open { room, .. } | Self::Watching(room) => Some(room),
+        }
+    }
+}
+
+pub(crate) const FEATURED_HEIGHT: f32 = 66.0;
+
+pub(crate) fn draw_featured(
+    c: &mut Canvas,
+    [x, y, w]: [f32; 3],
+    event: Featured,
+    selection: Option<(usize, bool)>,
+) {
+    let h = FEATURED_HEIGHT;
+    let selected = selection.is_some_and(|(_, selected)| selected)
+        || (selection.is_some() && c.hovered(x, y, w, h));
+    c.round_rect(
+        [x, y],
+        [w, h],
+        8.0,
+        rgba(if selected { 0x47311f } else { 0x2c201c }, 1.0),
+        rgba(OPEN_COLOUR, if selected { 0.95 } else { 0.45 }),
+        if selected { 1.5 } else { 1.0 },
+    );
+    c.circle(
+        x + 33.0,
+        y + h / 2.0,
+        21.0,
+        rgba(OPEN_COLOUR, 0.12),
+        rgba(OPEN_COLOUR, 0.45),
+        1.0,
+    );
+    style::icon(
+        c,
+        &ICON_CROWN,
+        [x + 33.0, y + h / 2.0],
+        26.0,
+        OPEN_COLOUR,
+        1.0,
+    );
+    style::title(
+        c,
+        x + 64.0,
+        y + 13.0,
+        13.0,
+        style::ink::PRIMARY,
+        tr!("The Last Man"),
+    );
+    let status = match event {
+        Featured::Scheduled(Countdown::Starts(left)) => {
+            let minutes = left.div_ceil(60);
+            let (hours, minutes) = (minutes / 60, minutes % 60);
+            if hours > 0 {
+                tr!("Starts in {hours}h {minutes}m"; hours, minutes)
+            } else {
+                tr!("Starts in {minutes}m"; minutes)
+            }
+        }
+        Featured::Scheduled(Countdown::Live | Countdown::Soon) => tr!("Coming soon").to_string(),
+        Featured::Scheduled(Countdown::InProgress) => tr!("In progress").to_string(),
+        Featured::Open {
+            players: Some(1), ..
+        } => tr!("Open · 1 player").to_string(),
+        Featured::Open {
+            players: Some(players),
+            ..
+        } => tr!("Open · {players} players"; players),
+        Featured::Open { players: None, .. } => tr!("Lobby is open").to_string(),
+        Featured::Watching(_) => tr!("In progress").to_string(),
+    };
+    let action = match (selection, event) {
+        (Some(_), Featured::Open { .. }) => tr!("Join"),
+        (Some(_), Featured::Watching(_)) => tr!("Watch"),
+        (None, Featured::Open { .. } | Featured::Watching(_)) => tr!("Sign in to join"),
+        _ => "",
+    };
+    let action_w = if action.is_empty() {
+        0.0
+    } else {
+        let width = Canvas::text_width(7.0, action) + 18.0;
+        let left = x + w - width - 12.0;
+        c.round_rect(
+            [left, y + 35.0],
+            [width, 18.0],
+            4.0,
+            rgba(OPEN_COLOUR, 0.13),
+            rgba(OPEN_COLOUR, 0.5),
+            1.0,
+        );
+        c.text_centered(
+            left + width / 2.0,
+            y + 40.0,
+            7.0,
+            rgba(OPEN_COLOUR, 1.0),
+            action,
+        );
+        width + 10.0
+    };
+    c.text(
+        x + 64.0,
+        y + 40.0,
+        8.0,
+        rgba(OPEN_COLOUR, 1.0),
+        &Canvas::fit(8.0, w - 76.0 - action_w, &status),
+    );
+    if let Some((row, _)) = selection {
+        c.hit(x, y, w, h, Hit::MpRow(row));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PlayOverlay {
     #[default]
@@ -1008,6 +1129,28 @@ impl State {
             room.client
                 .send(net::ClientMsg::LastManVote { round, twist });
         }
+    }
+
+    pub(crate) fn featured_last_man(&self) -> Option<Featured> {
+        let clock = self.event_clock.unwrap_or_else(crate::discord::unix_now);
+        let schedule = countdown(clock)?;
+        if let Some(room) = self.mp_menu.rooms.iter().find(|room| room.last_man) {
+            return Some(if room.in_match {
+                Featured::Watching(room.id)
+            } else {
+                Featured::Open {
+                    room: room.id,
+                    players: Some(room.players),
+                }
+            });
+        }
+        if let Some(room) = self.open_last_man_lobby(clock) {
+            return Some(Featured::Open {
+                room,
+                players: None,
+            });
+        }
+        Some(Featured::Scheduled(schedule))
     }
 
     /// An open Last Man lobby the game has seen at `clock` (unix seconds): one in the lobby list

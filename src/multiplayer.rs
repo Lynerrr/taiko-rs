@@ -371,6 +371,7 @@ pub enum Row {
     NewMode,
     NewPassword,
     NewSlots,
+    LastMan,
     Lobby(usize),
     LogOut,
     /// Joining a locked lobby: its password, then join or not.
@@ -432,6 +433,7 @@ pub struct Menu {
     /// The form shown in place of the login (or the lobbies).
     pub form: Form,
     pub rooms: Vec<online::RoomInfo>,
+    pub featured_last_man: bool,
     /// Whether the server answered the last request (None: not asked yet).
     pub online: Option<Result<(), String>>,
     pub account_request: Option<Receiver<Result<online::Reply, String>>>,
@@ -526,7 +528,16 @@ impl Menu {
                 rows.extend([Row::JoinPassword, Row::JoinLocked, Row::CancelJoin])
             }
             (true, _) => {
-                rows.extend((0..self.rooms.len()).map(Row::Lobby));
+                if self.featured_last_man {
+                    rows.push(Row::LastMan);
+                }
+                rows.extend(
+                    self.rooms
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, room)| !room.last_man)
+                        .map(|(i, _)| Row::Lobby(i)),
+                );
                 rows.push(Row::NewMode);
                 if !self.new_last_man {
                     rows.extend([Row::NewPassword, Row::NewSlots]);
@@ -1038,7 +1049,14 @@ fn padlock(c: &mut Canvas, x: f32, y: f32, size: f32, colour: u32) {
 /// with a password, how full they are) and the account and a new lobby's settings on the
 /// right; joining a locked lobby asks for its password first. The header says whether the
 /// server answers; its address shows only under the pointer.
-pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: bool) {
+pub fn draw_menu(
+    c: &mut Canvas,
+    menu: &Menu,
+    server: &str,
+    status: &str,
+    busy: bool,
+    event: Option<crate::last_man::Featured>,
+) {
     let w = c.width;
     let (state, light) = match &menu.online {
         Some(Ok(())) => (tr!("Online", "オンライン", "Онлайн"), 0x86E05A),
@@ -1069,8 +1087,14 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
     let in_lobbies = menu.account.is_some() && menu.form == Form::Main;
     match (in_lobbies, &menu.joining) {
         (true, Some(room)) => draw_join_prompt(c, menu, room, &rows, cursor),
-        (true, None) => draw_lobbies(c, menu, &rows, cursor),
-        (false, _) => draw_account(c, menu, &rows, cursor),
+        (true, None) => draw_lobbies(c, menu, &rows, cursor, event),
+        (false, _) => draw_account(
+            c,
+            menu,
+            &rows,
+            cursor,
+            event.filter(|_| menu.form == Form::Main),
+        ),
     }
 
     edge_scrims(c, false);
@@ -1121,11 +1145,21 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
 }
 
 /// Logged out (or in one of the account's forms): its card, in the middle.
-fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
+fn draw_account(
+    c: &mut Canvas,
+    menu: &Menu,
+    rows: &[Row],
+    cursor: usize,
+    event: Option<crate::last_man::Featured>,
+) {
     let w = c.width;
     let col = (w - 48.0).min(crate::mobile::pick(420.0, 640.0));
     let x = (w - col) / 2.0;
-    let (top, bottom) = (crate::mobile::pick(52.0, 54.0), 432.0);
+    let (mut top, bottom) = (crate::mobile::pick(52.0, 54.0), 432.0);
+    if let Some(event) = event {
+        crate::last_man::draw_featured(c, [x - 14.0, top, col + 28.0], event, None);
+        top += crate::last_man::FEATURED_HEIGHT + 8.0;
+    }
     let (rh, step) = (
         crate::mobile::pick(30.0, 46.0),
         crate::mobile::pick(38.0, 52.0),
@@ -1343,7 +1377,13 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
 }
 
 /// Logged in: the lobbies (left), the account and a new lobby (right).
-fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
+fn draw_lobbies(
+    c: &mut Canvas,
+    menu: &Menu,
+    rows: &[Row],
+    cursor: usize,
+    event: Option<crate::last_man::Featured>,
+) {
     let w = c.width;
     let phone = crate::mobile::active();
     let (top, bottom) = if phone { (54.0, 454.0) } else { (52.0, 428.0) };
@@ -1359,7 +1399,7 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
     // The lobbies.
     card(c, lx, top, lw, bottom - top);
     card_heading(c, lx + 14.0, top + 12.0, tr!("LOBBIES", "ロビー", "ЛОББИ"));
-    let count = menu.rooms.len();
+    let count = menu.rooms.iter().filter(|room| !room.last_man).count();
     let chip = refresh_chip(c, lx + lw - 14.0, top + crate::mobile::pick(9.0, 6.0));
     c.text_right(
         lx + lw - 14.0 - chip - 8.0,
@@ -1380,7 +1420,15 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         })
         .collect();
     let row_h = crate::mobile::pick(40.0, 62.0);
-    let list_top = top + 32.0;
+    let mut list_top = top + 32.0;
+    if let Some(event) = event {
+        let selection = rows
+            .iter()
+            .position(|&row| row == Row::LastMan)
+            .map(|index| (index, index == cursor));
+        crate::last_man::draw_featured(c, [lx + 8.0, list_top, lw - 16.0], event, selection);
+        list_top += crate::last_man::FEATURED_HEIGHT + 8.0;
+    }
     let shown = ((bottom - list_top - 6.0) / row_h).floor().max(1.0) as usize;
     let first = lobby_rows
         .iter()
@@ -1489,9 +1537,6 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
             &Canvas::fit(9.0, x + rw_ - right - tx, &r.title),
         );
         let mut info = format!("{} {}", tr!("host", "ホスト", "хост"), r.host);
-        if r.last_man {
-            info.push_str(tr!("   LIVE EVENT"));
-        }
         if r.mapguessr {
             info.push_str("   MAPGUESSR");
         }

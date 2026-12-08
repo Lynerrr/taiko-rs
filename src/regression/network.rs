@@ -6552,6 +6552,85 @@ fn refusing_event_server() -> (String, Arc<Mutex<Vec<u32>>>) {
 }
 
 #[test]
+fn multiplayer_features_the_last_man_through_its_weekly_window() {
+    use crate::hit::Hit;
+    let (server, joins) = refusing_event_server();
+    let mut s = state_with(harness::config(), Vec::new());
+    s.cfg.online_server = server;
+    s.cfg.online_token = "token".into();
+    s.mp_menu.account = Some("Rin".into());
+    s.mp_menu.last_refresh = Some(Instant::now());
+    s.scene = MpMenu::scene();
+    let mut now = Instant::now();
+    let saturday = 1_797_087_600;
+    let room = |id, title: &str, last_man| online::RoomInfo {
+        id,
+        title: title.into(),
+        host: "Maeko".into(),
+        players: 3,
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        locked: false,
+        slots: 16,
+        defense: false,
+        last_man,
+    };
+    s.mp_menu.rooms = vec![room(1, "Normal lobby", false)];
+    s.event_clock = Some(saturday - 86_401);
+    assert!(!shows(&frame(&mut s, now), "The Last Man"));
+    s.event_clock = Some(saturday - 86_400);
+    let soon = frame(&mut s, now);
+    assert!(shows(&soon, "Starts in 24h 0m"));
+    assert!(shows(&soon, "Normal lobby"));
+    assert!(!s.mp_menu.rows().contains(&multiplayer::Row::LastMan));
+
+    s.event_clock = Some(saturday - 60);
+    s.social_down(Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    s.social.notes.clear();
+    assert!(shows(&frame(&mut s, now), "Lobby is open"));
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |_| joins
+        .lock()
+        .unwrap()
+        .as_slice()
+        == [7]));
+    assert!(wait_for(&mut s, &mut now, |s| s.mp_connecting.is_none()));
+
+    s.mp_menu
+        .rooms
+        .push(room(7, "Event room (hidden from lobby rows)", true));
+    let open = frame(&mut s, now);
+    assert!(shows(&open, "Open · 3 players"));
+    assert!(!shows(&open, "Event room (hidden"));
+    #[cfg(target_os = "linux")]
+    assert_snapshot("last-man-featured-open", &screen(&open, &["fps"]));
+
+    s.mp_menu.rooms[1].in_match = true;
+    let live = frame(&mut s, now);
+    assert!(shows(&live, "In progress"));
+    assert!(shows(&live, "Watch"));
+    let card = live.hits.iter().find(|h| h.hit == Hit::MpRow(0)).unwrap();
+    assert!(card.rect[3] >= last_man::FEATURED_HEIGHT);
+    s.click(card.hit, None);
+    assert!(wait_for(&mut s, &mut now, |_| joins
+        .lock()
+        .unwrap()
+        .as_slice()
+        == [7, 7]));
+    assert!(wait_for(&mut s, &mut now, |s| s.mp_connecting.is_none()));
+
+    s.event_clock = Some(saturday + 45 * 60);
+    let gone = frame(&mut s, now);
+    assert!(!shows(&gone, "The Last Man"));
+    assert!(!shows(&gone, "Event room (hidden"));
+    assert!(shows(&gone, "Normal lobby"));
+}
+
+#[test]
 fn a_dropped_last_man_connection_joins_the_event_again_for_a_while() {
     let songs = Songs::new("last-man-rejoin", &[maps::basics()]);
     let (server, joins) = refusing_event_server();

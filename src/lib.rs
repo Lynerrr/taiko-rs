@@ -9377,6 +9377,13 @@ impl State {
                         self.mp_connecting =
                             Some(multiplayer::start_online(server, request, account, None));
                     }
+                    Row::LastMan => {
+                        if let Some(room) =
+                            self.featured_last_man().and_then(last_man::Featured::room)
+                        {
+                            self.join_last_man(room);
+                        }
+                    }
                     Row::Lobby(k) => {
                         let Some(room) = menu.rooms.get(k).cloned() else {
                             return;
@@ -9396,13 +9403,9 @@ impl State {
                             self.mp_status.clear();
                         } else {
                             self.mp_status = format!("joining {}...", room.title);
-                            let request = if room.last_man {
-                                last_man::join_request(token, room.id)
-                            } else {
-                                online::Request::JoinRoom {
-                                    token,
-                                    room: room.id,
-                                }
+                            let request = online::Request::JoinRoom {
+                                token,
+                                room: room.id,
                             };
                             self.mp_connecting =
                                 Some(multiplayer::start_online(server, request, account, None));

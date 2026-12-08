@@ -1515,7 +1515,6 @@
 "Ghost mode" = "ゴーストモード"
 "Final standings" = "最終順位"
 "ELIMINATED  ·  You're now a ghost: strike & vote!" = "脱落  ·  ゴーストになった: 攻撃と投票を!"
-"   LIVE EVENT" = "   ライブイベント"
 "Left/Right: other player   A: everyone   Esc: leave" = "左右: 他のプレイヤー   A: 全員   Esc: 退出"
 
 "LENGTH" = "長さ"
@@ -1523,3 +1522,15 @@
 "HP" = "HP"
 "RATE" = "速度"
 "No mods" = "MODなし"
+
+"The Last Man" = "The Last Man"
+"Starts in {hours}h {minutes}m" = "開始まで{hours}時間{minutes}分"
+"Starts in {minutes}m" = "開始まで{minutes}分"
+"Coming soon" = "まもなく開催"
+"In progress" = "開催中"
+"Open · 1 player" = "参加受付中 · 1人"
+"Open · {players} players" = "参加受付中 · {players}人"
+"Join" = "参加"
+"Watch" = "観戦"
+"Sign in to join" = "参加するにはログイン"
+"Lobby is open" = "参加受付中"
