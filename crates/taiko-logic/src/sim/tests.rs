@@ -307,6 +307,42 @@ fn hp_passes_a_clean_play_and_fails_an_empty_one() {
 }
 
 #[test]
+fn event_health_scales_ranked_deltas_and_counts_combo_milestones() {
+    let mut ranked = modded("AH");
+    let mut event = modded("AH");
+    ranked.hp = 0.8;
+    event.set_event_health(
+        0.8,
+        3,
+        EventHealthRules {
+            respawn_hp: 0.5,
+            regen_scale: 0.15,
+            miss_scale: 1.4,
+            combo_step: 100,
+        },
+    );
+    event.take_event_hit(0.08);
+    assert!((event.hp - 0.72).abs() < 1e-12);
+
+    event.stats.combo = 99;
+    for game in [&mut ranked, &mut event] {
+        game.apply(0, Judge::Great, game.map.notes[0].time, None);
+        game.apply(1, Judge::Miss, game.map.notes[1].time, None);
+    }
+    assert_eq!(event.event_health().unwrap().streak_hits, 1);
+    let expected_ranked = 0.8 + ranked.active_hp_great - ranked.active_hp_miss;
+    let expected_event = 0.72 + ranked.active_hp_great * 0.15 - ranked.active_hp_miss * 1.4;
+    assert!((ranked.hp - expected_ranked).abs() < 1e-12);
+    assert!((event.hp - expected_event).abs() < 1e-12);
+
+    event.take_event_hit(1.0);
+    assert_eq!(event.hp, 0.5);
+    assert_eq!(event.event_health().unwrap().lives, 2);
+    assert!(!event.failed());
+    assert_eq!(event.stats.miss, 1);
+}
+
+#[test]
 fn sudden_death_and_perfect_fail_early() {
     let mut g = modded("SD");
     let first = g.map.notes[0].time;

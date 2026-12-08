@@ -619,3 +619,17 @@ fn stats_formulas() {
     );
     assert_snapshot("gameplay-stats-formulas", &line);
 }
+
+#[test]
+fn last_man_judgements_count_dons_and_kats_even_when_rolls_and_swells_score() {
+    let map = maps::rolls_and_swells().beatmap();
+    let fingerprint_notes = map
+        .notes
+        .iter()
+        .filter(|note| matches!(note.kind, beatmap::Kind::Don | beatmap::Kind::Kat))
+        .count() as u32;
+    let game = play(&map, Player::Perfect, &["AH"]);
+    let stats = game.stats();
+    assert!(stats.roll_ticks > 0 && stats.swells > 0);
+    assert_eq!(stats.great + stats.ok + stats.miss, fingerprint_notes);
+}

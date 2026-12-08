@@ -6,7 +6,7 @@
 use super::*;
 
 /// Virtual canvas widths (the canvas is 480 tall): 5:4, 4:3, 16:10, 16:9, 21:9.
-const WIDTHS: [f32; 5] = [600.0, 640.0, 768.0, 853.3, 1120.0];
+pub(crate) const WIDTHS: [f32; 5] = [600.0, 640.0, 768.0, 853.3, 1120.0];
 /// Phones (half resolution, text on the pixel grid): 16:9, 19.5:9, 20:9.
 const PHONE_WIDTHS: [f32; 3] = [853.3, 1040.0, 1066.7];
 
@@ -102,6 +102,8 @@ pub(crate) fn state() -> State {
     s.window_w = 1920.0;
     s.window_h = 1080.0;
     s.mouse = (-1000.0, -1000.0);
+    // The Last Man's countdown is up (2h 14m before it), so the main menu is checked with it.
+    s.event_clock = Some(1_797_087_600 - 8_040);
     s
 }
 
@@ -945,6 +947,7 @@ fn assert_every_screen_fits() {
             locked: i % 3 == 0,
             slots: 16,
             defense: i % 2 == 1,
+            last_man: false,
         })
         .collect();
     check(&mut s, "multiplayer menu no email", &mut out);
@@ -1168,6 +1171,7 @@ fn assert_every_screen_fits() {
             locked: true,
             slots: 8,
             defense: true,
+            last_man: false,
         }],
         log: (0..10)
             .map(|i| format!("12:{i:02} auneu muted {LONG_NAME}{i} for 30 minutes"))
@@ -2873,18 +2877,20 @@ fn the_results_fit_on_one_screen_at_every_width_and_on_a_phone() {
 fn audit_client_screens_translations_layout() {
     use crate::lang::{self, Lang};
     let build = |s: &mut State, lang: Lang, w: f32| -> Canvas {
-        s.play_when_scanned = false;
         s.cfg.language = lang;
         lang::set(lang);
+        // The chart paths in this fixture cannot be opened.
+        s.play_when_scanned = false;
+        let now = Instant::now();
+        s.build_frame(&mut Canvas::default(), now, w);
+        s.select.set_cursor(0);
+        s.scene_since = now - Duration::from_secs(5);
+        s.toast = None;
         let mut c = Canvas {
             audit: true,
             ..Default::default()
         };
-        s.scene_since = Instant::now() - Duration::from_secs(5);
-        s.toast = None;
-        s.build_frame(&mut c, Instant::now(), w);
-        s.select.set_cursor(0);
-        s.build_frame(&mut c, Instant::now() + Duration::from_millis(16), w);
+        s.build_frame(&mut c, now + Duration::from_millis(16), w);
         c
     };
 

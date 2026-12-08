@@ -20,7 +20,7 @@ pub fn text() -> &'static str {
     match crate::lang::current() {
         Lang::Ja => include_str!("../assets/terms/ja.txt"),
         Lang::Ru => include_str!("../assets/terms/ru.txt"),
-        Lang::En | Lang::ZhCn => include_str!("../assets/terms/en.txt"),
+        Lang::En | Lang::ZhCn | Lang::El => include_str!("../assets/terms/en.txt"),
     }
 }
 

@@ -1,0 +1,2907 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use taiko_proto::last_man::{
+    FEATURE, FULL_HP, GHOSTS_FEATURE, Report, RoundRules, Snapshot, Standing, Twist,
+};
+
+use crate::hit::{Canvas, Hit};
+use crate::render::{self, rgba};
+use crate::screens::{lobby::Lobby, mp_wait::MpWait};
+use crate::style::{self, Icon};
+use crate::{Game, State, multiplayer, net};
+
+const REPORT_INTERVAL: Duration = Duration::from_millis(220);
+/// How long the game tries to join a running event again after its connection dropped: the
+/// room keeps a contestant's run as long.
+const REJOIN_FOR: Duration = Duration::from_secs(30);
+const REJOIN_RETRY: Duration = Duration::from_secs(2);
+const HIT_TIME: Duration = Duration::from_millis(1100);
+const LIFE_LOST_TIME: Duration = Duration::from_millis(2200);
+const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
+
+const RED: u32 = 0xff5575;
+const AMBER: u32 = 0xf5a95c;
+const GREEN: u32 = 0x6fe0a0;
+const LOCAL_NAME: u32 = 0xa3e8ff;
+const GHOST: u32 = 0xb59cff;
+const SILVER: u32 = 0xd6dceb;
+const BRONZE: u32 = 0xd99b66;
+pub(crate) const OPEN_COLOUR: u32 = 0xffcf76;
+
+/// Saturday 15:00 UTC, when the event starts every week, in seconds into a Unix week (which
+/// starts on a Thursday).
+const WEEKLY_START: u64 = 2 * 86_400 + 15 * 3_600;
+const WEEK: u64 = 7 * 86_400;
+/// How long before the start the main menu counts down, how long the lobby stays open for joins,
+/// and how long the banner shows the event as in progress.
+const COUNTDOWN_LEAD: u64 = 86_400;
+const LOBBY_OPEN_FOR: u64 = 10 * 60;
+const LIVE_FOR: u64 = 45 * 60;
+
+static BANNER_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+const ICON_CROWN: Icon = [
+    "................",
+    "................",
+    ".......##.......",
+    "..#...####...#..",
+    ".##...####...##.",
+    ".###..####..###.",
+    ".####.####.####.",
+    ".##############.",
+    ".##############.",
+    "..############..",
+    "..############..",
+    "..############..",
+    "................",
+    "..############..",
+    "..############..",
+    "................",
+];
+
+const ICON_HEART: Icon = [
+    "................",
+    "................",
+    "..####....####..",
+    ".######..######.",
+    "################",
+    "################",
+    "################",
+    "################",
+    ".##############.",
+    "..############..",
+    "...##########...",
+    "....########....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
+    "................",
+];
+
+const ICON_GHOST: Icon = [
+    "................",
+    ".....######.....",
+    "...##########...",
+    "..############..",
+    "..############..",
+    ".##############.",
+    ".###..####..###.",
+    ".###..####..###.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".###..####..###.",
+    ".##....##....##.",
+    "................",
+];
+
+const ICON_TARGET: Icon = [
+    ".......##.......",
+    ".......##.......",
+    "....########....",
+    "...###.##.###...",
+    "..##...##...##..",
+    "..##........##..",
+    ".##..........##.",
+    "#####..##..#####",
+    "#####..##..#####",
+    ".##..........##.",
+    "..##........##..",
+    "..##...##...##..",
+    "...###.##.###...",
+    "....########....",
+    ".......##.......",
+    ".......##.......",
+];
+
+const ICON_HIDDEN: Icon = [
+    ".............##.",
+    "............##..",
+    ".....######.##..",
+    "...#########....",
+    "..#####.###.##..",
+    ".####..##..####.",
+    "###...##.....###",
+    "###..##......###",
+    ".###.##....####.",
+    "..####....####..",
+    "...##.#######...",
+    "..##..######....",
+    ".##.............",
+    "##..............",
+    "................",
+    "................",
+];
+
+const ICON_SPRINT: Icon = [
+    "........####....",
+    ".......####.....",
+    "......####......",
+    ".....####.......",
+    "....####........",
+    "...###########..",
+    "..############..",
+    "..###########...",
+    ".......####.....",
+    "......####......",
+    ".....####.......",
+    "....####........",
+    "...####.........",
+    "..####..........",
+    "..##............",
+    "................",
+];
+
+const ICON_PRECISION: Icon = [
+    ".......##.......",
+    "......####......",
+    ".....######.....",
+    "....###..###....",
+    "...###....###...",
+    "..###..##..###..",
+    ".###..####..###.",
+    "###..######..###",
+    "###..######..###",
+    ".###..####..###.",
+    "..###..##..###..",
+    "...###....###...",
+    "....###..###....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Countdown {
+    /// Seconds to the start.
+    Starts(u64),
+    /// First 10 minutes after start: lobby open for players to join Round 1.
+    Live,
+    /// Rounds already underway: latecomers cannot join the roster.
+    InProgress,
+    /// The start time has come but no open lobby has been seen yet.
+    Soon,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PlayOverlay {
+    #[default]
+    Compact,
+    Minimal,
+    Hidden,
+}
+
+/// The main menu's countdown at `unix` seconds (UTC): none outside the day before the start
+/// and the event's first 45 minutes.
+pub(crate) fn countdown(unix: u64) -> Option<Countdown> {
+    let since = (unix + WEEK - WEEKLY_START) % WEEK;
+    if since < LOBBY_OPEN_FOR {
+        return Some(Countdown::Live);
+    }
+    if since < LIVE_FOR {
+        return Some(Countdown::InProgress);
+    }
+    let left = WEEK - since;
+    (left <= COUNTDOWN_LEAD).then_some(Countdown::Starts(left))
+}
+
+/// The main menu's card at `unix`: "lobby open" only once the game has seen an open Last Man
+/// lobby, whatever the clock says, and only inside the event's window.
+pub(crate) fn banner(unix: u64, lobby_open: bool) -> Option<Countdown> {
+    Some(match countdown(unix)? {
+        _ if lobby_open => Countdown::Live,
+        Countdown::Live => Countdown::Soon,
+        other => other,
+    })
+}
+
+pub(crate) fn countdown_text(countdown: Countdown) -> String {
+    match countdown {
+        Countdown::Soon => tr!("The Last Man is starting soon").to_string(),
+        Countdown::Live => tr!("The Last Man is on: join it from Multiplayer").to_string(),
+        Countdown::InProgress => tr!("The Last Man is in progress").to_string(),
+        Countdown::Starts(left) => {
+            let minutes = left.div_ceil(60);
+            let (hours, minutes) = (minutes / 60, minutes % 60);
+            if hours > 0 {
+                tr!("The Last Man in {hours}h {minutes}m"; hours, minutes)
+            } else {
+                tr!("The Last Man in {minutes}m"; minutes)
+            }
+        }
+    }
+}
+
+/// The countdown card at the top of the main menu; a click opens Multiplayer.
+pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
+    let text = countdown_text(countdown);
+    let live = matches!(countdown, Countdown::Live);
+    let in_progress = matches!(countdown, Countdown::InProgress);
+    let animate = render::animations();
+    let pulse = style::pulse();
+    let kiai = style::kiai();
+
+    let badge = match countdown {
+        Countdown::Live => tr!("LOBBY OPEN"),
+        Countdown::InProgress => tr!("IN PROGRESS"),
+        Countdown::Soon => tr!("STARTING SOON"),
+        Countdown::Starts(_) => tr!("WEEKLY EVENT"),
+    };
+    let action = if live {
+        tr!("JOIN >")
+    } else if in_progress {
+        tr!("VIEW >")
+    } else {
+        "SAT 15:00 UTC"
+    };
+    let text_size = 8.0;
+    let badge_size = 6.0;
+    let text_w = Canvas::text_width(text_size, &text);
+    let top_w =
+        Canvas::text_width(badge_size, badge) + Canvas::text_width(badge_size, action) + 24.0;
+    let icon_pad = 36.0;
+    let right_pad = 14.0;
+    // Between the menu's logo and the window's right edge, centred when there's room.
+    let left = crate::settings::brand_end() + 12.0;
+    let right = c.width - 10.0;
+    let width = (text_w.max(top_w) + icon_pad + right_pad).clamp(224.0, (right - left).max(224.0));
+    let height = 34.0;
+    // Clear of the account buttons at the top right, which it can reach on a narrow window.
+    let [x, y] = [((c.width - width) / 2.0).max(left).min(right - width), 20.0];
+    let hover = c.hovered(x, y, width, height);
+
+    let accent = if live {
+        RED
+    } else if in_progress {
+        GHOST
+    } else {
+        OPEN_COLOUR
+    };
+    let fill_col = if hover { 0x241d29 } else { style::tone::PANEL };
+    let edge_alpha = if hover {
+        1.0
+    } else if live {
+        0.78 + 0.22 * pulse
+    } else {
+        0.55 + 0.25 * pulse
+    };
+
+    c.round_rect(
+        [x, y],
+        [width, height],
+        style::radius::PANEL,
+        rgba(fill_col, 0.95),
+        rgba(accent, edge_alpha),
+        if hover { 1.5 } else { 1.0 },
+    );
+
+    // Subtle sweeping sheen across the card while the event is live.
+    if live && animate {
+        let now = render::frame_now();
+        let epoch = *BANNER_EPOCH.get_or_init(|| now);
+        let cycle = 3.2;
+        let phase = (now.saturating_duration_since(epoch).as_secs_f32() % cycle) / 0.85;
+        if phase < 1.0 {
+            let band = 48.0;
+            let mid = x - band + phase * (width + band * 2.0);
+            let start = c.shapes.len();
+            const STEPS: usize = 6;
+            let step = band / STEPS as f32;
+            for k in 0..STEPS {
+                let d = (k as f32 + 0.5) / STEPS as f32 * 2.0 - 1.0;
+                let a = 0.11 * (1.0 - d.abs());
+                c.rect(
+                    mid - band / 2.0 + k as f32 * step,
+                    y,
+                    step,
+                    height,
+                    rgba(OPEN_COLOUR, a),
+                );
+            }
+            c.clip_since(start, x, y, width, height);
+        }
+    }
+
+    // Left accent stripe.
+    c.round_rect(
+        [x + 1.0, y + 4.0],
+        [3.0, height - 8.0],
+        1.5,
+        rgba(accent, if hover { 1.0 } else { 0.85 + 0.15 * pulse }),
+        rgba(0, 0.0),
+        0.0,
+    );
+
+    // Left pixel-art crown tile with subtle kiai glitch split.
+    let tile_x = x + 9.0;
+    let tile_y = y + 6.0;
+    let tile_s = 22.0;
+    c.round_rect(
+        [tile_x, tile_y],
+        [tile_s, tile_s],
+        style::radius::SMALL,
+        rgba(
+            if live {
+                0x351822
+            } else if in_progress {
+                0x221b33
+            } else {
+                0x2b2218
+            },
+            0.95,
+        ),
+        rgba(accent, 0.45),
+        1.0,
+    );
+    let [icx, icy] = [tile_x + tile_s / 2.0, tile_y + tile_s / 2.0];
+    let split = if animate { kiai * pulse * 1.4 } else { 0.0 };
+    if split > 0.2 {
+        style::icon(c, &ICON_CROWN, [icx - split, icy], 14.0, 0x9f2137, 0.85);
+        style::icon(c, &ICON_CROWN, [icx + split, icy], 14.0, 0x2a9fb5, 0.85);
+    }
+    style::icon(c, &ICON_CROWN, [icx, icy], 14.0, OPEN_COLOUR, 1.0);
+
+    // Top metadata line: badge + schedule/action hint.
+    let tx = x + icon_pad;
+    let max_text_w = width - icon_pad - right_pad;
+    let top_y = y + 6.0;
+    if live {
+        let dot_alpha = if animate {
+            let now = render::frame_now();
+            let epoch = *BANNER_EPOCH.get_or_init(|| now);
+            0.45 + 0.55
+                * (now.saturating_duration_since(epoch).as_secs_f32() * 4.5)
+                    .sin()
+                    .abs()
+        } else {
+            1.0
+        };
+        c.round_rect(
+            [tx, top_y + 1.0],
+            [4.5, 4.5],
+            2.25,
+            rgba(RED, dot_alpha),
+            rgba(0, 0.0),
+            0.0,
+        );
+        c.text(tx + 8.0, top_y, badge_size, rgba(RED, 1.0), badge);
+    } else {
+        c.text(
+            tx,
+            top_y,
+            badge_size,
+            rgba(if in_progress { GHOST } else { OPEN_COLOUR }, 0.88),
+            badge,
+        );
+    }
+    c.text_right(
+        x + width - right_pad,
+        top_y,
+        badge_size,
+        rgba(
+            if live || hover {
+                OPEN_COLOUR
+            } else {
+                style::ink::CAPTION
+            },
+            1.0,
+        ),
+        action,
+    );
+
+    // Main countdown text.
+    let fitted = Canvas::fit(text_size, max_text_w, &text);
+    style::title(
+        c,
+        tx,
+        y + 17.5,
+        text_size,
+        if live || hover {
+            style::ink::PRIMARY
+        } else {
+            OPEN_COLOUR
+        },
+        &fitted,
+    );
+
+    if hover {
+        style::brackets_in(
+            c,
+            [x - 2.0, y - 2.0, width + 4.0, height + 4.0],
+            1.0,
+            accent,
+        );
+    }
+
+    c.hit(x, y, width, height, Hit::LastManBanner);
+}
+
+pub(crate) fn create_request(token: String) -> crate::online::Request {
+    crate::online::Request::CreateLastMan {
+        token,
+        feature: FEATURE.into(),
+        features: vec![GHOSTS_FEATURE.into()],
+    }
+}
+
+pub(crate) fn join_request(token: String, room: u32) -> crate::online::Request {
+    crate::online::Request::JoinLastMan {
+        token,
+        room,
+        feature: FEATURE.into(),
+        features: vec![GHOSTS_FEATURE.into()],
+    }
+}
+
+fn twist_name(twist: Twist) -> &'static str {
+    match twist {
+        Twist::Hidden => tr!("Hidden"),
+        Twist::Sprint => tr!("Sprint"),
+        Twist::Precision => tr!("Precision"),
+    }
+}
+
+fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
+    match twist {
+        Twist::Hidden => (&ICON_HIDDEN, GHOST, tr!("fade out")),
+        Twist::Sprint => (&ICON_SPRINT, AMBER, tr!("speed up")),
+        Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, tr!("tight OD")),
+    }
+}
+
+/// The Last Man lobby being joined again, until when, and the next try.
+pub(crate) struct Rejoin {
+    room: u32,
+    until: Option<Instant>,
+    next: Option<Instant>,
+}
+
+/// The online lobby of `room` if it runs an event that hasn't finished: worth joining again
+/// when its connection drops.
+pub(crate) fn rejoin_room(room: &multiplayer::Session) -> Option<u32> {
+    let event = room.last_man.as_ref()?;
+    (!event.snapshot.finished)
+        .then_some(room.online_room)
+        .flatten()
+}
+
+/// A round is being played in the room (a ghost's strike counts only then).
+fn round_live(room: &multiplayer::Session) -> bool {
+    room.players
+        .iter()
+        .any(|p| p.status == net::Status::Playing)
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    pub snapshot: Snapshot,
+    pub playing: Option<u8>,
+    last_sent: Option<Instant>,
+    pending: Option<Report>,
+    next_map: Option<net::MapInfo>,
+    sequence: u32,
+    loading_hits: Vec<u16>,
+    hit: Option<HitCue>,
+    /// Our ghost vote: its round and twist.
+    voted: Option<(u8, Twist)>,
+    /// In-game overlay density, cycled with Tab.
+    overlay: PlayOverlay,
+    /// Per-player smoothed HP and damage trail `(current, trail)` in `0.0..=1.0`.
+    visual_hp: HashMap<u32, (f32, f32)>,
+    /// When the local player became a ghost during an active event.
+    ghost_since: Option<Instant>,
+    /// The chart's load time left as the last state said, until `anchor_clock` turns it into
+    /// `load_until`, when loading ends on this game's clock.
+    load_pending: Option<Duration>,
+    load_until: Option<Instant>,
+    /// The local player's lives at the last frame, and when one was last lost.
+    lives_seen: Option<u8>,
+    life_lost: Option<Instant>,
+}
+
+struct HitCue {
+    at: Instant,
+    other: u32,
+    incoming: bool,
+    amount: u16,
+}
+
+pub(crate) fn fraction(hp: u16) -> f64 {
+    f64::from(hp.min(FULL_HP)) / f64::from(FULL_HP)
+}
+
+impl Session {
+    fn prepare(&mut self, round: u8, next_map: Option<net::MapInfo>) {
+        self.playing = Some(round);
+        self.last_sent = None;
+        self.pending = None;
+        self.next_map = next_map;
+        self.sequence = 0;
+        self.loading_hits.clear();
+        self.hit = None;
+        self.lives_seen = None;
+        self.life_lost = None;
+    }
+
+    pub fn cycle_overlay(&mut self) -> &'static str {
+        self.overlay = match self.overlay {
+            PlayOverlay::Compact => PlayOverlay::Minimal,
+            PlayOverlay::Minimal => PlayOverlay::Hidden,
+            PlayOverlay::Hidden => PlayOverlay::Compact,
+        };
+        match self.overlay {
+            PlayOverlay::Compact => tr!("event overlay: compact (Tab)"),
+            PlayOverlay::Minimal => tr!("event overlay: minimal (Tab)"),
+            PlayOverlay::Hidden => tr!("event overlay: hidden (Tab)"),
+        }
+    }
+
+    pub fn overlay_visible(&self) -> bool {
+        self.overlay != PlayOverlay::Hidden
+    }
+
+    #[cfg(test)]
+    pub(crate) fn overlay_mode(&self) -> PlayOverlay {
+        self.overlay
+    }
+
+    pub fn tick_visuals(
+        &mut self,
+        dt_ms: f32,
+        local_id: Option<u32>,
+        local_health: Option<(u16, u8)>,
+    ) {
+        if let Some((_, lives)) = local_health {
+            if self.lives_seen.is_some_and(|seen| lives < seen) {
+                self.life_lost = Some(render::frame_now());
+            }
+            self.lives_seen = Some(lives);
+        }
+        let animate = render::animations();
+        let fast = 1.0 - (-dt_ms / 60.0).exp();
+        let slow = 1.0 - (-dt_ms / 340.0).exp();
+        for p in &self.snapshot.players {
+            let raw_hp = if Some(p.id) == local_id {
+                local_health.map_or(p.hp, |(hp, _)| hp)
+            } else {
+                p.hp
+            };
+            let target = fraction(raw_hp) as f32;
+            let entry = self.visual_hp.entry(p.id).or_insert((target, target));
+            if !animate {
+                *entry = (target, target);
+            } else {
+                entry.0 += (target - entry.0) * fast;
+                if target > entry.1 {
+                    entry.1 = entry.0;
+                } else {
+                    entry.1 += (target - entry.1) * slow;
+                }
+            }
+        }
+    }
+
+    fn smoothed_hp(&self, id: u32, raw_hp: u16) -> (f32, f32) {
+        let raw = fraction(raw_hp) as f32;
+        if !render::animations() {
+            return (raw, raw);
+        }
+        self.visual_hp.get(&id).copied().unwrap_or((raw, raw))
+    }
+
+    pub fn apply_loading_hits(&mut self, game: &mut Game) {
+        for hp in self.loading_hits.drain(..) {
+            game.take_event_hit(fraction(hp));
+        }
+    }
+
+    pub fn report(&mut self, game: &Game, finished: bool, forfeit: bool) {
+        let (Some(round), Some(health)) = (self.playing, game.event_health()) else {
+            return;
+        };
+        let stats = game.stats();
+        self.pending = Some(Report {
+            round,
+            hp: if forfeit {
+                0
+            } else {
+                (game.hp() * f64::from(FULL_HP)).round() as u16
+            },
+            losses: if forfeit {
+                health.losses + health.lives
+            } else {
+                health.losses
+            },
+            received: self.sequence,
+            combo: stats.combo,
+            streak_hits: health.streak_hits,
+            great: stats.great,
+            ok: stats.ok,
+            miss: stats.miss,
+            finished: finished || forfeit,
+        });
+    }
+
+    pub fn flush_report(&mut self, client: &net::Client, now: Instant) {
+        if let Some(report) = self.pending
+            && self
+                .last_sent
+                .is_none_or(|last| now.saturating_duration_since(last) >= REPORT_INTERVAL)
+        {
+            client.send(net::ClientMsg::LastManReport(report));
+            self.last_sent = Some(now);
+            if !report.finished {
+                self.pending = None;
+            }
+        }
+    }
+
+    /// Puts the load time a state brought on the frame clock.
+    pub fn anchor_clock(&mut self, now: Instant) {
+        if let Some(left) = self.load_pending.take() {
+            self.load_until = Some(now + left);
+        }
+    }
+
+    pub(crate) fn load_left(&self, now: Instant) -> Option<Duration> {
+        self.load_until
+            .map(|until| until.saturating_duration_since(now))
+    }
+
+    /// The lives left while a life just lost is called out.
+    fn life_lost(&self, now: Instant, local_health: Option<(u16, u8)>) -> Option<u8> {
+        let at = self.life_lost?;
+        let (_, lives) = local_health?;
+        (now.saturating_duration_since(at) < LIFE_LOST_TIME).then_some(lives)
+    }
+
+    fn cue(&self, now: Instant) -> Option<&HitCue> {
+        self.hit
+            .as_ref()
+            .filter(|hit| now.saturating_duration_since(hit.at) < HIT_TIME)
+    }
+
+    /// Out of the game while it goes on: a ghost, who strikes and votes.
+    fn ghost(&self, me: Option<u32>) -> bool {
+        let snapshot = &self.snapshot;
+        snapshot.started
+            && !snapshot.finished
+            && snapshot
+                .players
+                .iter()
+                .any(|p| Some(p.id) == me && p.eliminated.is_some())
+    }
+
+    fn can_strike(&self, me: Option<u32>, live: bool) -> bool {
+        live && self.ghost(me)
+            && !self
+                .snapshot
+                .players
+                .iter()
+                .any(|p| Some(p.id) == me && p.struck)
+    }
+
+    pub fn hp_flash(&self, now: Instant) -> f32 {
+        self.cue(now).filter(|hit| hit.incoming).map_or(0.0, |hit| {
+            1.0 - now.saturating_duration_since(hit.at).as_secs_f32() / HIT_TIME.as_secs_f32()
+        })
+    }
+
+    pub fn hit_delta(&self, now: Instant) -> Option<(u8, f32)> {
+        let hit = self.cue(now).filter(|hit| hit.incoming)?;
+        let progress = (now.saturating_duration_since(hit.at).as_secs_f32()
+            / HIT_TIME.as_secs_f32())
+        .clamp(0.0, 1.0);
+        let pct = (fraction(hit.amount) * 100.0).round().clamp(1.0, 100.0) as u8;
+        Some((pct, progress))
+    }
+}
+
+impl State {
+    pub(crate) fn last_man_prepare(
+        &mut self,
+        round: u8,
+        map: net::MapInfo,
+        rules: RoundRules,
+        next_map: Option<net::MapInfo>,
+        twist: Option<Twist>,
+    ) {
+        let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
+            return;
+        };
+        if rules.combo_step == 0 || rules.lives == 0 || round < event.snapshot.round {
+            return;
+        }
+        event.prepare(round, next_map);
+        event.snapshot.twist = twist;
+        self.prepare_room_map(map, Some((round, rules)));
+    }
+
+    pub(crate) fn last_man_start(&mut self, round: u8, at: f64) {
+        if let Some(room) = &mut self.mp
+            && let Some(wait) = self.scene.screen_mut::<MpWait>()
+            && wait.event_round() == Some(round)
+        {
+            wait.start = Some(room.client.local_instant(at));
+            if let Some(map) = room
+                .last_man
+                .as_mut()
+                .and_then(|event| event.next_map.take())
+                && map.set_id.is_some()
+                && crate::library::find_map(&self.library, &map).is_none()
+                && crate::download::map_download(&self.downloads, &map).is_none()
+            {
+                self.fetch_map(map);
+            }
+        }
+    }
+
+    pub(crate) fn last_man_stop(&mut self, round: u8) {
+        if self.scene.screen_is::<crate::screens::spectate::Spectate>() {
+            self.stop_audio();
+            self.scene = Lobby::scene();
+        }
+        let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
+            return;
+        };
+        if event.playing != Some(round) {
+            return;
+        }
+        event.playing = None;
+        event.pending = None;
+        event.next_map = None;
+        if self.scene.screen_is::<MpWait>() || self.scene.screen_is::<crate::MpPlay>() {
+            self.stop_audio();
+            self.clear_pending_play();
+            self.play = None;
+            self.scene = Lobby::scene();
+        }
+    }
+
+    pub(crate) fn last_man_state(&mut self, snapshot: Snapshot) {
+        let Some(room) = &mut self.mp else { return };
+        let Some(event) = &mut room.last_man else {
+            return;
+        };
+        if snapshot.round < event.snapshot.round {
+            return;
+        }
+        event.load_pending = snapshot.load_left_ms.map(Duration::from_millis);
+        if event.load_pending.is_none() {
+            event.load_until = None;
+        }
+        let was_ghost = event.ghost(room.client.id);
+        let me = snapshot
+            .players
+            .iter()
+            .find(|p| Some(p.id) == room.client.id);
+        if me.is_some_and(|p| p.done) {
+            event.pending = None;
+        }
+        let stop = event.playing.filter(|&round| {
+            snapshot.finished
+                || snapshot.round > round
+                || me.is_some_and(|p| p.eliminated.is_some())
+        });
+        event.snapshot = snapshot;
+        if !was_ghost && event.ghost(room.client.id) {
+            event.ghost_since = Some(Instant::now());
+        } else if event.snapshot.finished {
+            event.ghost_since = None;
+        }
+        if let Some(round) = stop {
+            self.last_man_stop(round);
+        }
+    }
+
+    pub(crate) fn last_man_hit(
+        &mut self,
+        round: u8,
+        from: u32,
+        target: u32,
+        amount: u16,
+        sequence: u32,
+    ) {
+        let Some(room) = &mut self.mp else { return };
+        let Some(event) = &mut room.last_man else {
+            return;
+        };
+        if event.playing != Some(round) && event.snapshot.round != round {
+            return;
+        }
+        let incoming = room.client.id == Some(target);
+        if incoming {
+            if sequence <= event.sequence {
+                return;
+            }
+            event.sequence = sequence;
+            if event.playing == Some(round) {
+                if let Some(game) = self
+                    .play
+                    .as_deref_mut()
+                    .filter(|game| game.event_health().is_some())
+                {
+                    game.take_event_hit(fraction(amount));
+                } else if self.scene.screen_is::<MpWait>() {
+                    event.loading_hits.push(amount);
+                }
+            }
+        } else if room.client.id != Some(from) {
+            return;
+        }
+        event.hit = Some(HitCue {
+            at: Instant::now(),
+            other: if incoming { from } else { target },
+            incoming,
+            amount,
+        });
+    }
+
+    pub(crate) fn last_man_strike(&mut self, target: u32) {
+        let Some(room) = self.mp.as_mut().filter(|_| self.last_man_ghosts) else {
+            return;
+        };
+        let (me, live) = (room.client.id, round_live(room));
+        let Some(event) = &room.last_man else { return };
+        if event.can_strike(me, live)
+            && event
+                .snapshot
+                .players
+                .iter()
+                .any(|p| p.id == target && p.eliminated.is_none())
+        {
+            let round = event.snapshot.round;
+            room.client
+                .send(net::ClientMsg::LastManStrike { round, target });
+        }
+    }
+
+    pub(crate) fn last_man_vote(&mut self, choice: usize) {
+        let Some(room) = self.mp.as_mut().filter(|_| self.last_man_ghosts) else {
+            return;
+        };
+        let me = room.client.id;
+        let Some(event) = &mut room.last_man else {
+            return;
+        };
+        if let Some(&twist) = event.snapshot.twists.get(choice)
+            && event.ghost(me)
+        {
+            let round = event.snapshot.round;
+            event.voted = Some((round, twist));
+            room.client
+                .send(net::ClientMsg::LastManVote { round, twist });
+        }
+    }
+
+    /// An open Last Man lobby the game has seen at `clock` (unix seconds): one in the lobby list
+    /// that hasn't started, or the server's lobby-open note from the last `LOBBY_OPEN_FOR`.
+    pub(crate) fn open_last_man_lobby(&self, clock: u64) -> Option<u32> {
+        let listed = self
+            .mp_menu
+            .rooms
+            .iter()
+            .find(|r| r.last_man && !r.in_match)
+            .map(|r| r.id);
+        listed.or_else(|| {
+            self.last_man_open
+                .filter(|&(_, at)| clock.saturating_sub(at) < LOBBY_OPEN_FOR)
+                .map(|(room, _)| room)
+        })
+    }
+
+    pub(crate) fn rejoin_last_man(&mut self, room: u32) {
+        self.last_man_rejoin = Some(Rejoin {
+            room,
+            until: None,
+            next: None,
+        });
+        self.join_last_man(room);
+        if self.mp_connecting.is_some() {
+            self.mp_status = tr!("rejoining The Last Man...").into();
+        }
+    }
+
+    pub(crate) fn retry_last_man_rejoin(&mut self, now: Instant) {
+        let Some(rejoin) = &mut self.last_man_rejoin else {
+            return;
+        };
+        if self.mp.is_some() || now >= *rejoin.until.get_or_insert(now + REJOIN_FOR) {
+            self.last_man_rejoin = None;
+            return;
+        }
+        if self.mp_connecting.is_some() {
+            return;
+        }
+        let next = *rejoin.next.get_or_insert(now + REJOIN_RETRY);
+        if now >= next {
+            let room = rejoin.room;
+            rejoin.next = None;
+            if self.connect_last_man(room) {
+                self.mp_status = tr!("rejoining The Last Man...").into();
+            }
+        }
+    }
+
+    /// Joins The Last Man lobby `room` from wherever the player is (the lobby-open note).
+    pub(crate) fn join_last_man(&mut self, room: u32) {
+        let token = self.cfg.online_token.clone();
+        if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
+            if self.mp.as_ref().is_some_and(|s| s.last_man.is_none()) {
+                self.toast(tr!("leave this lobby first to join The Last Man").into());
+            }
+            self.open_multiplayer();
+            return;
+        }
+        self.connect_last_man(room);
+        self.mp_status = tr!("joining The Last Man...").into();
+        self.open_multiplayer();
+    }
+
+    fn connect_last_man(&mut self, room: u32) -> bool {
+        let token = self.cfg.online_token.clone();
+        if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
+            return false;
+        }
+        let server = self.cfg.online_server.clone();
+        let account = self.mp_menu.account.clone().unwrap_or_default();
+        self.mp_connecting = Some(multiplayer::start_online(
+            server,
+            join_request(token, room),
+            account,
+            None,
+        ));
+        true
+    }
+}
+
+/// The sidebar header's callout: who hit whom, and the damage, which keeps its place at the
+/// right however long the name.
+fn draw_hit_cue(c: &mut Canvas, snapshot: &Snapshot, hit: &HitCue, [x, y, w]: [f32; 3]) {
+    let name = snapshot
+        .players
+        .iter()
+        .find(|p| p.id == hit.other)
+        .map_or("player", |p| p.name.as_str());
+    let percent = fraction(hit.amount) * 100.0;
+    let text = if hit.incoming {
+        tr!("Hit by {name}"; name)
+    } else {
+        tr!("Hit {name}"; name)
+    };
+    let ink = if hit.incoming { RED } else { OPEN_COLOUR };
+    let amount = format!("-{percent:.0}%");
+    let amount_w = Canvas::text_width(7.0, &amount);
+    c.text_right(x + w, y, 7.0, rgba(ink, 0.98), &amount);
+    c.text(
+        x,
+        y,
+        7.0,
+        rgba(ink, 0.98),
+        &Canvas::fit(7.0, (w - amount_w - 6.0).max(16.0), &text),
+    );
+}
+
+/// The callout for a life just lost, in place of the header while `LIFE_LOST_TIME` lasts.
+fn draw_life_lost(c: &mut Canvas, lives: u8, [x, y, w]: [f32; 3]) {
+    let text = if lives == 0 {
+        tr!("Last life lost: you're out").to_string()
+    } else {
+        tr!("Life lost: {lives} left"; lives)
+    };
+    c.text(x, y, 7.0, rgba(RED, 1.0), &Canvas::fit(7.0, w, &text));
+}
+
+fn alive_count(snapshot: &Snapshot) -> (usize, usize) {
+    let total = snapshot.players.len();
+    let alive = snapshot
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none() && p.lives > 0)
+        .count();
+    (alive, total)
+}
+
+/// Who the local player's strikes hit, as the room picks: the nearest player above by HP (ties:
+/// the lower id ranks higher), else the nearest below, passing over the out and the shielded.
+fn strike_target(players: &[Standing], local_id: u32, local_hp: Option<u16>) -> Option<u32> {
+    let rank = |p: &Standing| (p.hp, std::cmp::Reverse(p.id));
+    let me = players.iter().find(|p| p.id == local_id)?;
+    let own = (local_hp.unwrap_or(me.hp), std::cmp::Reverse(local_id));
+    let targets = || {
+        players
+            .iter()
+            .filter(|p| p.id != local_id && p.eliminated.is_none() && p.lives > 0 && !p.shielded)
+            .map(|p| (rank(p), p.id))
+    };
+    let above = targets().filter(|(key, _)| *key > own).min();
+    let below = targets().filter(|(key, _)| *key < own).max();
+    above.or(below).map(|(_, id)| id)
+}
+
+/// Focused neighborhood around `local_id` for the in-game overlay: up to 5 players (2 above,
+/// self, 2 below) plus the index of the player the local player's strikes hit.
+fn play_neighborhood(
+    players: &[Standing],
+    local_id: Option<u32>,
+    local_hp: Option<u16>,
+) -> (std::ops::Range<usize>, Option<usize>) {
+    let n = players.len();
+    if n == 0 {
+        return (0..0, None);
+    }
+    let me_idx = local_id.and_then(|id| players.iter().position(|p| p.id == id));
+    let target_idx = local_id
+        .and_then(|id| strike_target(players, id, local_hp))
+        .and_then(|target| players.iter().position(|p| p.id == target));
+    let max_rows = 5;
+    if n <= max_rows {
+        return (0..n, target_idx);
+    }
+    let anchor = me_idx.unwrap_or(0);
+    let start = anchor.saturating_sub(2).min(n - max_rows);
+    (start..start + max_rows, target_idx)
+}
+
+/// Compact, translucent in-game event overlay anchored to `Part::Scoreboard` (`[12, 276]`) so it
+/// never crowds the playfield or obscures notes.
+pub(crate) fn draw_play(
+    c: &mut Canvas,
+    event: &Session,
+    local_id: Option<u32>,
+    local_health: Option<(u16, u8)>,
+    now: Instant,
+) {
+    let snapshot = &event.snapshot;
+    let (alive, total) = alive_count(snapshot);
+    let (x, y) = (12.0, 276.0);
+    let width = 168.0;
+
+    if event.overlay == PlayOverlay::Minimal {
+        let height = 22.0;
+        c.round_rect(
+            [x, y],
+            [width, height],
+            style::radius::CONTROL,
+            rgba(style::PANEL_COLD, 0.56),
+            rgba(style::tone::EDGE, 0.42),
+            1.0,
+        );
+        if let Some(lives) = event.life_lost(now, local_health) {
+            draw_life_lost(c, lives, [x + 7.0, y + 7.0, width - 14.0]);
+        } else if let Some(hit) = event.cue(now) {
+            draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 7.0, width - 14.0]);
+        } else {
+            let left = format!(
+                "R{}/{}  ·  {alive}/{total}",
+                snapshot.round, snapshot.rounds
+            );
+            c.text(x + 7.0, y + 7.0, 7.0, rgba(0xf1f1fa, 0.9), &left);
+            if let Some(twist) = snapshot.twist {
+                let (_, col, _) = twist_meta(twist);
+                c.text_right(
+                    x + width - 7.0,
+                    y + 7.0,
+                    6.5,
+                    rgba(col, 0.95),
+                    twist_name(twist),
+                );
+            }
+        }
+        return;
+    }
+
+    let (range, target_idx) =
+        play_neighborhood(&snapshot.players, local_id, local_health.map(|(hp, _)| hp));
+    let row_count = range.len().max(1);
+    let has_minimap = snapshot.players.len() > 5;
+    let row_h = 17.0;
+    let header_h = 20.0;
+    let minimap_h = if has_minimap { 14.0 } else { 4.0 };
+    let height = header_h + row_count as f32 * row_h + minimap_h + 6.0;
+
+    c.round_rect(
+        [x, y],
+        [width, height],
+        style::radius::PANEL,
+        rgba(style::PANEL_COLD, 0.56),
+        rgba(style::tone::EDGE, 0.38),
+        1.0,
+    );
+
+    // Header: round + alive count + twist badge (or active hit callout).
+    if let Some(lives) = event.life_lost(now, local_health) {
+        draw_life_lost(c, lives, [x + 7.0, y + 6.0, width - 14.0]);
+    } else if let Some(hit) = event.cue(now) {
+        draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 6.0, width - 14.0]);
+    } else {
+        let (round_str, round_ink) = if snapshot.duel {
+            (tr!("FINAL DUEL").to_string(), RED)
+        } else {
+            (
+                format!("R{}/{}", snapshot.round, snapshot.rounds),
+                OPEN_COLOUR,
+            )
+        };
+        c.text(x + 7.0, y + 6.0, 7.0, rgba(round_ink, 0.92), &round_str);
+        let alive_str = format!("{alive}/{total}");
+        let rx = x + 12.0 + Canvas::text_width(7.0, &round_str);
+        c.text(rx, y + 6.0, 6.5, rgba(GREEN, 0.85), &alive_str);
+        if let Some(twist) = snapshot.twist {
+            let (icon, col, _) = twist_meta(twist);
+            let name = twist_name(twist);
+            let nw = Canvas::text_width(6.0, name);
+            style::icon(c, icon, [x + width - nw - 14.0, y + 9.5], 8.0, col, 0.9);
+            c.text_right(x + width - 7.0, y + 6.5, 6.0, rgba(col, 0.95), name);
+        }
+    }
+    c.rect(
+        x + 6.0,
+        y + header_h - 1.0,
+        width - 12.0,
+        1.0,
+        rgba(style::tone::EDGE, 0.35),
+    );
+
+    // Focused neighborhood rows.
+    let cue = event.cue(now);
+    for (slot, index) in range.enumerate() {
+        let row = &snapshot.players[index];
+        let own = Some(row.id) == local_id;
+        let is_target = target_idx == Some(index);
+        let ry = y + header_h + 2.0 + slot as f32 * row_h;
+        draw_play_row(
+            c,
+            event,
+            row,
+            [x + 5.0, ry, width - 10.0, row_h - 2.0],
+            own,
+            is_target,
+            local_health.filter(|_| own),
+            cue,
+            now,
+        );
+    }
+
+    // Peripheral battle-royale minimap strip of all players' HP bars.
+    if has_minimap {
+        let my = y + header_h + 4.0 + row_count as f32 * row_h;
+        draw_minimap_strip(
+            c,
+            event,
+            &snapshot.players,
+            local_id,
+            [x + 6.0, my, width - 12.0, 8.0],
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_play_row(
+    c: &mut Canvas,
+    event: &Session,
+    row: &Standing,
+    [x, y, width, height]: [f32; 4],
+    own: bool,
+    is_target: bool,
+    local_health: Option<(u16, u8)>,
+    cue: Option<&HitCue>,
+    now: Instant,
+) {
+    let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
+    let out = row.eliminated.is_some() || lives == 0;
+    let flash = cue.is_some_and(|hit| {
+        if hit.incoming {
+            own
+        } else {
+            hit.other == row.id
+        }
+    });
+    let shake = if flash && render::animations() {
+        cue.map_or(0.0, |hit| {
+            let t = now.saturating_duration_since(hit.at).as_secs_f32();
+            (t * 48.0).sin() * 1.8 * (1.0 - t / HIT_TIME.as_secs_f32()).max(0.0)
+        })
+    } else {
+        0.0
+    };
+    let rx = x + shake;
+
+    if own {
+        c.round_rect(
+            [rx, y],
+            [width, height],
+            3.0,
+            rgba(LOCAL_NAME, 0.11),
+            rgba(0, 0.0),
+            0.0,
+        );
+        c.rect(rx, y + 2.0, 2.0, height - 4.0, rgba(LOCAL_NAME, 0.9));
+    } else if flash {
+        c.round_rect(
+            [rx, y],
+            [width, height],
+            3.0,
+            rgba(RED, 0.18),
+            rgba(0, 0.0),
+            0.0,
+        );
+    }
+
+    let name_x = rx + if is_target { 13.0 } else { 4.0 };
+    if is_target {
+        style::icon(c, &ICON_TARGET, [rx + 6.5, y + 5.0], 7.5, OPEN_COLOUR, 0.95);
+    }
+
+    let label = if own {
+        format!("> {}", row.name)
+    } else {
+        row.name.clone()
+    };
+    let name_ink = if own {
+        LOCAL_NAME
+    } else if out {
+        0x7a7e96
+    } else if is_target {
+        OPEN_COLOUR
+    } else {
+        0xe8eaf6
+    };
+    let detail = if out {
+        tr!("OUT").to_string()
+    } else {
+        format!("{lives}L {:.0}%", fraction(hp) * 100.0)
+    };
+    let size = 6.5;
+    let cursed = !out && row.curse.is_some_and(|round| Some(round) == event.playing);
+    let curse_w = if cursed { 10.0 } else { 0.0 };
+    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45) + curse_w;
+    if cursed {
+        style::icon(
+            c,
+            &ICON_GHOST,
+            [rx + width - 3.0 - detail_w + 4.0, y + 4.5],
+            7.0,
+            GHOST,
+            0.95,
+        );
+    }
+    c.text(
+        name_x,
+        y + 1.5,
+        size,
+        rgba(name_ink, if out { 0.7 } else { 0.95 }),
+        &Canvas::fit(
+            size,
+            (width - (name_x - rx) - detail_w - 6.0).max(16.0),
+            &label,
+        ),
+    );
+    c.text_right(
+        rx + width - 3.0,
+        y + 1.5,
+        size,
+        rgba(
+            if out || flash { RED } else { 0xc8d2e8 },
+            if out { 0.75 } else { 0.92 },
+        ),
+        &detail,
+    );
+
+    // Smooth HP bar with damage trail.
+    let bar_y = y + size + 3.5;
+    let bar_h = 2.5;
+    let bar_w = width - 6.0;
+    c.round_rect(
+        [rx + 3.0, bar_y],
+        [bar_w, bar_h],
+        1.25,
+        rgba(0x282c3f, 0.75),
+        rgba(0, 0.0),
+        0.0,
+    );
+    if !out {
+        let (cur, trail) = event.smoothed_hp(row.id, hp);
+        if trail > cur + 0.005 {
+            c.round_rect(
+                [rx + 3.0, bar_y],
+                [bar_w * trail.clamp(0.0, 1.0), bar_h],
+                1.25,
+                rgba(RED, 0.75),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+        let bar_col = if flash {
+            RED
+        } else if cur < 0.25 {
+            AMBER
+        } else {
+            GREEN
+        };
+        if cur > 0.0 {
+            c.round_rect(
+                [rx + 3.0, bar_y],
+                [bar_w * cur.clamp(0.0, 1.0), bar_h],
+                1.25,
+                rgba(bar_col, 0.95),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+    }
+}
+
+fn draw_minimap_strip(
+    c: &mut Canvas,
+    event: &Session,
+    players: &[Standing],
+    local_id: Option<u32>,
+    [x, y, w, h]: [f32; 4],
+) {
+    let count = players.len().min(48);
+    if count == 0 {
+        return;
+    }
+    let gap = 1.5;
+    let bar_w = ((w - gap * (count.saturating_sub(1)) as f32) / count as f32).clamp(1.5, 8.0);
+    let used_w = bar_w * count as f32 + gap * (count.saturating_sub(1)) as f32;
+    let start_x = x + (w - used_w) / 2.0;
+    for (i, p) in players.iter().take(count).enumerate() {
+        let bx = start_x + i as f32 * (bar_w + gap);
+        let own = Some(p.id) == local_id;
+        let out = p.eliminated.is_some() || p.lives == 0;
+        c.rect(bx, y, bar_w, h, rgba(0x232638, 0.65));
+        if out {
+            c.rect(bx, y + h - 1.5, bar_w, 1.5, rgba(GHOST, 0.45));
+        } else {
+            let (cur, _) = event.smoothed_hp(p.id, p.hp);
+            let fill_h = (h * cur.clamp(0.08, 1.0)).max(1.5);
+            let col = if own {
+                LOCAL_NAME
+            } else if cur < 0.25 {
+                AMBER
+            } else {
+                GREEN
+            };
+            c.rect(
+                bx,
+                y + h - fill_h,
+                bar_w,
+                fill_h,
+                rgba(col, if own { 1.0 } else { 0.8 }),
+            );
+        }
+    }
+}
+
+/// Round intro / waiting screen before a Last Man round begins.
+/// `rules`: the local player's rules for the round, from the room's prepare.
+pub(crate) fn draw_waiting(
+    c: &mut Canvas,
+    room: &multiplayer::Session,
+    event: &Session,
+    rules: Option<&RoundRules>,
+    start: Option<Instant>,
+    loaded: bool,
+    now: Instant,
+) {
+    let snapshot = &event.snapshot;
+    let (alive, total) = alive_count(snapshot);
+    let card_w = (c.width - 48.0).clamp(280.0, 420.0);
+    let card_h = 200.0;
+    let card_x = (c.width - card_w) / 2.0;
+    let card_y = 92.0;
+
+    style::panel(c, card_x, card_y, card_w, card_h);
+
+    // Top badges row: round, rate, twist, alive count.
+    let mut px = card_x + 14.0;
+    let py = card_y + 14.0;
+    let round_num = event.playing.unwrap_or(snapshot.round).max(1);
+    let round_label = if snapshot.rounds > 0 {
+        let rounds = snapshot.rounds;
+        tr!("ROUND {round_num}/{rounds}"; round_num, rounds)
+    } else {
+        tr!("ROUND {round_num}"; round_num)
+    };
+    px += draw_status_pill(c, px, py, &round_label, OPEN_COLOUR, None) + 6.0;
+    if snapshot.duel {
+        px += draw_status_pill(c, px, py, tr!("FINAL DUEL"), RED, None) + 6.0;
+    }
+
+    if let Some(m) = &room.map
+        && (m.rate - 1.0).abs() > 0.005
+    {
+        let rate = format!("{:.2}x", m.rate);
+        px += draw_status_pill(c, px, py, &rate, LOCAL_NAME, None) + 6.0;
+    }
+
+    if let Some(twist) = snapshot.twist {
+        let (icon, col, _) = twist_meta(twist);
+        draw_status_pill(c, px, py, twist_name(twist), col, Some(icon));
+    }
+
+    if total > 0 {
+        let alive_label = tr!("{alive}/{total} ALIVE"; alive, total);
+        let aw = Canvas::text_width(6.5, &alive_label) + 12.0;
+        draw_status_pill(
+            c,
+            card_x + card_w - 14.0 - aw,
+            py,
+            &alive_label,
+            GREEN,
+            None,
+        );
+    }
+
+    style::rule(c, card_x + 14.0, card_y + 38.0, card_w - 28.0);
+
+    // Map label.
+    if let Some(m) = &room.map {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + 52.0,
+            9.5,
+            rgba(style::ink::SECONDARY, 1.0),
+            &Canvas::fit(9.5, card_w - 32.0, &m.label()),
+        );
+    }
+
+    // Countdown or loading status.
+    let (big, size, col, split) = match start {
+        Some(at) if at > now => {
+            let rem = (at - now).as_secs_f64();
+            let secs = rem.ceil() as u32;
+            let frac = rem.fract() as f32;
+            let pop = if render::animations() {
+                (1.0 - frac).powi(3) * 3.0
+            } else {
+                0.0
+            };
+            (format!("{secs}"), 46.0 + pop * 2.0, OPEN_COLOUR, pop * 1.2)
+        }
+        Some(_) => (
+            "GO".into(),
+            48.0,
+            GREEN,
+            if render::animations() { 2.0 } else { 0.0 },
+        ),
+        None if loaded => (
+            tr!("waiting for players...").into(),
+            12.0,
+            style::ink::PRIMARY,
+            0.0,
+        ),
+        None => (
+            tr!("loading the map...").into(),
+            12.0,
+            style::ink::SECONDARY,
+            0.0,
+        ),
+    };
+    let text_w = Canvas::text_width(size, &big);
+    style::glitch_text(
+        c,
+        c.width / 2.0 - text_w / 2.0,
+        card_y + if start.is_some() { 94.0 } else { 112.0 },
+        size,
+        col,
+        &big,
+        split,
+    );
+    if start.is_none()
+        && let Some(left) = event.load_left(now)
+    {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + 134.0,
+            7.5,
+            rgba(style::ink::CAPTION, 1.0),
+            &load_time_text(left),
+        );
+    }
+
+    // What this round does to the local player's own misses.
+    if let Some((note, ink)) = round_note(snapshot, room.client.id, event.playing) {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 40.0,
+            7.0,
+            rgba(ink, 0.95),
+            &Canvas::fit(7.0, card_w - 28.0, &note),
+        );
+    }
+
+    // Subtitle / tip at the bottom of the card.
+    let step = rules.map_or(100, |rules| rules.combo_step);
+    if snapshot.duel {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.0,
+            rgba(RED, 0.95),
+            &Canvas::fit(
+                7.0,
+                card_w - 28.0,
+                &tr!("One life, no regeneration: every {step} combo strikes"; step),
+            ),
+        );
+    } else if let Some(twist) = snapshot.twist {
+        let (_, tcol, hint) = twist_meta(twist);
+        let name = twist_name(twist);
+        let note = tr!("Twist active: {name} ({hint})"; name, hint);
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.5,
+            rgba(tcol, 0.92),
+            &Canvas::fit(7.5, card_w - 28.0, &note),
+        );
+    } else {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.0,
+            rgba(style::ink::CAPTION, 1.0),
+            &Canvas::fit(
+                7.0,
+                card_w - 28.0,
+                &tr!("Every {step} combo strikes the player above you"; step),
+            ),
+        );
+    }
+
+    // Compact lobby HP strip below the intro card.
+    if !snapshot.players.is_empty() {
+        let strip_w = card_w.min(340.0);
+        let strip_x = (c.width - strip_w) / 2.0;
+        let strip_y = card_y + card_h + 14.0;
+        c.round_rect(
+            [strip_x, strip_y],
+            [strip_w, 26.0],
+            style::radius::CONTROL,
+            rgba(style::PANEL_COLD, 0.72),
+            rgba(style::tone::EDGE, 0.5),
+            1.0,
+        );
+        draw_minimap_strip(
+            c,
+            event,
+            &snapshot.players,
+            room.client.id,
+            [strip_x + 10.0, strip_y + 7.0, strip_w - 20.0, 12.0],
+        );
+    }
+}
+
+fn load_time_text(left: Duration) -> String {
+    let seconds = left.as_secs();
+    tr!("{seconds}s left to load the map"; seconds)
+}
+
+/// The round intro's line about the local player's misses this round: a ghost's curse makes
+/// them cost more, being behind the leader on lives makes them cost less.
+fn round_note(snapshot: &Snapshot, me: Option<u32>, playing: Option<u8>) -> Option<(String, u32)> {
+    let row = snapshot.players.iter().find(|p| Some(p.id) == me)?;
+    if row.eliminated.is_some() || row.lives == 0 {
+        return None;
+    }
+    let round = playing.unwrap_or(snapshot.round);
+    let cursed = row.curse.is_some_and(|curse| curse == round);
+    let most = snapshot
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none())
+        .map(|p| p.lives)
+        .max()
+        .unwrap_or(0);
+    let behind = most.saturating_sub(row.lives);
+    match (cursed, behind) {
+        (true, 0) => Some((
+            tr!("A ghost cursed you: your misses cost more this round").into(),
+            GHOST,
+        )),
+        (true, _) => Some((
+            tr!("Cursed, but behind on lives: misses cost more, then less").into(),
+            GHOST,
+        )),
+        (false, 0) => None,
+        (false, behind) => Some((
+            tr!("{behind} lives behind the leader: your misses cost less this round"; behind),
+            GREEN,
+        )),
+    }
+}
+
+/// Whether the local player can spectate the round currently in progress.
+pub(crate) fn can_watch(room: &multiplayer::Session, event: &Session) -> bool {
+    round_live(room)
+        && !event.snapshot.finished
+        && (event.ghost(room.client.id) || room.me().is_some_and(|p| p.spectator))
+}
+
+/// Compact ghost control bar drawn at the bottom of the `Spectate` screen during a Last Man round:
+/// shows round/alive status, lets a ghost strike the currently watched player, and vote for the
+/// next round's twist without leaving spectate.
+pub(crate) fn draw_spectate_bar(
+    c: &mut Canvas,
+    room: &multiplayer::Session,
+    event: &Session,
+    watched_id: Option<u32>,
+    ghosts: bool,
+    now: Instant,
+) {
+    let snapshot = &event.snapshot;
+    let me = room.client.id;
+    let is_ghost = ghosts && event.ghost(me);
+    let can_strike = is_ghost
+        && event.can_strike(me, true)
+        && watched_id.is_some_and(|id| {
+            Some(id) != me
+                && snapshot
+                    .players
+                    .iter()
+                    .any(|p| p.id == id && p.eliminated.is_none())
+        });
+    let show_votes = is_ghost && !snapshot.twists.is_empty();
+
+    let bar_w = (c.width - 40.0).clamp(320.0, 620.0);
+    let bar_h = 30.0;
+    let x = (c.width - bar_w) / 2.0;
+    let y = 432.0;
+
+    c.round_rect(
+        [x, y],
+        [bar_w, bar_h],
+        style::radius::PANEL,
+        rgba(style::PANEL_COLD, 0.88),
+        rgba(if is_ghost { GHOST } else { style::tone::EDGE }, 0.65),
+        1.0,
+    );
+
+    let (alive, total) = alive_count(snapshot);
+    let mut cx = x + 10.0;
+    let py = y + 7.5;
+    let round_str = format!("R{}/{}", snapshot.round, snapshot.rounds);
+    cx += draw_status_pill(c, cx, py, &round_str, OPEN_COLOUR, None) + 5.0;
+    let alive_str = format!("{alive}/{total}");
+    cx += draw_status_pill(c, cx, py, &alive_str, GREEN, None) + 8.0;
+
+    if let Some(hit) = event.cue(now) {
+        draw_hit_cue(c, snapshot, hit, [cx, y + 11.5, 150.0]);
+    } else if can_strike && let Some(target_id) = watched_id {
+        let label = tr!("STRIKE  (S)");
+        let bw = Canvas::text_width(7.0, label) + 26.0;
+        let bh = 18.0;
+        let by = y + 6.0;
+        let hover = c.hovered(cx, by, bw, bh);
+        c.round_rect(
+            [cx, by],
+            [bw, bh],
+            style::radius::CONTROL,
+            rgba(if hover { 0x452460 } else { 0x2f1c45 }, 0.96),
+            rgba(GHOST, if hover { 1.0 } else { 0.85 }),
+            1.25,
+        );
+        style::icon(c, &ICON_TARGET, [cx + 10.0, by + bh / 2.0], 9.0, GHOST, 1.0);
+        c.text(
+            cx + 18.0,
+            by + 5.5,
+            7.0,
+            rgba(style::ink::PRIMARY, 1.0),
+            label,
+        );
+        c.hit(cx, by, bw, bh, Hit::LastManStrike(target_id));
+    } else if is_ghost {
+        c.text(cx, y + 11.5, 6.5, rgba(GHOST, 0.8), tr!("Ghost mode"));
+    }
+
+    if show_votes {
+        let round = snapshot.round;
+        let mut rx = x + bar_w - 8.0;
+        for (index, &twist) in snapshot.twists.iter().enumerate().rev() {
+            let chosen = event.voted == Some((round, twist));
+            let (_, col, _) = twist_meta(twist);
+            let name = twist_name(twist);
+            let tw = Canvas::text_width(6.5, name) + 14.0;
+            let th = 18.0;
+            let tx = rx - tw;
+            let ty = y + 6.0;
+            let hover = c.hovered(tx, ty, tw, th);
+            c.round_rect(
+                [tx, ty],
+                [tw, th],
+                style::radius::CONTROL,
+                rgba(
+                    if chosen {
+                        0x2a2140
+                    } else if hover {
+                        style::tone::CONTROL_HOVER
+                    } else {
+                        style::tone::CONTROL
+                    },
+                    0.95,
+                ),
+                rgba(if chosen { col } else { style::tone::EDGE }, 0.9),
+                if chosen { 1.25 } else { 1.0 },
+            );
+            c.text_centered(
+                tx + tw / 2.0,
+                ty + 5.5,
+                6.5,
+                rgba(if chosen { style::ink::PRIMARY } else { col }, 1.0),
+                name,
+            );
+            c.hit(tx, ty, tw, th, Hit::LastManVote(index));
+            rx = tx - 5.0;
+        }
+    }
+}
+
+pub(crate) fn draw_lobby(
+    c: &mut Canvas,
+    room: &multiplayer::Session,
+    event: &Session,
+    staff: bool,
+    downloading: Option<(String, Option<f32>)>,
+    ghosts: bool,
+    now: Instant,
+) {
+    let w = c.width - crate::social::TAB_ROOM;
+    let sidebar = (w * 0.33).clamp(112.0, 252.0);
+    let board_w = w - sidebar - 36.0;
+    let me = room.client.id;
+    let ghost = ghosts && event.ghost(me);
+    let strike = ghost && event.can_strike(me, round_live(room));
+    let show_vote = ghost && !event.snapshot.twists.is_empty();
+    let hint = ghost.then(|| {
+        if strike {
+            tr!("You're a ghost: click a player to strike them once this round")
+        } else {
+            tr!("You're a ghost: you strike once in each round")
+        }
+    });
+
+    let top = 46.0;
+    let total_h = 336.0;
+    let vote_h = if show_vote { 48.0 } else { 0.0 };
+    let board_h = if show_vote {
+        total_h - vote_h - 6.0
+    } else {
+        total_h
+    };
+
+    let maps: Vec<u32> = room
+        .players
+        .iter()
+        .filter(|p| p.has_map)
+        .map(|p| p.id)
+        .collect();
+    draw_board(
+        c,
+        event,
+        [12.0, top, board_w, board_h],
+        me,
+        None,
+        Ghost { hint, strike },
+        (!event.snapshot.started).then_some(maps.as_slice()),
+        now,
+    );
+
+    if show_vote {
+        draw_vote(c, event, [12.0, top + board_h + 6.0, board_w, vote_h]);
+    }
+
+    multiplayer::draw_room_chat(c, room, [24.0 + board_w, top, sidebar, total_h]);
+
+    // Map / download bar cleanly docked below the board & chat.
+    let strip_y = top + total_h + 6.0;
+    let strip_h = 24.0;
+    if let Some((ref status, progress)) = downloading {
+        style::surface(
+            c,
+            [12.0, strip_y, w - 24.0, strip_h],
+            style::radius::CONTROL,
+            style::Surface::Raised,
+        );
+        c.text(
+            20.0,
+            strip_y + 4.0,
+            6.5,
+            rgba(style::ink::SECONDARY, 1.0),
+            &Canvas::fit(6.5, w - 44.0, status),
+        );
+        multiplayer::draw_fetch_bar(c, 20.0, strip_y + 14.0, (w - 44.0).min(280.0), progress);
+    } else if let Some(map) = &room.map
+        && !event.snapshot.finished
+    {
+        style::surface(
+            c,
+            [12.0, strip_y, w - 24.0, strip_h],
+            style::radius::CONTROL,
+            style::Surface::Raised,
+        );
+        let rate_str = format!("{:.2}x", map.rate);
+        let rate_w = Canvas::text_width(7.0, &rate_str) + 12.0;
+        let label = format!("{} - {} [{}]", map.artist, map.title, map.version);
+        c.text(
+            20.0,
+            strip_y + 8.0,
+            7.5,
+            rgba(style::ink::PRIMARY, 0.92),
+            &Canvas::fit(7.5, w - 52.0 - rate_w, &label),
+        );
+        draw_status_pill(
+            c,
+            w - 20.0 - rate_w,
+            strip_y + 4.5,
+            &rate_str,
+            OPEN_COLOUR,
+            None,
+        );
+    }
+
+    let leave = (tr!("Leave  (Esc)"), Hit::Key(crate::KeyCode::Escape), false);
+    let btn_y = 420.0;
+    let alive = event
+        .snapshot
+        .players
+        .iter()
+        .any(|p| Some(p.id) == me && p.eliminated.is_none());
+    let load_left = event.load_left(now).filter(|_| alive && !room.have_map);
+    if let Some(left) = load_left {
+        c.text_centered(
+            w / 2.0,
+            btn_y - 12.0,
+            7.0,
+            rgba(AMBER, 0.95),
+            &load_time_text(left),
+        );
+    }
+    if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
+        c.button_row(
+            btn_y,
+            &[
+                (
+                    tr!("Start event  (Enter)"),
+                    Hit::Key(crate::KeyCode::Enter),
+                    true,
+                ),
+                leave,
+            ],
+        );
+    } else if load_left.is_some() && room.map.is_some() && downloading.is_none() {
+        c.button_row(
+            btn_y,
+            &[
+                (
+                    tr!("Retry download  (D)"),
+                    Hit::Key(crate::KeyCode::KeyD),
+                    true,
+                ),
+                leave,
+            ],
+        );
+    } else if can_watch(room, event) {
+        if room.have_map {
+            c.button_row(
+                btn_y,
+                &[
+                    (tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true),
+                    leave,
+                ],
+            );
+        } else if room.map.is_some() && downloading.is_none() {
+            c.button_row(
+                btn_y,
+                &[
+                    (
+                        tr!("Download map  (D)"),
+                        Hit::Key(crate::KeyCode::KeyD),
+                        false,
+                    ),
+                    leave,
+                ],
+            );
+        } else {
+            c.button_row(btn_y, &[leave]);
+        }
+    } else {
+        c.button_row(btn_y, &[leave]);
+    }
+}
+
+/// The ghost's line under the board's title, and whether alive rows take a strike.
+#[derive(Default)]
+struct Ghost {
+    hint: Option<&'static str>,
+    strike: bool,
+}
+
+/// Dedicated ghost vote panel for the next round's twist.
+fn draw_vote(c: &mut Canvas, event: &Session, [x, y, w, h]: [f32; 4]) {
+    style::panel(c, x, y, w, h);
+    let label = tr!("Next round's twist:");
+    let count = event.snapshot.twists.len().max(1);
+    let gap = 6.0;
+    let card_width = |cards_x: f32| {
+        let avail = (x + w - 10.0 - cards_x).max(60.0);
+        ((avail - gap * (count - 1) as f32) / count as f32).clamp(48.0, 118.0)
+    };
+    let inline_x = x + 32.0 + Canvas::text_width(7.0, label);
+    // Too narrow for the cards beside the label: the label goes above them, so the twists'
+    // names keep their letters.
+    let stacked = card_width(inline_x) < 76.0;
+    let (cards_x, card_y, card_h) = if stacked {
+        style::icon(c, &ICON_GHOST, [x + 14.0, y + 8.5], 8.0, GHOST, 0.95);
+        c.text(x + 21.0, y + 5.5, 6.0, rgba(GHOST, 1.0), label);
+        (x + 10.0, y + 15.0, h - 20.0)
+    } else {
+        style::icon(c, &ICON_GHOST, [x + 15.0, y + h / 2.0], 11.0, GHOST, 0.95);
+        c.text(x + 25.0, y + (h - 7.0) / 2.0, 7.0, rgba(GHOST, 1.0), label);
+        (inline_x, y + 6.0, h - 12.0)
+    };
+    let card_w = card_width(cards_x);
+    let round = event.snapshot.round;
+
+    for (index, &twist) in event.snapshot.twists.iter().enumerate() {
+        let cx = cards_x + index as f32 * (card_w + gap);
+        let chosen = event.voted == Some((round, twist));
+        let hover = c.hovered(cx, card_y, card_w, card_h);
+        let (icon, col, desc) = twist_meta(twist);
+
+        let bg = if chosen {
+            0x2a2140
+        } else if hover {
+            style::tone::CONTROL_HOVER
+        } else {
+            style::tone::CONTROL
+        };
+        let edge = if chosen {
+            col
+        } else if hover {
+            style::tone::EDGE_HOVER
+        } else {
+            style::tone::EDGE
+        };
+        c.round_rect(
+            [cx, card_y],
+            [card_w, card_h],
+            style::radius::CONTROL,
+            rgba(bg, 0.96),
+            rgba(edge, if chosen { 1.0 } else { 0.8 }),
+            if chosen { 1.5 } else { 1.0 },
+        );
+
+        let show_icon = card_w >= 68.0;
+        let tx = if show_icon {
+            style::icon(c, icon, [cx + 12.0, card_y + card_h / 2.0], 10.0, col, 0.95);
+            cx + 22.0
+        } else {
+            cx + 6.0
+        };
+        let max_tw = (cx + card_w - tx - 5.0).max(16.0);
+        c.text(
+            tx,
+            card_y + 7.0,
+            7.0,
+            rgba(if chosen { style::ink::PRIMARY } else { col }, 1.0),
+            &Canvas::fit(7.0, max_tw, twist_name(twist)),
+        );
+        if card_w >= 76.0 && card_h >= 26.0 {
+            c.text(
+                tx,
+                card_y + 19.0,
+                5.8,
+                rgba(style::ink::CAPTION, 0.95),
+                &Canvas::fit(5.8, max_tw, desc),
+            );
+        }
+        if chosen {
+            style::brackets_in(
+                c,
+                [cx - 1.0, card_y - 1.0, card_w + 2.0, card_h + 2.0],
+                0.95,
+                col,
+            );
+        }
+        c.hit(cx, card_y, card_w, card_h, Hit::LastManVote(index));
+    }
+}
+
+fn draw_status_pill(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    text: &str,
+    col: u32,
+    icon: Option<&'static Icon>,
+) -> f32 {
+    let size = 6.5;
+    let icon_w = if icon.is_some() { 11.0 } else { 0.0 };
+    let w = Canvas::text_width(size, text) + icon_w + 12.0;
+    let h = 15.0;
+    style::pill(c, x, y, w, h, col);
+    if let Some(ic) = icon {
+        style::icon(
+            c,
+            ic,
+            [x + 8.5, y + h / 2.0],
+            8.5,
+            style::badge_ink(col),
+            0.95,
+        );
+    }
+    c.text(
+        x + 6.0 + icon_w,
+        y + (h - size) / 2.0,
+        size,
+        rgba(style::badge_ink(col), 1.0),
+        text,
+    );
+    w
+}
+
+/// `maps`: before the start, the players whose game has the first map.
+#[allow(clippy::too_many_arguments)]
+fn draw_board(
+    c: &mut Canvas,
+    event: &Session,
+    [x, y, width, height]: [f32; 4],
+    local_id: Option<u32>,
+    local_health: Option<(u16, u8)>,
+    ghost: Ghost,
+    maps: Option<&[u32]>,
+    now: Instant,
+) {
+    let snapshot = &event.snapshot;
+    style::panel(c, x, y, width, height);
+
+    // Hero header.
+    let title = if snapshot.finished {
+        tr!("Final standings").to_string()
+    } else {
+        "The Last Man".to_string()
+    };
+    style::icon(
+        c,
+        &ICON_CROWN,
+        [x + 17.0, y + 17.0],
+        13.0,
+        OPEN_COLOUR,
+        0.95,
+    );
+    style::title(
+        c,
+        x + 28.0,
+        y + 12.0,
+        10.0,
+        style::ink::PRIMARY,
+        &Canvas::fit(10.0, (width - 140.0).max(80.0), &title),
+    );
+
+    // Right-aligned header pills.
+    let mut rx = x + width - 10.0;
+    let py = y + 9.5;
+    if snapshot.started && !snapshot.finished {
+        let (alive, total) = alive_count(snapshot);
+        let ghosts_n = total.saturating_sub(alive);
+        if let Some(twist) = snapshot.twist {
+            let (icon, col, _) = twist_meta(twist);
+            let pw = Canvas::text_width(6.5, twist_name(twist)) + 23.0;
+            if rx - pw > x + 130.0 {
+                rx -= pw;
+                draw_status_pill(c, rx, py, twist_name(twist), col, Some(icon));
+                rx -= 5.0;
+            }
+        }
+        if ghosts_n > 0 {
+            let gl = format!("{ghosts_n}");
+            let pw = Canvas::text_width(6.5, &gl) + 23.0;
+            if rx - pw > x + 120.0 {
+                rx -= pw;
+                draw_status_pill(c, rx, py, &gl, GHOST, Some(&ICON_GHOST));
+                rx -= 5.0;
+            }
+        }
+        let al = tr!("{alive} ALIVE"; alive);
+        let pw = Canvas::text_width(6.5, &al) + 12.0;
+        if rx - pw > x + 110.0 {
+            rx -= pw;
+            draw_status_pill(c, rx, py, &al, GREEN, None);
+            rx -= 5.0;
+        }
+        let rl = format!("R{}/{}", snapshot.round, snapshot.rounds);
+        let pw = Canvas::text_width(6.5, &rl) + 12.0;
+        if rx - pw > x + 100.0 {
+            rx -= pw;
+            draw_status_pill(c, rx, py, &rl, OPEN_COLOUR, None);
+        }
+    } else if let Some(maps) = maps {
+        let total = snapshot.players.len();
+        let have = snapshot
+            .players
+            .iter()
+            .filter(|p| maps.contains(&p.id))
+            .count();
+        let count_label = tr!("{have}/{total} have the map"; have, total);
+        let pw = Canvas::text_width(6.5, &count_label) + 12.0;
+        if rx - pw > x + 110.0 {
+            draw_status_pill(c, rx - pw, py, &count_label, LOCAL_NAME, None);
+        }
+    }
+
+    // Sub-header line (hit cue, schedule minimum, or ghost hint).
+    let sub_y = y + 29.0;
+    if let Some(hit) = event.cue(now) {
+        draw_hit_cue(c, snapshot, hit, [x + 12.0, sub_y, width - 24.0]);
+    } else if !snapshot.started {
+        c.text(
+            x + 12.0,
+            sub_y,
+            7.0,
+            rgba(style::ink::SECONDARY, 0.9),
+            &Canvas::fit(
+                7.0,
+                width - 24.0,
+                tr!("Saturday 15:00 UTC · alone, it's a solo run"),
+            ),
+        );
+    } else if let Some(hint) = ghost.hint {
+        c.text(
+            x + 12.0,
+            sub_y,
+            7.0,
+            rgba(GHOST, 1.0),
+            &Canvas::fit(7.0, width - 24.0, hint),
+        );
+    }
+
+    let mut content_y = y + 42.0;
+    style::rule(c, x + 10.0, content_y - 3.0, width - 20.0);
+
+    // Animated ghost transition banner right after local player is eliminated.
+    if let Some(since) = event.ghost_since
+        && render::animations()
+        && !snapshot.finished
+    {
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed < GHOST_INTRO_TIME {
+            let t = elapsed.as_secs_f32() / GHOST_INTRO_TIME.as_secs_f32();
+            let enter = style::motion::out_quint((t / 0.12).min(1.0));
+            let fade = if t > 0.8 {
+                ((1.0 - t) / 0.2).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let bh = 22.0 * enter;
+            let bx = x + 10.0;
+            let bw = width - 20.0;
+            c.round_rect(
+                [bx, content_y],
+                [bw, bh],
+                style::radius::SMALL,
+                rgba(0x281c3f, 0.92 * fade),
+                rgba(GHOST, 0.85 * fade),
+                1.0,
+            );
+            if t < 0.16 {
+                style::glitch_bars(c, [bx, content_y, bw, bh], t / 0.16);
+            }
+            if enter > 0.5 {
+                style::icon(
+                    c,
+                    &ICON_GHOST,
+                    [bx + 12.0, content_y + bh / 2.0],
+                    10.0,
+                    GHOST,
+                    fade,
+                );
+                c.text(
+                    bx + 22.0,
+                    content_y + (bh - 7.0) / 2.0,
+                    7.0,
+                    rgba(style::ink::PRIMARY, fade),
+                    &Canvas::fit(
+                        7.0,
+                        bw - 30.0,
+                        tr!("ELIMINATED  ·  You're now a ghost: strike & vote!"),
+                    ),
+                );
+            }
+            content_y += bh + 5.0;
+        }
+    }
+
+    let avail_h = (y + height - content_y - 8.0).max(24.0);
+
+    // Final standings podium for Top-3 + remaining rows below.
+    if snapshot.finished && !snapshot.players.is_empty() && avail_h >= 120.0 {
+        let podium_h = (avail_h * 0.42).clamp(78.0, 102.0);
+        draw_podium(
+            c,
+            &snapshot.players,
+            local_id,
+            [x + 10.0, content_y, width - 20.0, podium_h],
+        );
+        let rest = &snapshot.players[snapshot.players.len().min(3)..];
+        if !rest.is_empty() {
+            let list_y = content_y + podium_h + 6.0;
+            let list_h = (y + height - list_y - 8.0).max(20.0);
+            draw_player_grid(
+                c,
+                event,
+                rest,
+                3,
+                [x + 8.0, list_y, width - 16.0, list_h],
+                local_id,
+                local_health,
+                Ghost::default(),
+                None,
+                true,
+                now,
+            );
+        }
+        return;
+    }
+
+    draw_player_grid(
+        c,
+        event,
+        &snapshot.players,
+        0,
+        [x + 8.0, content_y, width - 16.0, avail_h],
+        local_id,
+        local_health,
+        ghost,
+        maps,
+        snapshot.finished,
+        now,
+    );
+}
+
+fn draw_podium(
+    c: &mut Canvas,
+    players: &[Standing],
+    local_id: Option<u32>,
+    [x, y, w, h]: [f32; 4],
+) {
+    // Visual order: 2nd (left), 1st (center, taller), 3rd (right).
+    let slots: [(usize, f32, u32, &str); 3] = [
+        (1, 12.0, SILVER, "#2"),
+        (0, 0.0, OPEN_COLOUR, "#1"),
+        (2, 18.0, BRONZE, "#3"),
+    ];
+    let present: Vec<_> = slots
+        .into_iter()
+        .filter(|(idx, _, _, _)| *idx < players.len())
+        .collect();
+    let count = present.len();
+    if count == 0 {
+        return;
+    }
+    let gap = 8.0;
+    let card_w = ((w - gap * (count - 1) as f32) / count as f32).max(60.0);
+
+    for (slot_i, (rank_idx, top_drop, col, _)) in present.into_iter().enumerate() {
+        let row = &players[rank_idx];
+        let own = Some(row.id) == local_id;
+        let cx = x + slot_i as f32 * (card_w + gap);
+        let cy = y + top_drop;
+        let ch = (h - top_drop).max(48.0);
+        let rank = rank_idx + 1;
+
+        let fill = if rank == 1 {
+            0x241f18
+        } else if own {
+            0x192332
+        } else {
+            style::tone::CONTROL
+        };
+        c.round_rect(
+            [cx, cy],
+            [card_w, ch],
+            style::radius::CONTROL,
+            rgba(fill, 0.96),
+            rgba(
+                if own { LOCAL_NAME } else { col },
+                if rank == 1 { 0.95 } else { 0.65 },
+            ),
+            if rank == 1 || own { 1.5 } else { 1.0 },
+        );
+
+        // Top color bar.
+        c.round_rect(
+            [cx + 6.0, cy + 1.0],
+            [card_w - 12.0, 2.5],
+            1.25,
+            rgba(col, 0.9),
+            rgba(0, 0.0),
+            0.0,
+        );
+
+        if rank == 1 {
+            style::icon(
+                c,
+                &ICON_CROWN,
+                [cx + card_w / 2.0, cy + 15.0],
+                13.0,
+                OPEN_COLOUR,
+                1.0,
+            );
+        }
+
+        let name_y = cy + if rank == 1 { 26.0 } else { 11.0 };
+        let marker = if own { "> " } else { "" };
+        let label = format!("{marker}{rank}. {}", row.name);
+        c.text_centered(
+            cx + card_w / 2.0,
+            name_y,
+            if rank == 1 { 8.5 } else { 7.5 },
+            rgba(if own { LOCAL_NAME } else { style::ink::PRIMARY }, 1.0),
+            &Canvas::fit(if rank == 1 { 8.5 } else { 7.5 }, card_w - 12.0, &label),
+        );
+
+        let stat = match row.eliminated {
+            Some(r) => format!("R{r} OUT · {:.1}%", fraction(row.accuracy) * 100.0),
+            None if ch >= 66.0 => format!(
+                "{:.0}% HP · {:.1}%",
+                fraction(row.hp) * 100.0,
+                fraction(row.accuracy) * 100.0
+            ),
+            None => format!(
+                "{}L · {:.0}% · {:.1}%",
+                row.lives,
+                fraction(row.hp) * 100.0,
+                fraction(row.accuracy) * 100.0
+            ),
+        };
+        c.text_centered(
+            cx + card_w / 2.0,
+            name_y + 15.0,
+            6.5,
+            rgba(
+                if row.eliminated.is_some() {
+                    style::ink::CAPTION
+                } else {
+                    col
+                },
+                0.95,
+            ),
+            &Canvas::fit(6.5, card_w - 8.0, &stat),
+        );
+
+        // Lives hearts row on podium card if alive.
+        if row.eliminated.is_none() && ch >= 66.0 {
+            draw_hearts(c, cx + card_w / 2.0 - 15.0, cy + ch - 14.0, row.lives, 8.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_player_grid(
+    c: &mut Canvas,
+    event: &Session,
+    players: &[Standing],
+    rank_offset: usize,
+    [x, y, width, height]: [f32; 4],
+    local_id: Option<u32>,
+    local_health: Option<(u16, u8)>,
+    ghost: Ghost,
+    maps: Option<&[u32]>,
+    finished: bool,
+    now: Instant,
+) {
+    let rows = players.len().min(30);
+    if rows == 0 {
+        return;
+    }
+    let rows_per_column = if height < 180.0 { 9 } else { 13 };
+    let columns = rows.div_ceil(rows_per_column).max(1);
+    let per_column = rows.div_ceil(columns).max(1);
+    let col_gap = 6.0;
+    let col_width = (width - col_gap * (columns - 1) as f32) / columns as f32;
+    let row_height = ((height) / per_column as f32).min(24.0);
+    let cue = event.cue(now);
+
+    for (index, row) in players.iter().take(rows).enumerate() {
+        let col = index / per_column;
+        let left = x + (col_width + col_gap) * col as f32;
+        let top = y + row_height * (index % per_column) as f32;
+        let rank = finished.then_some(rank_offset + index + 1);
+        let own = Some(row.id) == local_id;
+        let area = [left, top, col_width, (row_height - 2.0).max(12.0)];
+        let can_strike_row = ghost.strike && !own && row.eliminated.is_none();
+        draw_lobby_row(
+            c,
+            event,
+            row,
+            rank,
+            area,
+            own,
+            local_health.filter(|_| own),
+            cue,
+            can_strike_row,
+            maps.map(|maps| maps.contains(&row.id)),
+            now,
+        );
+        if can_strike_row {
+            let [rx, ry, rw, rh] = area;
+            c.hit(rx, ry, rw, rh, Hit::LastManStrike(row.id));
+        }
+    }
+}
+
+/// A row of the final standings: the rank, the name and stat columns that keep their place
+/// row to row, as many as the column's width holds (lives or the round out, then HP, then
+/// accuracy).
+fn draw_standing_text(
+    c: &mut Canvas,
+    row: &Standing,
+    rank: usize,
+    [x, y, width, height]: [f32; 4],
+    own: bool,
+    (hp, lives): (u16, u8),
+    out: bool,
+) {
+    let size = (height - 9.0).clamp(6.0, 7.5);
+    let text_y = if out {
+        y + (height - size) / 2.0
+    } else {
+        y + 2.5
+    };
+    let (ink, stat_ink) = if own {
+        (LOCAL_NAME, LOCAL_NAME)
+    } else if out {
+        (0x7f849c, RED)
+    } else {
+        (0xf1f1fa, 0xc8d2e8)
+    };
+    let state = match row.eliminated {
+        Some(round) => format!("R{round}"),
+        None => format!("{lives}L"),
+    };
+    let health = if out {
+        tr!("OUT").to_string()
+    } else {
+        format!("{:.0}%", fraction(hp) * 100.0)
+    };
+    let accuracy = format!("{:.1}%", fraction(row.accuracy) * 100.0);
+    let gap = 6.0;
+    let mut columns = vec![(state, Canvas::text_width(size, "R10"))];
+    if width >= 150.0 {
+        columns.push((health, Canvas::text_width(size, "100%")));
+    }
+    if width >= 215.0 {
+        columns.push((accuracy, Canvas::text_width(size, "100.0%")));
+    }
+    let mut right = x + width - 5.0;
+    for (text, column_w) in columns.iter().rev() {
+        c.text_right(right, text_y, size, rgba(stat_ink, 0.95), text);
+        right -= column_w + gap;
+    }
+
+    let rank_w = Canvas::text_width(size, "30.");
+    let left = x + 6.0;
+    let marker_w = if own {
+        c.text(left, text_y, size, rgba(LOCAL_NAME, 1.0), ">");
+        Canvas::text_width(size, "> ")
+    } else {
+        0.0
+    };
+    c.text_right(
+        left + marker_w + rank_w,
+        text_y,
+        size,
+        rgba(ink, 0.8),
+        &format!("{rank}."),
+    );
+    let name_x = left + marker_w + rank_w + 4.0;
+    c.text(
+        name_x,
+        text_y,
+        size,
+        rgba(ink, 1.0),
+        &Canvas::fit(size, (right + gap - name_x - 4.0).max(12.0), &row.name),
+    );
+}
+
+fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
+    let total = lives.clamp(3, 5);
+    let step = size + 2.0;
+    for i in 0..total {
+        let alive = i < lives;
+        let col = if alive {
+            if lives == 1 { RED } else { OPEN_COLOUR }
+        } else {
+            0x36394e
+        };
+        style::icon(
+            c,
+            &ICON_HEART,
+            [x + i as f32 * step + size / 2.0, y + size / 2.0],
+            size,
+            col,
+            if alive { 0.95 } else { 0.55 },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lobby_row(
+    c: &mut Canvas,
+    event: &Session,
+    row: &Standing,
+    rank: Option<usize>,
+    [x, y, width, height]: [f32; 4],
+    own: bool,
+    local_health: Option<(u16, u8)>,
+    cue: Option<&HitCue>,
+    strikeable: bool,
+    has_map: Option<bool>,
+    now: Instant,
+) {
+    let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
+    let out = row.eliminated.is_some() || lives == 0;
+    let flash = cue.is_some_and(|hit| {
+        if hit.incoming {
+            own
+        } else {
+            hit.other == row.id
+        }
+    });
+    let hover = strikeable && c.hovered(x, y, width, height);
+
+    let shake = if flash && render::animations() {
+        cue.map_or(0.0, |hit| {
+            let t = now.saturating_duration_since(hit.at).as_secs_f32();
+            (t * 48.0).sin() * 2.0 * (1.0 - t / HIT_TIME.as_secs_f32()).max(0.0)
+        })
+    } else {
+        0.0
+    };
+    let rx = x + shake;
+
+    // Row card background.
+    let bg = if flash {
+        rgba(RED, 0.22)
+    } else if hover {
+        rgba(GHOST, 0.22)
+    } else if own {
+        rgba(LOCAL_NAME, 0.12)
+    } else if out {
+        rgba(0x131520, 0.55)
+    } else {
+        rgba(style::tone::CONTROL, 0.62)
+    };
+    let edge = if hover {
+        rgba(GHOST, 0.95)
+    } else if strikeable {
+        rgba(GHOST, 0.42)
+    } else if own {
+        rgba(LOCAL_NAME, 0.45)
+    } else {
+        rgba(0, 0.0)
+    };
+    c.round_rect(
+        [rx, y],
+        [width, height],
+        4.0,
+        bg,
+        edge,
+        if hover { 1.25 } else { 0.75 },
+    );
+
+    if own {
+        c.rect(rx + 1.0, y + 3.0, 2.5, height - 6.0, rgba(LOCAL_NAME, 0.95));
+    }
+    if hover {
+        style::brackets_in(
+            c,
+            [rx - 1.0, y - 1.0, width + 2.0, height + 2.0],
+            0.95,
+            GHOST,
+        );
+    }
+
+    if let Some(rank) = rank {
+        draw_standing_text(c, row, rank, [rx, y, width, height], own, (hp, lives), out);
+        if !out {
+            draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
+        }
+        return;
+    }
+    let marker = if own { "> " } else { "" };
+    let label = format!("{marker}{}", row.name);
+    let name_ink = if own {
+        LOCAL_NAME
+    } else if out {
+        0x7f849c
+    } else {
+        0xf1f1fa
+    };
+
+    let size = (height - 9.0).clamp(5.5, 7.8);
+    let mut name_x = rx + 6.0;
+    if out {
+        style::icon(
+            c,
+            &ICON_GHOST,
+            [rx + 10.0, y + height / 2.0],
+            8.5,
+            GHOST,
+            0.75,
+        );
+        name_x = rx + 18.0;
+    } else if hover {
+        style::icon(
+            c,
+            &ICON_TARGET,
+            [rx + 10.0, y + size / 2.0 + 2.5],
+            8.5,
+            GHOST,
+            1.0,
+        );
+        name_x = rx + 18.0;
+    }
+
+    let detail = match row.eliminated {
+        Some(round) => tr!("R{round} OUT"; round),
+        None if out => tr!("OUT").to_string(),
+        None if hover => tr!("STRIKE").to_string(),
+        None => match has_map {
+            Some(true) => tr!("MAP").to_string(),
+            Some(false) => "--".to_string(),
+            None => format!("{:.0}%", fraction(hp) * 100.0),
+        },
+    };
+
+    let show_hearts = !out && !hover && has_map.is_none() && width >= 120.0;
+    let hearts_w = if show_hearts { 28.0 } else { 0.0 };
+    let detail_w = Canvas::text_width(size, &detail).min(width * 0.55);
+
+    let text_y = if out {
+        y + (height - size) / 2.0
+    } else {
+        y + 2.5
+    };
+    c.text(
+        name_x,
+        text_y,
+        size,
+        rgba(name_ink, 1.0),
+        &Canvas::fit(
+            size,
+            (width - (name_x - rx) - detail_w - hearts_w - 10.0).max(16.0),
+            &label,
+        ),
+    );
+    if show_hearts {
+        draw_hearts(
+            c,
+            rx + width - detail_w - hearts_w - 6.0,
+            text_y,
+            lives,
+            6.5,
+        );
+    }
+    c.text_right(
+        rx + width - 5.0,
+        text_y,
+        size,
+        rgba(
+            if hover {
+                GHOST
+            } else if out || flash {
+                RED
+            } else {
+                match has_map {
+                    Some(true) => GREEN,
+                    Some(false) => style::ink::CAPTION,
+                    None => 0xc8d2e8,
+                }
+            },
+            1.0,
+        ),
+        &Canvas::fit(size, detail_w + 0.1, &detail),
+    );
+
+    // Before the start every bar would be full: the map is what is worth showing.
+    if !out && has_map.is_none() {
+        draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
+    }
+}
+
+fn draw_row_bar(
+    c: &mut Canvas,
+    event: &Session,
+    id: u32,
+    hp: u16,
+    [rx, y, width, height]: [f32; 4],
+    flash: bool,
+) {
+    let bar_y = y + height - 5.0;
+    let bar_h = 3.0;
+    let bar_w = width - 10.0;
+    c.round_rect(
+        [rx + 5.0, bar_y],
+        [bar_w, bar_h],
+        1.5,
+        rgba(0x2a2e42, 0.9),
+        rgba(0, 0.0),
+        0.0,
+    );
+    let (cur, trail) = event.smoothed_hp(id, hp);
+    if trail > cur + 0.005 {
+        c.round_rect(
+            [rx + 5.0, bar_y],
+            [bar_w * trail.clamp(0.0, 1.0), bar_h],
+            1.5,
+            rgba(RED, 0.8),
+            rgba(0, 0.0),
+            0.0,
+        );
+    }
+    let bar_col = if flash {
+        RED
+    } else if cur < 0.25 {
+        AMBER
+    } else {
+        GREEN
+    };
+    if cur > 0.0 {
+        c.round_rect(
+            [rx + 5.0, bar_y],
+            [bar_w * cur.clamp(0.0, 1.0), bar_h],
+            1.5,
+            rgba(bar_col, 1.0),
+            rgba(0, 0.0),
+            0.0,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Saturday 2026-12-12 15:00:00 UTC.
+    const START: u64 = 1_797_087_600;
+
+    #[test]
+    fn the_countdown_runs_the_day_before_saturday_15_utc_and_ends_45_minutes_in() {
+        assert_eq!(countdown(START - 86_401), None);
+        assert_eq!(countdown(START - 86_400), Some(Countdown::Starts(86_400)));
+        assert_eq!(countdown(START - 8_040), Some(Countdown::Starts(8_040)));
+        assert_eq!(countdown(START), Some(Countdown::Live));
+        assert_eq!(countdown(START + 10 * 60 - 1), Some(Countdown::Live));
+        assert_eq!(countdown(START + 10 * 60), Some(Countdown::InProgress));
+        assert_eq!(countdown(START + 45 * 60 - 1), Some(Countdown::InProgress));
+        assert_eq!(countdown(START + 45 * 60), None);
+        assert_eq!(
+            countdown(START + 7 * 86_400 - 60),
+            Some(Countdown::Starts(60))
+        );
+    }
+
+    #[test]
+    fn the_countdown_reads_in_hours_and_minutes() {
+        crate::lang::with(crate::lang::Lang::En, || {
+            assert_eq!(
+                countdown_text(Countdown::Starts(8_040)),
+                "The Last Man in 2h 14m"
+            );
+            assert_eq!(countdown_text(Countdown::Starts(61)), "The Last Man in 2m");
+        });
+    }
+
+    #[test]
+    fn play_neighborhood_focuses_on_neighbors_and_picks_alive_target_above() {
+        let mk = |id: u32, eliminated: Option<u8>| Standing {
+            id,
+            name: format!("P{id}"),
+            hp: if eliminated.is_some() {
+                0
+            } else {
+                9000 - id as u16 * 100
+            },
+            lives: if eliminated.is_some() { 0 } else { 3 },
+            accuracy: 9500,
+            eliminated,
+            done: false,
+            struck: false,
+            shielded: false,
+            curse: None,
+        };
+        let players = vec![
+            mk(1, None),
+            mk(2, Some(1)),
+            mk(3, None),
+            mk(4, None),
+            mk(5, None),
+            mk(6, None),
+            mk(7, None),
+        ];
+        // Local player is P3 (index 2): P2 is eliminated, so target above is P1 (index 0).
+        let (range, target) = play_neighborhood(&players, Some(3), None);
+        assert_eq!(range, 0..5);
+        assert_eq!(target, Some(0));
+
+        // Local player is P6 (index 5): window shifts to 2..7, target above is P5 (index 4).
+        let (range, target) = play_neighborhood(&players, Some(6), None);
+        assert_eq!(range, 2..7);
+        assert_eq!(target, Some(4));
+    }
+
+    #[test]
+    fn the_strike_target_is_the_rooms_nearest_above_by_hp_past_the_shielded() {
+        let mk = |id: u32, hp: u16, shielded: bool| Standing {
+            id,
+            name: format!("P{id}"),
+            hp,
+            lives: 3,
+            accuracy: 9500,
+            eliminated: None,
+            done: false,
+            struck: false,
+            shielded,
+            curse: None,
+        };
+        // Listed out of HP order, as a join order would put them.
+        let players = vec![
+            mk(1, 4_000, false),
+            mk(2, 9_000, false),
+            mk(3, 6_000, false),
+            mk(4, 6_000, false),
+            mk(5, 7_000, true),
+        ];
+        // Tied with P3 at 6000: the lower id ranks higher, so P3 is above P4.
+        assert_eq!(strike_target(&players, 4, None), Some(3));
+        // P5 above P3 is shielded: the strike goes on to P2.
+        assert_eq!(strike_target(&players, 3, None), Some(2));
+        // Our own fresher HP counts: at 9500 nobody is above, so the nearest below.
+        assert_eq!(strike_target(&players, 1, Some(9_500)), Some(2));
+        // The top player strikes down.
+        assert_eq!(strike_target(&players, 2, None), Some(3));
+    }
+
+    #[test]
+    fn overlay_cycles_compact_minimal_hidden_and_back() {
+        let mut s = Session::default();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Compact);
+        assert!(s.overlay_visible());
+        s.cycle_overlay();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Minimal);
+        assert!(s.overlay_visible());
+        s.cycle_overlay();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Hidden);
+        assert!(!s.overlay_visible());
+        s.cycle_overlay();
+        assert_eq!(s.overlay_mode(), PlayOverlay::Compact);
+    }
+}

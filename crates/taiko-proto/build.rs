@@ -17,6 +17,10 @@ fn lang_tables() {
             .file_stem()
             .and_then(|s| s.to_str())
             .expect("a language code");
+        // English is the source template for Weblate; inline tr! strings are already English.
+        if code == "en" {
+            continue;
+        }
         let android = path
             .with_file_name("android")
             .join(path.file_name().unwrap());
@@ -51,9 +55,10 @@ fn lang_tables() {
                 .all(|pair| (&pair[0].0, &pair[0].1) != (&pair[1].0, &pair[1].1)),
             "duplicate translation key for {code}"
         );
+        // Weblate adds a language's catalog before Lang knows the language.
         writeln!(
             out,
-            "pub static {}: &[super::Entry] = &[",
+            "#[allow(dead_code)]\npub static {}: &[super::Entry] = &[",
             code.to_uppercase().replace('-', "_")
         )
         .unwrap();

@@ -163,6 +163,23 @@ impl Screen for Lobby {
             state.scene = MpMenu::scene();
             return;
         };
+        if let Some(event) = &s.last_man {
+            match code {
+                KeyCode::Enter | KeyCode::NumpadEnter
+                    if (s.is_host() || state.admin) && !event.snapshot.started =>
+                {
+                    s.client.send(net::ClientMsg::StartMatch);
+                }
+                KeyCode::KeyW if last_man::can_watch(s, event) && s.have_map => {
+                    s.client.send(net::ClientMsg::Spectate(true));
+                }
+                KeyCode::KeyT => state.focus_lobby_chat(),
+                KeyCode::KeyD => state.download_lobby_map(),
+                KeyCode::Escape => state.leave_room("left the room"),
+                _ => {}
+            }
+            return;
+        }
         if s.mapguessr {
             state.guessr_key(code);
             return;
@@ -465,7 +482,25 @@ impl Screen for Lobby {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
+        if let Some(s) = &mut state.mp
+            && let Some(event) = &mut s.last_man
+        {
+            event.tick_visuals(canvas.dt_ms, s.client.id, None);
+        }
         match &state.mp {
+            Some(s) if s.last_man.is_some() => {
+                if let Some(event) = &s.last_man {
+                    last_man::draw_lobby(
+                        canvas,
+                        s,
+                        event,
+                        state.admin,
+                        frame.lobby_download.clone(),
+                        state.last_man_ghosts,
+                        frame.now,
+                    );
+                }
+            }
             Some(s) if s.mapguessr => {
                 if let Some(g) = &mut state.guessr {
                     mapguessr::draw_lobby(canvas, s, g, state.cfg.scroll_speed, Instant::now());

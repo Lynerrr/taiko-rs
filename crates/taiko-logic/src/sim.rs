@@ -542,6 +542,28 @@ impl TimelineLog {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct EventHealthRules {
+    pub respawn_hp: f64,
+    pub regen_scale: f64,
+    pub miss_scale: f64,
+    pub combo_step: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct EventHealth {
+    rules: EventHealthRules,
+    pub lives: u8,
+    pub losses: u8,
+    pub streak_hits: u32,
+}
+
+impl EventHealth {
+    pub fn combo_step(self) -> u32 {
+        self.rules.combo_step
+    }
+}
+
 pub struct Game {
     /// Random's configured colouring, kept with the replay so it plays back the same;
     /// 0 is the one per map from before seeds.
@@ -669,6 +691,7 @@ pub struct Game {
     /// Active Health mod: HP gained per GREAT (OK is 0.4×) and lost per miss/bomb.
     active_hp_great: f64,
     active_hp_miss: f64,
+    event_health: Option<EventHealth>,
     /// Started mid-map (a start point): too few notes to judge HP by, so only SD/PF fail.
     hp_exempt: bool,
     /// The map has notes that fill HP. Lazer scoring: without any, HP can't fail the play.
@@ -1394,6 +1417,7 @@ impl Game {
             hp_miss,
             active_hp_great,
             active_hp_miss,
+            event_health: None,
             hp_exempt: false,
             hp_objects: hit_count > 0,
             failed: None,
@@ -1822,6 +1846,51 @@ impl Game {
             let accuracy_part = 300_000.0 * s.accuracy().powi(10) * judged as f64 / notes as f64;
             self.stats.score = ((combo_part + accuracy_part) * self.score_mult).round() as u64;
         }
+    }
+
+    pub fn set_event_health(&mut self, hp: f64, lives: u8, rules: EventHealthRules) {
+        self.hp = hp.clamp(0.0, 1.0);
+        self.event_health = Some(EventHealth {
+            rules,
+            lives,
+            losses: 0,
+            streak_hits: 0,
+        });
+    }
+
+    pub fn event_health(&self) -> Option<EventHealth> {
+        self.event_health
+    }
+
+    pub fn take_event_hit(&mut self, hp: f64) {
+        if self.event_health.is_some() && self.failed.is_none() {
+            self.change_active_health(-hp.clamp(0.0, 1.0), self.time);
+        }
+    }
+
+    fn change_active_health(&mut self, delta: f64, time: f64) {
+        self.hp = (self.hp + delta).clamp(0.0, 1.0);
+        if delta >= 0.0 || self.hp > 0.0 {
+            return;
+        }
+        if let Some(event) = &mut self.event_health {
+            event.lives = event.lives.saturating_sub(1);
+            event.losses += 1;
+            if event.lives > 0 {
+                self.hp = event.rules.respawn_hp;
+                return;
+            }
+            self.fail(time);
+        } else if !self.hp_exempt && !self.mods.has(Mod::Autoplay) {
+            self.fail(time);
+        }
+    }
+
+    fn active_drain(&self) -> f64 {
+        self.active_hp_miss
+            * self
+                .event_health
+                .map_or(1.0, |event| event.rules.miss_scale)
     }
 
     pub(crate) fn fail(&mut self, t: f64) {
@@ -2608,18 +2677,13 @@ impl Game {
                         self.explode(end);
                     } else if self.scoring.lazer() && self.failed.is_none() {
                         // osu!lazer: a swell not cleared drains HP.
-                        let miss_hp = if self.mods.has(Mod::ActiveHealth) {
-                            self.active_hp_miss
+                        if self.mods.has(Mod::ActiveHealth) {
+                            self.change_active_health(
+                                -LAZER_SWELL_MISS_HP * self.active_drain(),
+                                end,
+                            );
                         } else {
-                            self.hp_miss
-                        };
-                        self.hp = (self.hp - LAZER_SWELL_MISS_HP * miss_hp).max(0.0);
-                        if self.mods.has(Mod::ActiveHealth)
-                            && !self.hp_exempt
-                            && !self.mods.has(Mod::Autoplay)
-                            && self.hp <= 0.0
-                        {
-                            self.fail(end);
+                            self.hp = (self.hp - LAZER_SWELL_MISS_HP * self.hp_miss).max(0.0);
                         }
                     }
                 }
@@ -2657,19 +2721,16 @@ impl Game {
         }
         if self.failed.is_none() {
             if self.mods.has(Mod::ActiveHealth) {
+                let great = self.active_hp_great
+                    * self
+                        .event_health
+                        .map_or(1.0, |event| event.rules.regen_scale);
                 let delta = match judge {
-                    Judge::Great => self.active_hp_great,
-                    Judge::Ok => self.active_hp_great * 0.4,
-                    Judge::Miss => -self.active_hp_miss,
+                    Judge::Great => great,
+                    Judge::Ok => great * 0.4,
+                    Judge::Miss => -self.active_drain(),
                 };
-                self.hp = (self.hp + delta).clamp(0.0, 1.0);
-                if judge == Judge::Miss
-                    && !self.hp_exempt
-                    && !self.mods.has(Mod::Autoplay)
-                    && self.hp <= 0.0
-                {
-                    self.fail(t);
-                }
+                self.change_active_health(delta, t);
             } else {
                 self.hp = (self.hp
                     + if judge == Judge::Miss {
@@ -2719,6 +2780,12 @@ impl Game {
                 }
                 s.combo = 0;
             }
+        }
+        if s.combo > 0
+            && let Some(event) = &mut self.event_health
+            && s.combo.is_multiple_of(event.rules.combo_step)
+        {
+            event.streak_hits += 1;
         }
         s.max_combo = s.max_combo.max(s.combo);
         if let Some(e) = error.filter(|_| judge != Judge::Miss) {
@@ -3223,19 +3290,12 @@ impl Game {
         self.stats.bombs += 1;
         self.stats.combo = 0;
         self.combo_break = Some(t);
-        let miss_hp = if self.mods.has(Mod::ActiveHealth) {
-            self.active_hp_miss
+        if self.mods.has(Mod::ActiveHealth) {
+            self.change_active_health(-self.active_drain(), t);
         } else {
-            self.hp_miss
-        };
-        self.hp = (self.hp - miss_hp).clamp(0.0, 1.0);
-        if self.mods.has(Mod::SuddenDeath)
-            || self.mods.has(Mod::Perfect)
-            || (self.mods.has(Mod::ActiveHealth)
-                && !self.hp_exempt
-                && !self.mods.has(Mod::Autoplay)
-                && self.hp <= 0.0)
-        {
+            self.hp = (self.hp - self.hp_miss).clamp(0.0, 1.0);
+        }
+        if self.mods.has(Mod::SuddenDeath) || self.mods.has(Mod::Perfect) {
             self.fail(t);
         }
     }

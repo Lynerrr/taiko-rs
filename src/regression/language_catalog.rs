@@ -189,12 +189,34 @@ fn catalogs_translate_single_language_calls() {
             "chart.osu として保存しました",
         ),
         (crate::lang::Lang::ZhCn, "文件", "已另存为 chart.osu"),
+        (crate::lang::Lang::El, "Αρχείο", "αποθηκεύτηκε ως chart.osu"),
     ] {
         crate::lang::with(lang, || {
             assert_eq!(tr!("File"), expected_file);
             assert_eq!(tr!("saved as {file}"; file), expected_saved);
         });
     }
+}
+
+#[test]
+fn greek_is_a_language_with_a_catalog_it_can_draw() {
+    assert_eq!(crate::lang::Lang::parse("el"), Some(crate::lang::Lang::El));
+    assert_eq!(crate::lang::Lang::El.name(), "Ελληνικά");
+    crate::lang::with(crate::lang::Lang::El, || {
+        assert_eq!(
+            tr!("fps cap: {}", "FPS: {}", "FPS: {}"; 120),
+            "όριο fps: 120"
+        );
+    });
+    let undrawable: BTreeSet<char> = crate::lang::entries(crate::lang::Lang::El)
+        .iter()
+        .flat_map(|&(_, _, greek)| greek.chars())
+        .filter(|&c| !c.is_whitespace() && !crate::font::drawable(c))
+        .collect();
+    assert!(
+        undrawable.is_empty(),
+        "Greek text draws as ?: {undrawable:?}"
+    );
 }
 
 #[test]
@@ -205,4 +227,73 @@ fn positional_arguments_are_used_by_the_catalog_for_legacy_calls() {
             "帧率上限：120"
         );
     });
+}
+
+fn toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                use std::fmt::Write;
+                write!(out, "\\u{:04x}", c as u32).unwrap();
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[test]
+fn en_catalog_matches_client_translation_calls() {
+    use std::collections::BTreeMap;
+    use std::fmt::Write;
+
+    let mut keys = BTreeSet::new();
+    let mut single_lang = BTreeSet::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for source in ["src", "crates/taiko-proto/src"] {
+        add_source_keys(&root.join(source), &mut keys, &mut single_lang);
+    }
+
+    let mut out = String::from(
+        "# English source template for Weblate, generated from tr! calls in the client.\n\
+         # Update with: TAIKO_BLESS=1 cargo test --locked --lib regression::language_catalog::en_catalog_matches_client_translation_calls\n\n",
+    );
+    let mut sections: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (ctx, en) in &keys {
+        sections.entry(ctx.as_str()).or_default().push(en.as_str());
+    }
+    if let Some(root_keys) = sections.remove("") {
+        for en in root_keys {
+            let escaped = toml_string(en);
+            writeln!(out, "{escaped} = {escaped}").unwrap();
+        }
+    }
+    for (ctx, ctx_keys) in sections {
+        writeln!(out, "\n[{ctx}]").unwrap();
+        for en in ctx_keys {
+            let escaped = toml_string(en);
+            writeln!(out, "{escaped} = {escaped}").unwrap();
+        }
+    }
+
+    let path = root.join("assets/lang/en.toml");
+    if std::env::var_os("TAIKO_BLESS").is_some() {
+        std::fs::write(&path, &out).expect("write assets/lang/en.toml");
+    }
+    // A Windows checkout can turn the catalog's line endings into CRLF.
+    let existing = std::fs::read_to_string(&path)
+        .expect("assets/lang/en.toml")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        existing, out,
+        "assets/lang/en.toml is out of date; run TAIKO_BLESS=1 cargo test --locked --lib regression::language_catalog::en_catalog_matches_client_translation_calls"
+    );
 }

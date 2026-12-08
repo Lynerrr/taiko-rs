@@ -127,6 +127,8 @@ pub enum NoteAction {
     Global,
     /// Watches this friend's play.
     Watch(String),
+    /// Joins The Last Man lobby with this id.
+    JoinLastMan(u32),
     None,
 }
 

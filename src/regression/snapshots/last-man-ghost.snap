@@ -1,0 +1,43 @@
+text  569,57   CHAT
+text   40,58   The Last Man
+text  348,60   R6/10
+text  393,60   4 ALIVE
+text  460,60   4
+text  494,60   Sprint
+text   24,75   You're a ghost: click a player to strike them once this round
+text   26,91   Maeko
+text  510,91   96%
+text   39,119  > Rin
+text  490,119  R5 OUT
+text   26,139  Kitsune
+text  510,139  61%
+text   26,163  Oniko
+text  510,163  35%
+text   26,187  Yuki
+text  510,187  22%
+text  636,206  no messages yet
+text   38,215  Shiro
+text  490,215  R5 OUT
+text   38,239  Amane
+text  490,239  R4 OUT
+text   38,263  Kuro
+text  490,263  R3 OUT
+text  180,347  Hidden
+text  304,347  Sprint
+text  428,347  Precision
+text   37,355  Next round's twist:
+text  180,359  fade out
+text  304,359  speed up
+text  428,359  tight OD
+text  572,365  T
+text  586,365  Write a message...
+text  386,426  Leave  (Esc)
+hit    20,88    515x22   LastManStrike(1)
+hit    20,136   515x22   LastManStrike(3)
+hit    20,160   515x22   LastManStrike(4)
+hit    20,184   515x22   LastManStrike(5)
+hit   158,340   118x36   LastManVote(0)
+hit   282,340   118x36   LastManVote(1)
+hit   406,340   118x36   LastManVote(2)
+hit   563,360   236x16   LobbyChat
+hit   372,420   110x20   Key(Escape)

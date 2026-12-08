@@ -460,6 +460,13 @@ fn draw_menu(state: &mut State, canvas: &mut Canvas, frame: &Frame, layer: Layer
             Layer::Routes => m.draw_routes(canvas, &frame, &mut state.menu_eggs),
             _ => m.draw(canvas, &frame, &mut state.menu_eggs),
         }
+        let clock = state.event_clock.unwrap_or_else(crate::discord::unix_now);
+        if matches!(layer, Layer::Whole)
+            && let Some(countdown) =
+                crate::last_man::banner(clock, state.open_last_man_lobby(clock).is_some())
+        {
+            crate::last_man::draw_banner(canvas, countdown);
+        }
     }
     // The camera has moved on: the menu goes the other way.
     if let Layer::Front { cam, .. } = layer {

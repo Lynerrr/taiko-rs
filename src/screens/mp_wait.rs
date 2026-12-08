@@ -18,11 +18,18 @@ pub(crate) struct MpWait {
     from: Option<f64>,
     /// Defense co-op match (never ranked or saved).
     defense: bool,
+    event: Option<(u8, taiko_proto::last_man::RoundRules)>,
 }
 
 impl MpWait {
     /// Waiting for the match on `entry` (`rx` loading it), from map time `from`.
-    pub(crate) fn scene(rx: Job<Loaded>, entry: usize, from: Option<f64>, defense: bool) -> Scene {
+    pub(crate) fn scene(
+        rx: Job<Loaded>,
+        entry: usize,
+        from: Option<f64>,
+        defense: bool,
+        event: Option<(u8, taiko_proto::last_man::RoundRules)>,
+    ) -> Scene {
         Scene::Other(Box::new(MpWait {
             rx,
             loaded: None,
@@ -31,8 +38,20 @@ impl MpWait {
             gone: false,
             from,
             defense,
+            event,
         }))
     }
+
+    pub(crate) fn event_round(&self) -> Option<u8> {
+        self.event.map(|(round, _)| round)
+    }
+}
+
+pub(crate) fn report_loaded(session: &multiplayer::Session, round: Option<u8>, ok: bool) {
+    session.client.send(match round {
+        Some(round) => net::ClientMsg::LastManLoaded { round, ok },
+        None => net::ClientMsg::Loaded(ok),
+    });
 }
 
 impl Screen for MpWait {
@@ -85,13 +104,15 @@ impl Screen for MpWait {
         if repeat || state.handle_global_key(code, window) {
             return;
         }
-        if code == KeyCode::Escape {
+        if code == KeyCode::Escape && (self.event.is_none() || self.loaded.is_none()) {
             if let Some(s) = &state.mp {
-                s.client.send(net::ClientMsg::Loaded(false));
-                s.client.send(net::ClientMsg::Finished(net::Final {
-                    quit: true,
-                    ..Default::default()
-                }));
+                report_loaded(s, self.event_round(), false);
+                if self.event.is_none() {
+                    s.client.send(net::ClientMsg::Finished(net::Final {
+                        quit: true,
+                        ..Default::default()
+                    }));
+                }
             }
             state.clear_pending_play();
             state.scene = super::lobby::Lobby::scene();
@@ -104,12 +125,12 @@ impl Screen for MpWait {
             Some(Some(Ok(l))) => {
                 self.loaded = Some(Box::new(l));
                 if let Some(s) = &state.mp {
-                    s.client.send(net::ClientMsg::Loaded(true));
+                    report_loaded(s, self.event_round(), true);
                 }
             }
             Some(Some(Err(e))) => {
                 if let Some(s) = &state.mp {
-                    s.client.send(net::ClientMsg::Loaded(false));
+                    report_loaded(s, self.event_round(), false);
                 }
                 state.status = format!("failed to load map: {e}");
                 state.clear_pending_play();
@@ -149,6 +170,21 @@ impl Screen for MpWait {
                 let (team, me) = multiplayer::defense_team(s);
                 game.set_defense(team, me, d);
             }
+            if let Some((_, rules)) = self.event {
+                game.set_event_health(
+                    last_man::fraction(rules.hp),
+                    rules.lives,
+                    game::EventHealthRules {
+                        respawn_hp: last_man::fraction(rules.respawn_hp),
+                        regen_scale: rules.regen_scale,
+                        miss_scale: rules.miss_scale,
+                        combo_step: rules.combo_step,
+                    },
+                );
+            }
+            if let Some(event) = state.mp.as_mut().and_then(|room| room.last_man.as_mut()) {
+                event.apply_loading_hits(&mut game);
+            }
             game.set_scroll_speed(state.cfg.scroll_speed);
             let played_path = (!self.gone)
                 .then(|| state.library.get(self.entry))
@@ -161,7 +197,9 @@ impl Screen for MpWait {
                         .and_then(|i| state.library.get(i))
                 })
                 .map(|e| e.path.clone());
-            if let Some(path) = &played_path {
+            if self.event.is_none()
+                && let Some(path) = &played_path
+            {
                 let live_pp = pp::Live::start(
                     path.clone(),
                     stars::read,
@@ -181,7 +219,8 @@ impl Screen for MpWait {
             }
             game.set_record(true);
             let defense_match = self.defense || defense.is_some();
-            let eligible = !self.gone
+            let eligible = self.event.is_none()
+                && !self.gone
                 && self.entry < state.library.len()
                 && self.from.is_none()
                 && !defense_match
@@ -208,7 +247,19 @@ impl Screen for MpWait {
             ));
         }
         if let Some(s) = &state.mp {
-            multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);
+            if let Some(event) = &s.last_man {
+                last_man::draw_waiting(
+                    canvas,
+                    s,
+                    event,
+                    self.event.as_ref().map(|(_, rules)| rules),
+                    self.start,
+                    self.loaded.is_some(),
+                    frame.now,
+                );
+            } else {
+                multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);
+            }
         }
 
         next

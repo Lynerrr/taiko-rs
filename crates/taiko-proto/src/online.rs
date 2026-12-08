@@ -110,6 +110,20 @@ pub enum Request {
         #[serde(default)]
         settings: crate::net::RoomSettings,
     },
+    CreateLastMan {
+        token: String,
+        feature: String,
+        /// Further Last Man features this game takes, when the server lists them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+    },
+    JoinLastMan {
+        token: String,
+        room: u32,
+        feature: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+    },
     JoinRoom {
         token: String,
         room: u32,
@@ -285,6 +299,18 @@ pub enum Request {
         map_hash: Option<u64>,
         #[serde(default)]
         preview_secs: f64,
+    },
+    /// Asks the server for recent ranked/loved osu!taiko `(set_id, md5)` pairs missing from the
+    /// Journey chart pool (`Reply::WantedCharts`).
+    WantedCharts {
+        token: String,
+    },
+    /// Uploads a local `.osu` chart file (base64-encoded raw bytes) matching a wanted MD5
+    /// (`Reply::ChartAccepted`).
+    ContributeChart {
+        token: String,
+        md5: String,
+        osu_b64: String,
     },
 }
 
@@ -895,7 +921,7 @@ pub type Said = [String; 3];
 /// The side of `text` for the language the game is in.
 pub fn said(text: &Said) -> &str {
     match crate::lang::current() {
-        crate::lang::Lang::En | crate::lang::Lang::ZhCn => &text[0],
+        crate::lang::Lang::En | crate::lang::Lang::ZhCn | crate::lang::Lang::El => &text[0],
         crate::lang::Lang::Ja => &text[1],
         crate::lang::Lang::Ru => &text[2],
     }
@@ -1387,6 +1413,12 @@ pub enum Down {
         title: String,
         mode: crate::mapping::Mode,
     },
+    /// Staff opened The Last Man lobby `room` (`Request::JoinLastMan` to join). Only to
+    /// connections that declared `last_man::GHOSTS_FEATURE`; the others get a notice instead.
+    LastManOpen {
+        room: u32,
+        title: String,
+    },
     /// A session we were invited to is over (or the invite was taken back).
     MappingClosed {
         session: u64,
@@ -1412,6 +1444,10 @@ pub const TJA_BOARDS_FEATURE: &str = "tja-boards/1";
 
 /// Listed in `Reply::Account::features` when the server serves Journey v1 playlists.
 pub const JOURNEY_FEATURE: &str = "journey/1";
+
+/// Listed in `Reply::Account::features` when the server accepts background `.osu` chart
+/// contributions (`Request::WantedCharts` / `Request::ContributeChart`).
+pub const WANTED_CHARTS_FEATURE: &str = "wanted-charts/1";
 
 /// Listed in `Reply::Account::features` when the server takes `Request::PlayMark` as a solo
 /// play starts, and its answer back with the play's score.
@@ -1547,6 +1583,10 @@ pub enum Reply {
     },
     /// Recommended next maps for a Journey v1 session.
     Journey(JourneyBatch),
+    /// Recent ranked/loved osu!taiko `(set_id, md5)` pairs the server is missing.
+    WantedCharts(Vec<(u32, String)>),
+    /// A contributed `.osu` chart was accepted (or already known).
+    ChartAccepted,
     LoggedOut,
     Rooms(Vec<RoomInfo>),
     /// In the room: from here on this connection speaks the room protocol. Send Hello with
@@ -1607,6 +1647,8 @@ pub struct RoomInfo {
     /// Its map is played as Defense (co-op).
     #[serde(default)]
     pub defense: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_man: bool,
 }
 
 fn sixteen() -> u32 {
