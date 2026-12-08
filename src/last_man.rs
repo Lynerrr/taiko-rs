@@ -265,10 +265,13 @@ pub(crate) fn draw_banner(c: &mut Canvas, countdown: Countdown) {
         Canvas::text_width(badge_size, badge) + Canvas::text_width(badge_size, action) + 24.0;
     let icon_pad = 36.0;
     let right_pad = 14.0;
-    let width =
-        (text_w.max(top_w) + icon_pad + right_pad).clamp(224.0, (c.width - 300.0).max(224.0));
+    // Between the menu's logo and the window's right edge, centred when there's room.
+    let left = crate::settings::brand_end() + 12.0;
+    let right = c.width - 10.0;
+    let width = (text_w.max(top_w) + icon_pad + right_pad).clamp(224.0, (right - left).max(224.0));
     let height = 34.0;
-    let [x, y] = [(c.width - width) / 2.0, 18.0];
+    // Clear of the account buttons at the top right, which it can reach on a narrow window.
+    let [x, y] = [((c.width - width) / 2.0).max(left).min(right - width), 20.0];
     let hover = c.hovered(x, y, width, height);
 
     let accent = if live {
