@@ -1387,7 +1387,10 @@ fn guest(tag: &str, chart: maps::Chart, room: &FakeRoom) -> (State, Songs, Insta
 }
 
 fn lobby_map(s: &State) -> net::MapInfo {
-    let e = &s.library[0];
+    entry_map(&s.library[0])
+}
+
+fn entry_map(e: &Entry) -> net::MapInfo {
     net::MapInfo {
         hash: e.hash(),
         artist: e.meta.artist.clone(),
@@ -5884,6 +5887,51 @@ fn prepare_last_man(
         msg,
         ClientMsg::LastManLoaded { round: 6, ok: true }
     )));
+}
+
+#[test]
+fn a_map_downloaded_in_the_last_man_lobby_is_reported_for_the_event() {
+    let room = FakeRoom::new();
+    let songs = Songs::new("mp-last-man-download", &[maps::basics()]);
+    let downloaded = songs.entries().remove(0);
+    let mut s = state_with(harness::config(), Vec::new());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    room.send(&room_msg(Some(entry_map(&downloaded)), false));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManHave { have: false, .. }
+    )));
+
+    let set = download::SetInfo {
+        id: 1,
+        artist: downloaded.meta.artist.clone(),
+        title: downloaded.meta.title.clone(),
+        creator: String::new(),
+        status: String::new(),
+        diffs: Vec::new(),
+        play_count: 0,
+        favourite_count: 0,
+        rating: 0.0,
+        ranked_date: String::new(),
+        genre_id: None,
+        language_id: None,
+        custom: None,
+    };
+    s.add_downloaded(&set, downloaded.path.parent().unwrap());
+    assert!(
+        pump(&mut s, &mut now, &room, |msg| matches!(
+            msg,
+            ClientMsg::LastManHave { have: true, hash } if *hash == downloaded.hash()
+        )),
+        "the event lobby only takes LastManHave"
+    );
 }
 
 fn start_last_man(
