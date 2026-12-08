@@ -3256,3 +3256,7 @@
 "OUT" = "出局"
 "R{round} OUT" = "R{round} 出局"
 "STRIKE" = "攻击"
+"speed up" = "加速"
+"tight OD" = "严格 OD"
+"{have}/{total} have the map" = "{have}/{total} 已有谱面"
+"MAP" = "谱面"

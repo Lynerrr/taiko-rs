@@ -6601,3 +6601,37 @@ fn the_last_man_screens_fit_every_width_with_a_full_field() {
 
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+#[test]
+fn the_last_man_lobby_shows_who_has_the_map_before_the_start() {
+    let (mut s, mut now, room) = ghost_lobby(true);
+    let mut maeko = player(1, "Maeko", false);
+    maeko.has_map = true;
+    let mut me = player(2, "me", false);
+    me.has_map = false;
+    room.send(&ServerMsg::Room {
+        players: vec![maeko, me],
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 46,
+    });
+    let mut snapshot = crowd_snapshot(2, false, false);
+    snapshot.players[0].name = "Maeko".into();
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2
+                && !mp.in_match
+                && mp.last_man.as_ref().unwrap().snapshot.players.len() == 2
+        })
+    }));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("1/2 have the map"), "{shown}");
+    assert_eq!(shown.matches(" MAP\n").count(), 1, "{shown}");
+    assert_eq!(shown.matches(" --\n").count(), 1, "{shown}");
+    assert!(!shown.contains("READY"), "{shown}");
+}

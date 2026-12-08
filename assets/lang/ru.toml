@@ -1491,3 +1491,7 @@
 "OUT" = "ВЫБЫЛ"
 "R{round} OUT" = "Р{round} ВЫБЫЛ"
 "STRIKE" = "УДАР"
+"speed up" = "ускорение"
+"tight OD" = "строгий OD"
+"{have}/{total} have the map" = "карта у {have}/{total}"
+"MAP" = "КАРТА"

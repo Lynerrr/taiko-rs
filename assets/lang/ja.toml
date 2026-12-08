@@ -1491,3 +1491,7 @@
 "OUT" = "脱落"
 "R{round} OUT" = "R{round} 脱落"
 "STRIKE" = "攻撃"
+"speed up" = "スピードアップ"
+"tight OD" = "厳しい OD"
+"{have}/{total} have the map" = "{have}/{total} 人が譜面あり"
+"MAP" = "譜面"

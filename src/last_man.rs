@@ -464,9 +464,9 @@ fn twist_name(twist: Twist) -> &'static str {
 
 fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
     match twist {
-        Twist::Hidden => (&ICON_HIDDEN, GHOST, "fade out"),
-        Twist::Sprint => (&ICON_SPRINT, AMBER, "speed up"),
-        Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, "tight OD"),
+        Twist::Hidden => (&ICON_HIDDEN, GHOST, tr!("fade out")),
+        Twist::Sprint => (&ICON_SPRINT, AMBER, tr!("speed up")),
+        Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, tr!("tight OD")),
     }
 }
 
@@ -1705,6 +1705,12 @@ pub(crate) fn draw_lobby(
         total_h
     };
 
+    let maps: Vec<u32> = room
+        .players
+        .iter()
+        .filter(|p| p.has_map)
+        .map(|p| p.id)
+        .collect();
     draw_board(
         c,
         event,
@@ -1712,6 +1718,7 @@ pub(crate) fn draw_lobby(
         me,
         None,
         Ghost { hint, strike },
+        (!event.snapshot.started).then_some(maps.as_slice()),
         now,
     );
 
@@ -1849,16 +1856,26 @@ struct Ghost {
 fn draw_vote(c: &mut Canvas, event: &Session, [x, y, w, h]: [f32; 4]) {
     style::panel(c, x, y, w, h);
     let label = tr!("Next round's twist:");
-    style::icon(c, &ICON_GHOST, [x + 15.0, y + h / 2.0], 11.0, GHOST, 0.95);
-    c.text(x + 25.0, y + (h - 7.0) / 2.0, 7.0, rgba(GHOST, 1.0), label);
-
-    let cards_x = x + 32.0 + Canvas::text_width(7.0, label);
-    let avail = (x + w - 10.0 - cards_x).max(60.0);
     let count = event.snapshot.twists.len().max(1);
     let gap = 6.0;
-    let card_w = ((avail - gap * (count - 1) as f32) / count as f32).clamp(48.0, 118.0);
-    let card_h = h - 12.0;
-    let card_y = y + 6.0;
+    let card_width = |cards_x: f32| {
+        let avail = (x + w - 10.0 - cards_x).max(60.0);
+        ((avail - gap * (count - 1) as f32) / count as f32).clamp(48.0, 118.0)
+    };
+    let inline_x = x + 32.0 + Canvas::text_width(7.0, label);
+    // Too narrow for the cards beside the label: the label goes above them, so the twists'
+    // names keep their letters.
+    let stacked = card_width(inline_x) < 76.0;
+    let (cards_x, card_y, card_h) = if stacked {
+        style::icon(c, &ICON_GHOST, [x + 14.0, y + 8.5], 8.0, GHOST, 0.95);
+        c.text(x + 21.0, y + 5.5, 6.0, rgba(GHOST, 1.0), label);
+        (x + 10.0, y + 15.0, h - 20.0)
+    } else {
+        style::icon(c, &ICON_GHOST, [x + 15.0, y + h / 2.0], 11.0, GHOST, 0.95);
+        c.text(x + 25.0, y + (h - 7.0) / 2.0, 7.0, rgba(GHOST, 1.0), label);
+        (inline_x, y + 6.0, h - 12.0)
+    };
+    let card_w = card_width(cards_x);
     let round = event.snapshot.round;
 
     for (index, &twist) in event.snapshot.twists.iter().enumerate() {
@@ -1905,7 +1922,7 @@ fn draw_vote(c: &mut Canvas, event: &Session, [x, y, w, h]: [f32; 4]) {
             rgba(if chosen { style::ink::PRIMARY } else { col }, 1.0),
             &Canvas::fit(7.0, max_tw, twist_name(twist)),
         );
-        if card_w >= 76.0 {
+        if card_w >= 76.0 && card_h >= 26.0 {
             c.text(
                 tx,
                 card_y + 19.0,
@@ -1959,6 +1976,7 @@ fn draw_status_pill(
     w
 }
 
+/// `maps`: before the start, the players whose game has the first map.
 #[allow(clippy::too_many_arguments)]
 fn draw_board(
     c: &mut Canvas,
@@ -1967,6 +1985,7 @@ fn draw_board(
     local_id: Option<u32>,
     local_health: Option<(u16, u8)>,
     ghost: Ghost,
+    maps: Option<&[u32]>,
     now: Instant,
 ) {
     let snapshot = &event.snapshot;
@@ -2032,8 +2051,14 @@ fn draw_board(
             rx -= pw;
             draw_status_pill(c, rx, py, &rl, OPEN_COLOUR, None);
         }
-    } else if !snapshot.started {
-        let count_label = format!("{} READY", snapshot.players.len());
+    } else if let Some(maps) = maps {
+        let total = snapshot.players.len();
+        let have = snapshot
+            .players
+            .iter()
+            .filter(|p| maps.contains(&p.id))
+            .count();
+        let count_label = tr!("{have}/{total} have the map"; have, total);
         let pw = Canvas::text_width(6.5, &count_label) + 12.0;
         if rx - pw > x + 110.0 {
             draw_status_pill(c, rx - pw, py, &count_label, LOCAL_NAME, None);
@@ -2146,6 +2171,7 @@ fn draw_board(
                 local_id,
                 local_health,
                 Ghost::default(),
+                None,
                 true,
                 now,
             );
@@ -2162,6 +2188,7 @@ fn draw_board(
         local_id,
         local_health,
         ghost,
+        maps,
         snapshot.finished,
         now,
     );
@@ -2295,6 +2322,7 @@ fn draw_player_grid(
     local_id: Option<u32>,
     local_health: Option<(u16, u8)>,
     ghost: Ghost,
+    maps: Option<&[u32]>,
     finished: bool,
     now: Instant,
 ) {
@@ -2328,6 +2356,7 @@ fn draw_player_grid(
             local_health.filter(|_| own),
             cue,
             can_strike_row,
+            maps.map(|maps| maps.contains(&row.id)),
             now,
         );
         if can_strike_row {
@@ -2443,6 +2472,7 @@ fn draw_lobby_row(
     local_health: Option<(u16, u8)>,
     cue: Option<&HitCue>,
     strikeable: bool,
+    has_map: Option<bool>,
     now: Instant,
 ) {
     let (hp, lives) = local_health.unwrap_or((row.hp, row.lives));
@@ -2553,10 +2583,14 @@ fn draw_lobby_row(
         Some(round) => tr!("R{round} OUT"; round),
         None if out => tr!("OUT").to_string(),
         None if hover => tr!("STRIKE").to_string(),
-        None => format!("{:.0}%", fraction(hp) * 100.0),
+        None => match has_map {
+            Some(true) => tr!("MAP").to_string(),
+            Some(false) => "--".to_string(),
+            None => format!("{:.0}%", fraction(hp) * 100.0),
+        },
     };
 
-    let show_hearts = !out && !hover && width >= 120.0;
+    let show_hearts = !out && !hover && has_map.is_none() && width >= 120.0;
     let hearts_w = if show_hearts { 28.0 } else { 0.0 };
     let detail_w = Canvas::text_width(size, &detail).min(width * 0.55);
 
@@ -2595,14 +2629,19 @@ fn draw_lobby_row(
             } else if out || flash {
                 RED
             } else {
-                0xc8d2e8
+                match has_map {
+                    Some(true) => GREEN,
+                    Some(false) => style::ink::CAPTION,
+                    None => 0xc8d2e8,
+                }
             },
             1.0,
         ),
         &Canvas::fit(size, detail_w + 0.1, &detail),
     );
 
-    if !out {
+    // Before the start every bar would be full: the map is what is worth showing.
+    if !out && has_map.is_none() {
         draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
     }
 }
