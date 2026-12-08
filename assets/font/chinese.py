@@ -30,6 +30,11 @@ BASELINE = 10
 # Remove the empty top row and right column. The layout already adds its own gap.
 SIDE = FONT_SIZE - 1
 CHARACTERS = ROOT / "assets/font/chinese-characters.txt"
+TRANSLATIONS = [
+    ROOT / "assets/lang/zh-CN.toml",
+    ROOT / "assets/lang/android/zh-CN.toml",
+    ROOT / "assets/lang/manual/zh-CN.txt",
+]
 
 
 def bake(data: bytes) -> None:
@@ -37,6 +42,8 @@ def bake(data: bytes) -> None:
     if digest != SOURCE_SHA256:
         raise SystemExit(f"unexpected source font SHA-256: {digest}")
     characters = set("".join(CHARACTERS.read_text(encoding="utf-8").splitlines()))
+    for path in TRANSLATIONS:
+        characters |= {c for c in path.read_text(encoding="utf-8") if ord(c) >= 0x2E80}
     outlines = io.BytesIO()
     with TTFont(io.BytesIO(data)) as source:
         cmap = source.getBestCmap()
