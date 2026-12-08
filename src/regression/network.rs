@@ -122,6 +122,7 @@ fn client_messages() -> Vec<ClientMsg> {
             round: 3,
             twist: taiko_proto::last_man::Twist::Sprint,
         },
+        ClientMsg::LastManCheer { target: 3 },
         ClientMsg::LastManReport(taiko_proto::last_man::Report {
             round: 2,
             hp: 7500,
@@ -214,6 +215,10 @@ fn server_messages() -> Vec<ServerMsg> {
         },
         ServerMsg::LastManState(last_man_snapshot(false)),
         ServerMsg::LastManState(ghost_snapshot(false)),
+        ServerMsg::LastManCheer {
+            from: "Rin".into(),
+            target: 3,
+        },
         ServerMsg::LastManStop { round: 1 },
         ServerMsg::Results(vec![player(1, "host", true)]),
         ServerMsg::MapRequested { from: 2 },
@@ -6812,6 +6817,175 @@ fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
     assert_eq!(watch_tiles(&s), [1, 3, 4, 5]);
     room.send(&ServerMsg::LastManStop { round: 6 });
     assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Lobby"));
+}
+
+#[test]
+fn last_man_spectators_and_ghosts_cheer_from_tiles_and_focus_with_a_cooldown() {
+    for ghost in [false, true] {
+        let songs = Songs::new("last-man-cheer-watch", &[maps::basics()]);
+        let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+        ready(&mut s, &mut now);
+        s.last_man_cheers = true;
+        let mut standings = ghost_snapshot(false);
+        if !ghost {
+            standings.players.retain(|p| p.id != 2);
+            frame(&mut s, now);
+            let mut update = room_msg(Some(lobby_map(&s)), true);
+            if let ServerMsg::Room { players, .. } = &mut update {
+                players[0].status = net::Status::Playing;
+                players[1].spectator = true;
+            }
+            room.send(&update);
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        start_last_man_spectate(
+            &mut s,
+            &mut now,
+            &room,
+            vec![(1, "Maeko".into()), (3, "Kitsune".into())],
+        );
+        let c = frame(&mut s, now);
+        assert!(shows(&c, "Click a heart to cheer"));
+        click_drawn(&mut s, hit::Hit::LastManCheer(1));
+        let sent_at = Instant::now();
+        click_drawn(&mut s, hit::Hit::LastManWatch(3));
+        assert!(shows(&frame(&mut s, now), "Cheer  (C)"));
+        press(&mut s, KeyCode::KeyC, sent_at + Duration::from_millis(75));
+        press(&mut s, KeyCode::KeyC, sent_at + Duration::from_millis(250));
+        assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+            msg,
+            ClientMsg::LastManCheer { target: 3 }
+        )));
+        let sent: Vec<_> = room
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|msg| match msg {
+                ClientMsg::LastManCheer { target } => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [1, 3]);
+
+        press(&mut s, KeyCode::KeyA, now);
+        frame(&mut s, now);
+        let [x, y, w, h] = s
+            .hits
+            .iter()
+            .find(|h| h.hit == hit::Hit::LastManWatch(1))
+            .unwrap()
+            .rect;
+        let floating = |shape: &render::Shape| {
+            let [sx, sy] = shape.center;
+            (x..x + w).contains(&sx)
+                && (y..y + h).contains(&sy)
+                && shape.fill[..3] == rgba(last_man::CHEER_INK, 1.0)[..3]
+                && (0.1..0.85).contains(&shape.fill[3])
+                && shape.half[0] < 1.0
+                && shape.half[1] < 1.0
+        };
+        assert!(!frame(&mut s, now).shapes.iter().any(floating));
+        room.send(&ServerMsg::LastManCheer {
+            from: "Fan".into(),
+            target: 1,
+        });
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).has_recent_cheer(1)));
+        assert!(frame(&mut s, now).shapes.iter().any(floating));
+        now += Duration::from_millis(1050);
+        assert!(!frame(&mut s, now).shapes.iter().any(floating));
+    }
+}
+
+#[test]
+fn a_last_man_contestant_can_receive_hearts_near_hp_and_cannot_send_them() {
+    let songs = Songs::new("last-man-cheer-play", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    s.last_man_cheers = true;
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    s.click(hit::Hit::LastManCheer(1), None);
+    s.mp.as_ref()
+        .unwrap()
+        .client
+        .send(ClientMsg::Spectate(false));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Spectate(false)
+    )));
+    assert!(
+        !room
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|msg| matches!(msg, ClientMsg::LastManCheer { .. }))
+    );
+
+    room.send(&ServerMsg::LastManCheer {
+        from: "Fan".into(),
+        target: 2,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).has_recent_cheer(2)));
+    let received = frame(&mut s, now);
+    assert!(shows(&received, "Fan"));
+    assert!(received.shapes.iter().any(|shape| {
+        shape.fill[..3] == rgba(last_man::CHEER_INK, 1.0)[..3]
+            && shape.center[0] > received.width / 2.0
+            && shape.center[1] < 140.0
+            && shape.half[0] < 1.0
+    }));
+    room.send(&ServerMsg::LastManCheer {
+        from: "Another fan".into(),
+        target: 2,
+    });
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 300,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .observed_strikes()
+        == Some((0, 1))));
+    let in_quick_succession = frame(&mut s, now);
+    assert!(shows(&in_quick_succession, "Fan"));
+    assert!(!shows(&in_quick_succession, "Another fan"));
+}
+
+#[test]
+fn the_last_man_ceremony_shows_cheer_counts_and_the_crowd_favourite() {
+    let (mut s, mut now, room) = ghost_lobby(true);
+    let mut standings = crowd_snapshot(30, true, true);
+    standings.players[23].name = "Favourite".into();
+    standings.players[23].cheers = 17;
+    standings.players[1].cheers = 4;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    finish_last_man_ceremony(&mut s, &mut now);
+    let ceremony = frame(&mut s, now);
+    assert!(shows(&ceremony, "Crowd favourite · Favourite"));
+    click_drawn(&mut s, hit::Hit::Key(KeyCode::KeyC));
+    let cheers = frame(&mut s, now);
+    assert!(shows(&cheers, "Cheers received"));
+    assert!(shows(&cheers, "Favourite"));
+    for (count, players) in [("0", 28), ("4", 1), ("17", 1)] {
+        assert_eq!(
+            cheers
+                .texts
+                .iter()
+                .filter(|(_, text)| text == count)
+                .count(),
+            players
+        );
+    }
+    press(&mut s, KeyCode::KeyC, now);
+    assert!(shows(&frame(&mut s, now), "Cheers  (C)"));
 }
 
 fn start_last_man_spectate(

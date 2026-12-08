@@ -279,6 +279,7 @@ pub enum Hit {
     LastManStrike(u32),
     LastManVote(usize),
     LastManWatch(u32),
+    LastManCheer(u32),
     LastManBanner,
     /// The menus' bar of the mapping session left: back into it, or forget it.
     BackToSession,

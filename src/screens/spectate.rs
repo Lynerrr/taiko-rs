@@ -87,7 +87,9 @@ impl SpectateView {
         alive: &[&Standing],
         scroll: f64,
         now: Instant,
+        cheer: bool,
     ) {
+        let event = room.last_man.as_ref().unwrap();
         let width = c.width - 20.0;
         let height = 394.0;
         let columns = ((alive.len() as f32 * width / (3.0 * height)).sqrt().ceil() as usize)
@@ -105,6 +107,15 @@ impl SpectateView {
             rgba(last_man::OPEN_COLOUR, 1.0),
             &Canvas::fit(header_size, header_width, header),
         );
+        if cheer {
+            c.text_centered(
+                c.width / 2.0,
+                26.0,
+                6.5,
+                rgba(style::ink::SECONDARY, 1.0),
+                tr!("Click a heart to cheer"),
+            );
+        }
         let dt = self.watch_dt(now);
         self.zones.resize(self.games.len(), [f32::NAN; 4]);
         for (i, player) in alive.iter().enumerate() {
@@ -116,7 +127,8 @@ impl SpectateView {
             let hover = c.hovered(x, y, width, height);
             style::panel(c, x, y, width, height);
             let combo = self.combo(room, player.id);
-            last_man::draw_spectate_standing(c, player, combo, [x, y, width, heading]);
+            let stats_width = if cheer { width - 18.0 } else { width };
+            last_man::draw_spectate_standing(c, player, combo, [x, y, stats_width, heading]);
             if let Some(index) = self.games.iter().position(|(id, _)| *id == player.id) {
                 draw_spectate_lane(
                     c,
@@ -131,6 +143,22 @@ impl SpectateView {
                 style::brackets_in(c, [x, y, width, height], 1.0, last_man::OPEN_COLOUR);
             }
             c.hit(x, y, width, height, Hit::LastManWatch(player.id));
+            if cheer {
+                last_man::draw_cheer_button(
+                    c,
+                    player.id,
+                    [x + width - 17.0, y + 1.0, 16.0, heading - 2.0],
+                );
+            }
+            let start = c.shapes.len();
+            event.draw_cheers(
+                c,
+                player.id,
+                [x + width - 5.0, y + heading + 14.0],
+                42.0,
+                now,
+            );
+            c.clip_since(start, x, y, width, height);
         }
     }
 }
@@ -219,6 +247,7 @@ impl Screen for Spectate {
             code,
             repeat,
             window,
+            at,
             ..
         } = key;
         let v = &mut self.view;
@@ -248,6 +277,17 @@ impl Screen for Spectate {
             KeyCode::KeyS if !repeat => {
                 if let Some(target) = v.focus {
                     state.last_man_strike(target);
+                }
+            }
+            KeyCode::KeyC
+                if !repeat
+                    && state
+                        .mp
+                        .as_ref()
+                        .is_some_and(|room| room.last_man.is_some()) =>
+            {
+                if let Some(target) = v.focus {
+                    state.last_man_cheer(target, at);
                 }
             }
             KeyCode::Escape if !repeat => {
@@ -453,6 +493,7 @@ impl Screen for Spectate {
         }
         if let Some(room) = event_room {
             let event = room.last_man.as_ref().unwrap();
+            let cheer = last_man::can_cheer(room, event, state.last_man_cheers);
             if let Some(player) = watched {
                 let width = (canvas.width - 16.0).min(240.0);
                 let x = (canvas.width - width) / 2.0;
@@ -464,20 +505,34 @@ impl Screen for Spectate {
                     combo,
                     [x + 4.0, 405.0, width - 8.0, 16.0],
                 );
+                event.draw_cheers(canvas, player.id, [x + width - 5.0, 422.0], 42.0, frame.now);
+                let button_width = if cheer { width / 2.0 - 2.0 } else { width };
                 canvas.button(
                     x,
                     464.0,
-                    width,
+                    button_width,
                     14.0,
                     tr!("Watch all  (A)"),
                     7.0,
                     Hit::Key(KeyCode::KeyA),
                     true,
                 );
+                if cheer {
+                    canvas.button(
+                        x + button_width + 4.0,
+                        464.0,
+                        button_width,
+                        14.0,
+                        tr!("Cheer  (C)"),
+                        7.0,
+                        Hit::LastManCheer(player.id),
+                        false,
+                    );
+                }
             } else if let Some(alive) = &alive
                 && !alive.is_empty()
             {
-                v.draw_last_man_grid(canvas, room, alive, scroll, frame.now);
+                v.draw_last_man_grid(canvas, room, alive, scroll, frame.now, cheer);
             }
             last_man::draw_spectate_bar(
                 canvas,

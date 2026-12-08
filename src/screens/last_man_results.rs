@@ -1,6 +1,11 @@
 use super::lobby::Lobby;
 use super::screen::{Frame, Key, Screen};
-use crate::{hit::Hit, last_man::OPEN_COLOUR, style, *};
+use crate::{
+    hit::Hit,
+    last_man::{CHEER_INK, OPEN_COLOUR},
+    style, *,
+};
+use taiko_proto::last_man::Standing;
 
 const STOP_GRACE: Duration = Duration::from_millis(350);
 const FINALE_TIME: Duration = Duration::from_millis(1800);
@@ -176,11 +181,15 @@ impl Screen for Finale {
 
 pub(crate) struct Ceremony {
     since: Option<Instant>,
+    show_cheers: bool,
 }
 
 impl Ceremony {
     pub(crate) fn scene() -> Scene {
-        Scene::Other(Box::new(Self { since: None }))
+        Scene::Other(Box::new(Self {
+            since: None,
+            show_cheers: false,
+        }))
     }
 }
 
@@ -209,6 +218,7 @@ impl Screen for Ceremony {
         match key.code {
             KeyCode::Enter | KeyCode::NumpadEnter => state.scene = Lobby::scene(),
             KeyCode::Escape => state.leave_room(tr!("Left The Last Man")),
+            KeyCode::KeyC => self.show_cheers = !self.show_cheers,
             _ => {}
         }
     }
@@ -237,6 +247,45 @@ impl Screen for Ceremony {
         };
         c.text_centered(cx, 55.0, 9.0, rgba(OPEN_COLOUR, 1.0), tr!("The Last Man"));
         c.text_centered(cx, 76.0, 19.0, rgba(style::ink::PRIMARY, 1.0), title);
+        let most_cheers = roster.iter().map(|player| player.cheers).max().unwrap_or(0);
+        if most_cheers > 0 {
+            let names = roster
+                .iter()
+                .filter(|player| player.cheers == most_cheers)
+                .map(|player| player.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = tr!("Crowd favourite · {names}"; names);
+            c.text_centered(
+                cx,
+                100.0,
+                8.0,
+                rgba(CHEER_INK, 1.0),
+                &Canvas::fit(8.0, w, &label),
+            );
+        }
+        let sections = [
+            (
+                if self.show_cheers {
+                    tr!("Standings  (C)")
+                } else {
+                    tr!("Cheers  (C)")
+                },
+                Hit::Key(KeyCode::KeyC),
+                false,
+            ),
+            (
+                tr!("Stay in lobby  (Enter)"),
+                Hit::Key(KeyCode::Enter),
+                true,
+            ),
+            (tr!("Leave  (Esc)"), Hit::Key(KeyCode::Escape), false),
+        ];
+        if self.show_cheers && !roster.is_empty() {
+            draw_cheer_roster(c, roster, most_cheers, [x, 116.0, w, 304.0]);
+            c.button_row(434.0, &sections);
+            return None;
+        }
         last_man::draw_podium(c, roster, local_id, [x, 116.0, w, 102.0]);
 
         style::panel(c, x, 234.0, w, 72.0);
@@ -276,16 +325,53 @@ impl Screen for Ceremony {
         draw_medals(c, [x, 318.0, w], &event.medals);
         c.button_row(
             434.0,
-            &[
-                (
-                    tr!("Stay in lobby  (Enter)"),
-                    Hit::Key(KeyCode::Enter),
-                    true,
-                ),
-                (tr!("Leave  (Esc)"), Hit::Key(KeyCode::Escape), false),
-            ],
+            if roster.is_empty() {
+                &sections[1..]
+            } else {
+                &sections
+            },
         );
         None
+    }
+}
+
+fn draw_cheer_roster(c: &mut Canvas, roster: &[Standing], most: u32, [x, y, w, h]: [f32; 4]) {
+    style::panel(c, x, y, w, h);
+    c.text_centered(
+        x + w / 2.0,
+        y + 10.0,
+        9.0,
+        rgba(style::ink::PRIMARY, 1.0),
+        tr!("Cheers received"),
+    );
+    let columns = roster.len().div_ceil(14);
+    let rows = roster.len().div_ceil(columns);
+    let width = (w - 16.0) / columns as f32;
+    let height = ((h - 32.0) / rows as f32).min(23.0);
+    for (index, player) in roster.iter().enumerate() {
+        let left = x + 8.0 + (index / rows) as f32 * width;
+        let top = y + 26.0 + (index % rows) as f32 * height;
+        let favourite = most > 0 && player.cheers == most;
+        let ink = if favourite {
+            CHEER_INK
+        } else {
+            style::ink::SECONDARY
+        };
+        let count = player.cheers.to_string();
+        let right = left + width - 7.0;
+        let heart_x = right - Canvas::text_width(8.0, &count) - 7.0;
+        let mid = top + height / 2.0;
+        let name = Canvas::fit(8.0, (heart_x - left - 14.0).max(0.0), &player.name);
+        c.text(
+            left + 5.0,
+            mid - 4.0,
+            8.0,
+            rgba(style::ink::PRIMARY, 1.0),
+            &name,
+        );
+        last_man::draw_heart(c, [heart_x, mid], 7.0, ink, 0.95);
+        c.text_right(right, mid - 4.0, 8.0, rgba(ink, 1.0), &count);
+        style::rule(c, left + 5.0, top + height - 1.0, width - 12.0);
     }
 }
 

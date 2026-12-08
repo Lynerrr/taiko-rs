@@ -647,6 +647,7 @@ struct State {
     play_marks: bool,
     /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
     last_man_ghosts: bool,
+    last_man_cheers: bool,
     /// The Last Man lobby the server said was open, and when (unix seconds).
     last_man_open: Option<(u32, u64)>,
     /// The Last Man lobby to join again after its connection dropped mid-event.
@@ -13010,6 +13011,12 @@ impl State {
                     if self.last_man_ghosts {
                         declared.push(taiko_proto::last_man::GHOSTS_FEATURE.into());
                     }
+                    self.last_man_cheers = features
+                        .iter()
+                        .any(|f| f == taiko_proto::last_man::CHEERS_FEATURE);
+                    if self.last_man_cheers {
+                        declared.push(taiko_proto::last_man::CHEERS_FEATURE.into());
+                    }
                     if !declared.is_empty()
                         && let Some(c) = &self.social.conn
                     {
@@ -13723,8 +13730,15 @@ impl State {
                 twist,
             } => self.last_man_prepare(round, map, rules, next_map, twist),
             ServerMsg::LastManStart { round, at } => self.last_man_start(round, at),
-            ServerMsg::LastManCheer { .. } => {}
-            ServerMsg::LastManStop { round } => self.last_man_stop(round),
+            ServerMsg::LastManCheer { from, target } => self.last_man_received_cheer(from, target),
+            ServerMsg::LastManStop { round } => {
+                if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut())
+                    && round >= event.snapshot.round
+                {
+                    event.stopped_round = Some(round);
+                }
+                self.last_man_stop(round);
+            }
             ServerMsg::LastManState(snapshot) => self.last_man_state(snapshot),
             ServerMsg::LastManHit {
                 round,
@@ -17201,6 +17215,7 @@ impl State {
             }
             Hit::LastManStrike(target) => self.last_man_strike(target),
             Hit::LastManVote(choice) => self.last_man_vote(choice),
+            Hit::LastManCheer(target) => self.last_man_cheer(target, render::frame_now()),
             Hit::LastManWatch(target) => {
                 if let Some(watch) = self.scene.screen_mut::<Spectate>() {
                     watch.view.focus = Some(target);

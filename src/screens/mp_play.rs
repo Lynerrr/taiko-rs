@@ -311,6 +311,12 @@ impl Screen for MpPlay {
                         last_man::draw_play(c, event, room.client.id, event_health, now);
                     });
                 }
+                if let Some(id) = room.client.id {
+                    let (_, [width, height], _) = game.part_box(canvas, hud::Part::Health);
+                    game.placed_from(canvas, hud::Part::Health, [0.0, 0.0], |c| {
+                        event.draw_cheers(c, id, [width - 4.0, height + 33.0], width, now);
+                    });
+                }
                 finished = done || lives == 0;
                 event.report(game, finished, false);
                 event.flush_report(&room.client, now);

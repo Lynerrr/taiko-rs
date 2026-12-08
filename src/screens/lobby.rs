@@ -510,6 +510,7 @@ impl Screen for Lobby {
                             crate::download::map_download(&state.downloads, map).is_some()
                         }),
                     state.last_man_ghosts,
+                    state.last_man_cheers,
                     frame.now,
                 );
                 let width = canvas.width - crate::social::TAB_ROOM - 24.0;

@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use taiko_proto::last_man::{
-    FEATURE, FULL_HP, GHOSTS_FEATURE, Report, RoundRules, Snapshot, Standing, Twist,
+    CHEERS_FEATURE, FEATURE, FULL_HP, GHOSTS_FEATURE, Report, RoundRules, Snapshot, Standing, Twist,
 };
 
 use crate::hit::{Canvas, Hit};
@@ -21,6 +21,10 @@ const HIT_TIME: Duration = Duration::from_millis(1100);
 const LIFE_LOST_TIME: Duration = Duration::from_millis(2200);
 const LIFE_LOST_PULSE: Duration = Duration::from_millis(640);
 const PLAY_ROWS: usize = 6;
+const CHEER_COOLDOWN: Duration = Duration::from_millis(250);
+const CHEER_TIME: Duration = Duration::from_millis(1000);
+const CHEER_NAME_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const CHEER_INK: u32 = 0xff83b6;
 const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
 
 const RED: u32 = 0xff5575;
@@ -590,7 +594,7 @@ pub(crate) fn create_request(token: String) -> crate::online::Request {
     crate::online::Request::CreateLastMan {
         token,
         feature: FEATURE.into(),
-        features: vec![GHOSTS_FEATURE.into()],
+        features: vec![GHOSTS_FEATURE.into(), CHEERS_FEATURE.into()],
     }
 }
 
@@ -599,7 +603,7 @@ pub(crate) fn join_request(token: String, room: u32) -> crate::online::Request {
         token,
         room,
         feature: FEATURE.into(),
-        features: vec![GHOSTS_FEATURE.into()],
+        features: vec![GHOSTS_FEATURE.into(), CHEERS_FEATURE.into()],
     }
 }
 
@@ -660,6 +664,10 @@ pub(crate) struct Session {
     hit: Option<HitCue>,
     row_hits: HashMap<u32, RowHit>,
     play_rows: HashMap<u32, PlayRowPosition>,
+    pub(crate) stopped_round: Option<u8>,
+    last_cheer_sent: Option<Instant>,
+    last_cheer_name: Option<Instant>,
+    cheers: HashMap<u32, VecDeque<Cheer>>,
     /// Our ghost vote: its round and twist.
     voted: Option<(u8, Twist)>,
     /// In-game overlay density, cycled with Tab.
@@ -688,6 +696,11 @@ struct RowHit {
     at: Instant,
     amount: u16,
     incoming: bool,
+}
+
+struct Cheer {
+    at: Instant,
+    sender: Option<String>,
 }
 
 #[derive(Default)]
@@ -728,6 +741,7 @@ impl Session {
         self.hit = None;
         self.row_hits.clear();
         self.play_rows.clear();
+        self.cheers.clear();
         self.lives_seen = Some(lives);
         self.life_lost = None;
     }
@@ -994,6 +1008,59 @@ impl Session {
                 },
             );
         }
+    }
+
+    pub(crate) fn draw_cheers(
+        &self,
+        c: &mut Canvas,
+        target: u32,
+        [right, bottom]: [f32; 2],
+        width: f32,
+        now: Instant,
+    ) {
+        let Some(cheers) = self.cheers.get(&target) else {
+            return;
+        };
+        for (index, cheer) in cheers.iter().enumerate() {
+            let progress =
+                now.saturating_duration_since(cheer.at).as_secs_f32() / CHEER_TIME.as_secs_f32();
+            if progress >= 1.0 {
+                continue;
+            }
+            let spread = ((index % 4) + 1) as f32 * (width / 5.0).min(9.0);
+            let (rise, drift) = if render::animations() {
+                (
+                    progress * 18.0,
+                    (progress * std::f32::consts::PI).sin() * 5.0,
+                )
+            } else {
+                (4.0, 0.0)
+            };
+            let y = bottom - rise;
+            let alpha = (1.0 - progress).min(0.8);
+            draw_heart(c, [right - spread + drift, y], 6.0, CHEER_INK, alpha);
+            if let Some(name) = &cheer.sender {
+                draw_heart(
+                    c,
+                    [right - spread + drift - 6.0, y + 3.0],
+                    4.0,
+                    CHEER_INK,
+                    alpha * 0.8,
+                );
+                c.text_right(
+                    right - 4.0,
+                    bottom + 5.0,
+                    6.5,
+                    rgba(CHEER_INK, alpha),
+                    &Canvas::fit(6.5, width - 4.0, name),
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_recent_cheer(&self, target: u32) -> bool {
+        self.cheers.contains_key(&target)
     }
 
     /// Out of the game while it goes on: a ghost, who strikes and votes.
@@ -1315,6 +1382,57 @@ impl State {
             room.client
                 .send(net::ClientMsg::LastManStrike { round, target });
         }
+    }
+
+    pub(crate) fn last_man_cheer(&mut self, target: u32, now: Instant) {
+        let Some(room) = &mut self.mp else { return };
+        let Some(event) = &room.last_man else { return };
+        if can_cheer(room, event, self.last_man_cheers)
+            && event
+                .placement(Some(target))
+                .is_some_and(|(_, player)| is_alive(player))
+            && event
+                .last_cheer_sent
+                .is_none_or(|last| now.saturating_duration_since(last) >= CHEER_COOLDOWN)
+        {
+            room.client.send(net::ClientMsg::LastManCheer { target });
+            room.last_man.as_mut().unwrap().last_cheer_sent = Some(now);
+        }
+    }
+
+    pub(crate) fn last_man_received_cheer(&mut self, from: String, target: u32) {
+        let Some(room) = &mut self.mp else { return };
+        let Some(event) = &mut room.last_man else {
+            return;
+        };
+        if event.snapshot.finished {
+            return;
+        }
+        let at = render::frame_now();
+        let sender = if room.client.id == Some(target)
+            && event
+                .last_cheer_name
+                .is_none_or(|last| at.saturating_duration_since(last) >= CHEER_NAME_INTERVAL)
+        {
+            let name: String = from
+                .chars()
+                .filter(|&ch| net::drawable_char(ch))
+                .take(24)
+                .collect();
+            event.last_cheer_name = Some(at);
+            Some(name)
+        } else {
+            None
+        };
+        event.cheers.retain(|_, cheers| {
+            cheers.retain(|cheer| at.saturating_duration_since(cheer.at) < CHEER_TIME);
+            !cheers.is_empty()
+        });
+        let cheers = event.cheers.entry(target).or_default();
+        if cheers.len() == 32 {
+            cheers.pop_front();
+        }
+        cheers.push_back(Cheer { at, sender });
     }
 
     pub(crate) fn last_man_vote(&mut self, choice: usize) {
@@ -1704,6 +1822,11 @@ pub(crate) fn draw_play(
             local_health.filter(|_| own),
             event.row_hit(row.id, now),
         );
+        if !own && is_alive(row) {
+            let start = c.shapes.len();
+            event.draw_cheers(c, row.id, [x + width - 4.0, ry + 9.0], 42.0, now);
+            c.clip_since(start, x, y + header_h, width, rows_bottom - y - header_h);
+        }
         if pos.exit > 0.0 {
             c.clip_since(
                 start,
@@ -2131,6 +2254,37 @@ pub(crate) fn can_watch(room: &multiplayer::Session, event: &Session) -> bool {
         && (event.ghost(room.client.id) || room.me().is_some_and(|p| p.spectator))
 }
 
+pub(crate) fn can_cheer(room: &multiplayer::Session, event: &Session, enabled: bool) -> bool {
+    enabled
+        && room.client.id.is_some()
+        && event.snapshot.started
+        && event.stopped_round != Some(event.snapshot.round)
+        && can_watch(room, event)
+        && event
+            .placement(room.client.id)
+            .is_none_or(|(_, player)| !is_alive(player))
+}
+
+pub(crate) fn draw_cheer_button(c: &mut Canvas, target: u32, [x, y, w, h]: [f32; 4]) {
+    let hover = c.hovered(x, y, w, h);
+    c.round_rect(
+        [x, y],
+        [w, h],
+        3.0,
+        rgba(if hover { 0x63364c } else { 0x3a2436 }, 0.96),
+        rgba(CHEER_INK, if hover { 0.95 } else { 0.45 }),
+        0.75,
+    );
+    draw_heart(
+        c,
+        [x + w / 2.0, y + h / 2.0],
+        h.min(10.0) - 2.0,
+        CHEER_INK,
+        1.0,
+    );
+    c.hit(x, y, w, h, Hit::LastManCheer(target));
+}
+
 pub(crate) fn draw_spectate_standing(
     c: &mut Canvas,
     player: &Standing,
@@ -2313,6 +2467,7 @@ pub(crate) fn draw_spectate_bar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_lobby(
     c: &mut Canvas,
     room: &multiplayer::Session,
@@ -2320,6 +2475,7 @@ pub(crate) fn draw_lobby(
     staff: bool,
     downloading: bool,
     ghosts: bool,
+    cheers: bool,
     now: Instant,
 ) {
     let w = c.width - crate::social::TAB_ROOM;
@@ -2328,6 +2484,7 @@ pub(crate) fn draw_lobby(
     let me = room.client.id;
     let ghost = ghosts && event.ghost(me);
     let strike = ghost && event.can_strike(me, round_live(room));
+    let cheer = can_cheer(room, event, cheers);
     let show_vote = ghost && !event.snapshot.twists.is_empty();
     let hint = ghost.then(|| {
         if strike {
@@ -2363,7 +2520,11 @@ pub(crate) fn draw_lobby(
         [12.0, top, board_w, board_h],
         me,
         None,
-        Ghost { hint, strike },
+        Ghost {
+            hint,
+            strike,
+            cheer,
+        },
         (!event.snapshot.started).then_some(maps.as_slice()),
         now,
     );
@@ -2373,6 +2534,15 @@ pub(crate) fn draw_lobby(
     }
 
     multiplayer::draw_room_chat(c, room, [24.0 + board_w, top, sidebar, total_h]);
+    if cheer {
+        c.text(
+            14.0,
+            393.0,
+            7.0,
+            rgba(CHEER_INK, 1.0),
+            tr!("Click a heart to cheer"),
+        );
+    }
 
     let leave = (tr!("Leave  (Esc)"), Hit::Key(crate::KeyCode::Escape), false);
     let btn_y = 420.0;
@@ -2421,11 +2591,11 @@ pub(crate) fn draw_lobby(
     c.button_row(btn_y, &buttons);
 }
 
-/// The ghost's line under the board's title, and whether alive rows take a strike.
 #[derive(Default)]
 struct Ghost {
     hint: Option<&'static str>,
     strike: bool,
+    cheer: bool,
 }
 
 /// Dedicated ghost vote panel for the next round's twist.
@@ -2923,13 +3093,19 @@ fn draw_player_grid(
         let rank = finished.then_some(rank_offset + index + 1);
         let own = Some(row.id) == local_id;
         let area = [left, top, col_width, (row_height - 2.0).max(12.0)];
-        let can_strike_row = ghost.strike && !own && row.eliminated.is_none();
+        let can_strike_row = ghost.strike && !own && is_alive(row);
+        let can_cheer_row = ghost.cheer && !own && is_alive(row);
+        let row_width = if can_cheer_row {
+            area[2] - 18.0
+        } else {
+            area[2]
+        };
         draw_lobby_row(
             c,
             event,
             row,
             rank,
-            area,
+            [area[0], area[1], row_width, area[3]],
             own,
             local_health.filter(|_| own),
             cue,
@@ -2938,8 +3114,19 @@ fn draw_player_grid(
             now,
         );
         if can_strike_row {
-            let [rx, ry, rw, rh] = area;
-            c.hit(rx, ry, rw, rh, Hit::LastManStrike(row.id));
+            c.hit(
+                area[0],
+                area[1],
+                row_width,
+                area[3],
+                Hit::LastManStrike(row.id),
+            );
+        }
+        if can_cheer_row {
+            draw_cheer_button(c, row.id, [left + row_width + 2.0, top, 16.0, area[3]]);
+        }
+        if !finished {
+            event.draw_cheers(c, row.id, [left + row_width - 4.0, top + 10.0], 42.0, now);
         }
     }
 }
@@ -3018,6 +3205,10 @@ fn draw_standing_text(
     );
 }
 
+pub(crate) fn draw_heart(c: &mut Canvas, center: [f32; 2], size: f32, ink: u32, alpha: f32) {
+    style::icon(c, &ICON_HEART, center, size, ink, alpha);
+}
+
 fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
     let total = lives.clamp(3, 5);
     let step = size + 2.0;
@@ -3028,9 +3219,8 @@ fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
         } else {
             0x36394e
         };
-        style::icon(
+        draw_heart(
             c,
-            &ICON_HEART,
             [x + i as f32 * step + size / 2.0, y + size / 2.0],
             size,
             col,
