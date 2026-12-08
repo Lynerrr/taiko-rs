@@ -278,6 +278,7 @@ pub enum Hit {
     /// twist (index into the snapshot's `twists`), and the main menu's countdown.
     LastManStrike(u32),
     LastManVote(usize),
+    LastManWatch(u32),
     LastManBanner,
     /// The menus' bar of the mapping session left: back into it, or forget it.
     BackToSession,

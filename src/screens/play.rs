@@ -167,15 +167,10 @@ pub(crate) fn draw_spectate_all(
     dt: f32,
 ) {
     let n = games.len().max(1) as f32;
-    let (band_top, band_h) = game::lane_band();
     let (top, bottom) = (40.0, 470.0);
     let strip = ((bottom - top) / n).min(120.0);
-    let k = strip / band_h;
     let full_w = c.width;
-    // Drawn wider than the screen, so a plain lane fills the strip's width.
-    let plain = [0.0, band_top, full_w / k, band_h];
     zones.resize(games.len(), [f32::NAN; 4]);
-    let follow = 1.0 - (-dt / 0.15).exp();
     let head = tr!(
         "SPECTATING  -  everyone   Left/Right or A: one player   Esc leave",
         "観戦中  -  全員   左右かA: 一人   Esc 退出",
@@ -190,30 +185,7 @@ pub(crate) fn draw_spectate_all(
     );
     for (i, (id, g)) in games.iter_mut().enumerate() {
         let y = top + i as f32 * strip;
-        let start = c.shapes.len();
-        c.width = full_w / k;
-        g.draw_playfield(c, scroll);
-        c.width = full_w;
-        let target = g
-            .play_zone()
-            .filter(|z| z[2] > 1.0 && z[3] > 1.0)
-            .unwrap_or(plain);
-        let z = &mut zones[i];
-        if z[0].is_nan() {
-            *z = target;
-        } else {
-            for (v, t) in z.iter_mut().zip(target) {
-                *v += (t - *v) * follow;
-            }
-        }
-        let [zx, zy, zw, zh] = *z;
-        let scale = (full_w / zw).min(strip / zh);
-        let (dx, dy) = (
-            (full_w - zw * scale) / 2.0 - zx * scale,
-            y + (strip - zh * scale) / 2.0 - zy * scale,
-        );
-        c.transform_since(start, [0.0, 0.0], scale, dx, dy);
-        c.clip_since(start, 0.0, y, full_w, strip - 2.0);
+        draw_spectate_lane(c, g, scroll, [0.0, y, full_w, strip], &mut zones[i], dt);
         let name = players
             .iter()
             .find(|(p, _)| p == id)
@@ -237,6 +209,41 @@ pub(crate) fn draw_spectate_all(
         );
         c.text_right(full_w - 20.0, y + 8.0, 8.0, rgba(0xffffff, 1.0), &line);
     }
+}
+
+pub(crate) fn draw_spectate_lane(
+    c: &mut Canvas,
+    game: &mut Play,
+    scroll: f64,
+    [x, y, width, height]: [f32; 4],
+    zone: &mut [f32; 4],
+    dt: f32,
+) {
+    let (band_top, band_h) = game::lane_band();
+    let full_width = c.width;
+    let start = c.shapes.len();
+    c.width = width * band_h / height;
+    game.draw_playfield(c, scroll);
+    let plain = [0.0, band_top, c.width, band_h];
+    c.width = full_width;
+    let target = game
+        .play_zone()
+        .filter(|z| z[2] > 1.0 && z[3] > 1.0)
+        .unwrap_or(plain);
+    if zone[0].is_nan() {
+        *zone = target;
+    } else {
+        let follow = 1.0 - (-dt / 0.15).exp();
+        for (current, next) in zone.iter_mut().zip(target) {
+            *current += (next - *current) * follow;
+        }
+    }
+    let [zx, zy, zw, zh] = *zone;
+    let scale = (width / zw).min(height / zh);
+    let dx = x + (width - zw * scale) / 2.0 - zx * scale;
+    let dy = y + (height - zh * scale) / 2.0 - zy * scale;
+    c.transform_since(start, [0.0, 0.0], scale, dx, dy);
+    c.clip_since(start, x, y, width, height - 2.0);
 }
 
 /// Seconds the FAILED sign shows before a Sudden Death / Perfect fail starts the map over.

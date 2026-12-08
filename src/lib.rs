@@ -13763,6 +13763,11 @@ impl State {
                 match find_map(&self.library, &map) {
                     Some(i) => {
                         let start = s.client.local_instant(at);
+                        let focus = if s.last_man.is_some() {
+                            None
+                        } else {
+                            players.first().map(|player| player.0)
+                        };
                         self.stop_audio();
                         self.preview.show_background_for(&self.library[i]);
                         let mods = Mods::from_list(&map.mods);
@@ -13777,7 +13782,7 @@ impl State {
                             map: map.clone(),
                             players,
                             games: Vec::new(),
-                            focus: Some(0),
+                            focus,
                             pending: std::collections::HashMap::new(),
                             skipped: std::collections::HashSet::new(),
                             skip_done: false,
@@ -17196,6 +17201,11 @@ impl State {
             }
             Hit::LastManStrike(target) => self.last_man_strike(target),
             Hit::LastManVote(choice) => self.last_man_vote(choice),
+            Hit::LastManWatch(target) => {
+                if let Some(watch) = self.scene.screen_mut::<Spectate>() {
+                    watch.view.focus = Some(target);
+                }
+            }
             Hit::LastManBanner => {
                 let clock = self.event_clock.unwrap_or_else(discord::unix_now);
                 match self.open_last_man_lobby(clock) {

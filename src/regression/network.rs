@@ -6558,7 +6558,11 @@ fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
 }
 
 fn ghost_lobby(ghosts: bool) -> (State, Instant, FakeRoom) {
-    let mut s = state_with(harness::config(), Vec::new());
+    ghost_lobby_with_library(ghosts, Vec::new())
+}
+
+fn ghost_lobby_with_library(ghosts: bool, library: Vec<Entry>) -> (State, Instant, FakeRoom) {
+    let mut s = state_with(harness::config(), library);
     let now = Instant::now();
     let room = FakeRoom::new();
     let client = net::Client::connect(&room.addr, "me", None).unwrap();
@@ -6786,7 +6790,8 @@ fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships()
 
 #[test]
 fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
-    let (mut s, mut now, room) = ghost_lobby(true);
+    let songs = Songs::new("last-man-watch-ghost", &[maps::basics()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
     s.mp.as_mut().unwrap().have_map = true;
     room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
     assert!(wait_for(&mut s, &mut now, |s| {
@@ -6802,6 +6807,53 @@ fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
         msg,
         ClientMsg::Spectate(true)
     )));
+    start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+    assert!(shows(&frame(&mut s, now), "Watch all ·"));
+    assert_eq!(watch_tiles(&s), [1, 3, 4, 5]);
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Lobby"));
+}
+
+fn start_last_man_spectate(
+    s: &mut State,
+    now: &mut Instant,
+    room: &FakeRoom,
+    players: Vec<(u32, String)>,
+) {
+    let count = players.len();
+    let mut map = lobby_map(s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    room.send(&ServerMsg::Spectate {
+        map,
+        at: room.clock(),
+        players,
+    });
+    assert!(wait_for(s, now, |s| s
+        .scene
+        .screen_as::<Spectate>()
+        .is_some_and(|watch| watch.view.games.len() == count)));
+}
+
+fn watch_tiles(s: &State) -> Vec<u32> {
+    s.hits
+        .iter()
+        .filter_map(|hit| match hit.hit {
+            hit::Hit::LastManWatch(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn click_drawn(s: &mut State, target: hit::Hit) {
+    let [x, y, w, h] = s.hits.iter().find(|hit| hit.hit == target).unwrap().rect;
+    let scale = s.window_h / render::VIRTUAL_HEIGHT;
+    s.mouse_moved(
+        f64::from((x + w / 2.0) * scale),
+        f64::from((y + h / 2.0) * scale),
+    );
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
 }
 
 #[test]
@@ -7045,6 +7097,85 @@ fn the_live_featured_card_starts_spectating_once_the_map_is_available() {
             .filter(|line| line.contains("Spectate"))
             .count(),
         1
+    );
+
+    let mut standings = crowd_snapshot(32, true, false);
+    standings.players.retain(|p| p.id != 2);
+    for player in &mut standings.players {
+        if player.id < 32 {
+            player.eliminated = None;
+            player.lives = 3;
+            player.hp = 10_000 - player.id as u16 * 150;
+        }
+        if player.id == 1 {
+            player.name = "Maeko".into();
+        }
+    }
+    let players = standings
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none())
+        .rev()
+        .map(|p| (p.id, p.name.clone()))
+        .collect();
+    standings.players.reverse();
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    start_last_man_spectate(&mut s, &mut now, &room, players);
+    let c = frame(&mut s, now);
+    let ids: Vec<_> = (1..32).filter(|&id| id != 2).collect();
+    assert_eq!(watch_tiles(&s), ids);
+    assert!(shows(&c, "Watch all ·"));
+    assert!(shows(&c, "Maeko"));
+    assert_eq!(c.texts.iter().filter(|(_, text)| text == "0x").count(), 30);
+    for width in [360.0, 640.0, 853.0] {
+        let c = frame_on(&mut s, now, width);
+        assert_eq!(watch_tiles(&s), ids);
+        let problems = reviewed(&c, "lm-watch-all", width);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+    click_drawn(&mut s, hit::Hit::LastManWatch(3));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "DrumMasterTheGreat03") && shows(&c, "Watch all  (A)"));
+    assert!(watch_tiles(&s).is_empty());
+    press(&mut s, KeyCode::ArrowRight, now);
+    assert!(shows(&frame(&mut s, now), "DrumMasterTheGreat04"));
+    click_drawn(&mut s, hit::Hit::Key(KeyCode::KeyA));
+    frame(&mut s, now);
+    assert_eq!(watch_tiles(&s), ids);
+    press(&mut s, KeyCode::ArrowRight, now);
+    assert!(shows(&frame(&mut s, now), "Maeko"));
+
+    let player = standings.players.iter_mut().find(|p| p.id == 1).unwrap();
+    player.eliminated = Some(6);
+    player.lives = 0;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| watch_tiles(s) == ids[1..]));
+
+    // A survivor's stream can resume scoring after the misses that would end an ordinary AH run.
+    room.send(&ServerMsg::Inputs {
+        from: 3,
+        inputs: vec![(7000.0, 1)],
+        anti_mash: true,
+    });
+    let combo = |s: &State| {
+        s.scene
+            .screen_as::<Spectate>()
+            .unwrap()
+            .view
+            .games
+            .iter()
+            .find(|(id, _)| *id == 3)
+            .unwrap()
+            .1
+            .stats()
+            .combo
+    };
+    assert!(wait_for(&mut s, &mut now, |s| combo(s) == 1));
+    assert!(
+        frame(&mut s, now)
+            .texts
+            .iter()
+            .any(|(_, text)| text == "1x")
     );
 }
 

@@ -3,9 +3,12 @@
 
 use super::lobby::Lobby;
 use super::mp_results::MpResults;
+use super::play::draw_spectate_lane;
 use super::screen::{Frame, Key, Screen};
+use crate::hit::Hit;
 use crate::multiplayer::map_label;
 use crate::*;
+use taiko_proto::last_man::Standing;
 
 /// How far behind the live match spectators watch, so players' presses arrive in time.
 pub(crate) const SPECTATE_DELAY: Duration = Duration::from_millis(1500);
@@ -24,7 +27,7 @@ pub(crate) struct SpectateView {
     /// One game per player, fed with their presses.
     pub(crate) games: Vec<(u32, Box<Play>)>,
     /// The player shown, or None for everyone at once.
-    pub(crate) focus: Option<usize>,
+    pub(crate) focus: Option<u32>,
     /// Presses that arrived before the games existed.
     pub(crate) pending: std::collections::HashMap<u32, Vec<(f64, u8)>>,
     /// Players who skipped the intro; once all have, so does the view.
@@ -57,6 +60,79 @@ impl SpectateView {
             }
         }
     }
+    fn watch_dt(&mut self, now: Instant) -> f32 {
+        self.zones_at
+            .replace(now)
+            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32())
+    }
+
+    fn combo(&self, room: &multiplayer::Session, id: u32) -> u32 {
+        self.games
+            .iter()
+            .find(|(player, _)| *player == id)
+            .map(|(_, game)| game.stats().combo)
+            .or_else(|| {
+                room.players
+                    .iter()
+                    .find(|player| player.id == id)
+                    .map(|player| player.live.combo)
+            })
+            .unwrap_or(0)
+    }
+
+    fn draw_last_man_grid(
+        &mut self,
+        c: &mut Canvas,
+        room: &multiplayer::Session,
+        alive: &[&Standing],
+        scroll: f64,
+        now: Instant,
+    ) {
+        let width = c.width - 20.0;
+        let height = 394.0;
+        let columns = ((alive.len() as f32 * width / (3.0 * height)).sqrt().ceil() as usize)
+            .clamp(1, alive.len().min((width / 92.0).max(1.0) as usize));
+        let rows = alive.len().div_ceil(columns);
+        let tile_width = width / columns as f32;
+        let tile_height = (height / rows as f32).min(154.0);
+        let header = tr!("Watch all · Click a player or use ←/→ to focus");
+        let header_width = c.width - 64.0;
+        let header_size = Canvas::fit_size(9.0, 6.0, header_width, header);
+        c.text_centered(
+            c.width / 2.0 + 22.0,
+            15.0,
+            header_size,
+            rgba(last_man::OPEN_COLOUR, 1.0),
+            &Canvas::fit(header_size, header_width, header),
+        );
+        let dt = self.watch_dt(now);
+        self.zones.resize(self.games.len(), [f32::NAN; 4]);
+        for (i, player) in alive.iter().enumerate() {
+            let x = 10.0 + (i % columns) as f32 * tile_width;
+            let y = 34.0 + (i / columns) as f32 * tile_height;
+            let width = tile_width - 4.0;
+            let height = tile_height - 4.0;
+            let heading = (height * 0.34).clamp(12.0, 18.0);
+            let hover = c.hovered(x, y, width, height);
+            style::panel(c, x, y, width, height);
+            let combo = self.combo(room, player.id);
+            last_man::draw_spectate_standing(c, player, combo, [x, y, width, heading]);
+            if let Some(index) = self.games.iter().position(|(id, _)| *id == player.id) {
+                draw_spectate_lane(
+                    c,
+                    &mut self.games[index].1,
+                    scroll,
+                    [x + 2.0, y + heading, width - 4.0, height - heading],
+                    &mut self.zones[index],
+                    dt,
+                );
+            }
+            if hover {
+                style::brackets_in(c, [x, y, width, height], 1.0, last_man::OPEN_COLOUR);
+            }
+            c.hit(x, y, width, height, Hit::LastManWatch(player.id));
+        }
+    }
 }
 
 /// A match being watched.
@@ -87,12 +163,25 @@ impl Screen for Spectate {
             .and_then(|s| s.map.as_ref())
             .map(map_label)
             .unwrap_or_default();
-        let v = &self.view;
-        let who = v
-            .focus
-            .and_then(|k| v.games.get(k))
-            .and_then(|(id, _)| v.players.iter().find(|p| p.0 == *id))
-            .map(|p| p.1.clone());
+        let who = self.view.focus.and_then(|id| {
+            state
+                .mp
+                .as_ref()
+                .and_then(|room| {
+                    room.last_man.as_ref().and_then(|event| {
+                        event
+                            .placement(Some(id))
+                            .map(|(_, player)| player.name.clone())
+                    })
+                })
+                .or_else(|| {
+                    self.view
+                        .players
+                        .iter()
+                        .find(|p| p.0 == id)
+                        .map(|p| p.1.clone())
+                })
+        });
         let doing = match who {
             Some(w) => tr!("Spectating {w}", "{w}を観戦中", "Наблюдает за {w}"; [] [w]),
             None => tr!("Spectating everyone", "全員を観戦中", "Наблюдает за всеми").into(),
@@ -133,22 +222,31 @@ impl Screen for Spectate {
             ..
         } = key;
         let v = &mut self.view;
-        let n = v.players.len().max(1);
         match code {
-            KeyCode::ArrowLeft | KeyCode::ArrowRight if !repeat => {
-                let dir = if code == KeyCode::ArrowRight {
-                    1
+            KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::KeyA | KeyCode::Tab if !repeat => {
+                let ids: Vec<_> = if let Some(event) =
+                    state.mp.as_ref().and_then(|room| room.last_man.as_ref())
+                {
+                    last_man::alive_by_hp(&event.snapshot.players, None)
+                        .iter()
+                        .map(|p| p.id)
+                        .collect()
                 } else {
-                    n - 1
+                    v.players.iter().map(|p| p.0).collect()
                 };
-                v.focus = Some(v.focus.map(|f| (f + dir) % n).unwrap_or(0));
-            }
-            KeyCode::KeyA | KeyCode::Tab if !repeat => {
-                v.focus = if v.focus.is_some() { None } else { Some(0) }
+                let current = v
+                    .focus
+                    .and_then(|id| ids.iter().position(|&player| player == id));
+                let next = match (code, current) {
+                    (KeyCode::ArrowLeft, Some(index)) => Some((index + ids.len() - 1) % ids.len()),
+                    (KeyCode::ArrowRight, Some(index)) => Some((index + 1) % ids.len()),
+                    (KeyCode::KeyA | KeyCode::Tab, Some(_)) => None,
+                    _ => Some(0),
+                };
+                v.focus = next.and_then(|index| ids.get(index)).copied();
             }
             KeyCode::KeyS if !repeat => {
-                if let Some((id, _)) = v.focus.and_then(|k| v.games.get(k)) {
-                    let target = *id;
+                if let Some(target) = v.focus {
                     state.last_man_strike(target);
                 }
             }
@@ -206,7 +304,7 @@ impl Screen for Spectate {
         // players were SPECTATE_DELAY ago, every player's game snapping to it.
         if v.games.is_empty()
             && frame.now >= v.start + SPECTATE_DELAY
-            && let (Some((map, track)), Some(audio)) = (v.loaded.take(), state.audio.as_ref())
+            && let Some((map, track)) = v.loaded.take()
         {
             let probe = Game::with_mods(map.clone(), track.clone(), None, v.mods);
             let first_ms = match v.from {
@@ -217,7 +315,13 @@ impl Screen for Spectate {
                 None => probe.track_at(probe.time()),
             };
             let behind = (frame.now - v.start - SPECTATE_DELAY).as_secs_f64() * 1000.0;
-            audio.play(track.clone(), first_ms + behind);
+            if let Some(audio) = &state.audio {
+                audio.play(track.clone(), first_ms + behind);
+            }
+            let last_man = state
+                .mp
+                .as_ref()
+                .is_some_and(|room| room.last_man.is_some());
             for (k, (id, name)) in v.players.iter().enumerate() {
                 // The lobby's speed mods, and the player's own others.
                 let own = state
@@ -231,6 +335,11 @@ impl Screen for Spectate {
                 } else {
                     v.mods.shared().plus(own)
                 };
+                if last_man && mods.has(mods::Mod::ActiveHealth) {
+                    // The event's standings own HP and elimination. An input replay alone
+                    // cannot recover the strikes, respawns or grace that the contestants had.
+                    mods = mods.flip(mods::Mod::ActiveHealth);
+                }
                 if v.map.defense.is_some_and(|d| d.maze) && !mods.has(mods::Mod::Maze) {
                     mods.toggle(mods::Mod::Maze);
                 }
@@ -258,6 +367,10 @@ impl Screen for Spectate {
                 }
                 let inputs = v.pending.remove(id).unwrap_or_default();
                 g.set_replay(Some((inputs, 0)));
+                if state.audio.is_none() {
+                    let time = g.speed().map(first_ms + behind - state.play_offset);
+                    g.seek(time, None, state.play_offset);
+                }
                 // The count first: a long name is what gets cut on a narrow window.
                 g.view.banner = Some(format!(
                     "{}  ({}/{})  -  {name}",
@@ -266,24 +379,45 @@ impl Screen for Spectate {
                     v.players.len()
                 ));
                 g.view.watched = true;
+                if last_man {
+                    g.view.show_hp = false;
+                }
                 v.games.push((*id, Box::new(g)));
             }
             // Players may have skipped the intro before the view was ready.
             v.follow_skip(state.audio.as_ref(), state.play_offset);
         }
-        if v.games.is_empty() {
+        let event_room = state.mp.as_ref().filter(|room| room.last_man.is_some());
+        let alive = event_room
+            .and_then(|room| room.last_man.as_ref())
+            .map(|event| last_man::alive_by_hp(&event.snapshot.players, None));
+        if let Some(alive) = &alive {
+            v.focus = v
+                .focus
+                .filter(|id| alive.iter().any(|player| player.id == *id));
+        }
+        let audible = v.focus.or_else(|| match &alive {
+            Some(players) => players.first().map(|p| p.id),
+            None => v.players.first().map(|p| p.0),
+        });
+        if v.games.is_empty() && alive.as_ref().is_none_or(Vec::is_empty) {
             canvas.text_centered(
                 canvas.width / 2.0,
                 220.0,
                 12.0,
                 rgba(0xffffff, 1.0),
-                "joining the match...",
+                tr!("joining the match..."),
             );
         }
         let scroll = state.cfg.scroll_speed;
-        for (k, (_, g)) in v.games.iter_mut().enumerate() {
-            // Only the player watched (or the first one) is heard.
-            g.set_mute_hits(v.focus.unwrap_or(0) != k);
+        for (id, g) in &mut v.games {
+            if alive
+                .as_ref()
+                .is_some_and(|players| !players.is_empty() && !players.iter().any(|p| p.id == *id))
+            {
+                continue;
+            }
+            g.set_mute_hits(audible != Some(*id));
             g.view.kiai_effects = state.cfg.kiai_effects;
             g.view.hidden = frame.hidden;
             g.view.hud = state.cfg.hud;
@@ -297,51 +431,73 @@ impl Screen for Spectate {
                 g.set_team(team);
             }
         }
-        match v.focus {
-            Some(k) if k < v.games.len() => {
-                let g = &mut v.games[k].1;
-                let area_backdrop = state.area_backdrop(state.bg_brightness > 0.0);
-                draw_game_area(
+        let focus = v
+            .focus
+            .and_then(|id| v.games.iter().position(|(player, _)| *player == id));
+        let watched = v
+            .focus
+            .and_then(|id| alive.as_ref()?.iter().copied().find(|p| p.id == id));
+        if let Some(index) = focus {
+            let g = &mut v.games[index].1;
+            let area_backdrop = state.area_backdrop(state.bg_brightness > 0.0);
+            draw_game_area(
+                canvas,
+                &state.cfg,
+                &mut state.frame_clip,
+                &state.grip,
+                &state.hover,
+                area_backdrop,
+                |c| g.draw_playfield(c, scroll),
+            );
+            g.draw_hud(canvas);
+        }
+        if let Some(room) = event_room {
+            let event = room.last_man.as_ref().unwrap();
+            if let Some(player) = watched {
+                let width = (canvas.width - 16.0).min(240.0);
+                let x = (canvas.width - width) / 2.0;
+                style::panel(canvas, x, 402.0, width, 22.0);
+                let combo = v.combo(room, player.id);
+                last_man::draw_spectate_standing(
                     canvas,
-                    &state.cfg,
-                    &mut state.frame_clip,
-                    &state.grip,
-                    &state.hover,
-                    area_backdrop,
-                    |c| {
-                        g.draw_playfield(c, scroll);
-                    },
+                    player,
+                    combo,
+                    [x + 4.0, 405.0, width - 8.0, 16.0],
                 );
-                g.draw_hud(canvas);
-                canvas.text_centered(
-                    canvas.width / 2.0,
-                    470.0,
+                canvas.button(
+                    x,
+                    464.0,
+                    width,
+                    14.0,
+                    tr!("Watch all  (A)"),
                     7.0,
-                    rgba(0x9a9ab0, 1.0),
-                    tr!("Left/Right: other player   A: everyone   Esc: leave"),
+                    Hit::Key(KeyCode::KeyA),
+                    true,
                 );
-                if let Some(s) = &state.mp
-                    && let Some(event) = &s.last_man
-                {
-                    let watched = v.games.get(k).map(|(id, _)| *id);
-                    crate::last_man::draw_spectate_bar(
-                        canvas,
-                        s,
-                        event,
-                        watched,
-                        state.last_man_ghosts,
-                        frame.now,
-                    );
-                }
+            } else if let Some(alive) = &alive
+                && !alive.is_empty()
+            {
+                v.draw_last_man_grid(canvas, room, alive, scroll, frame.now);
             }
-            _ if !v.games.is_empty() => {
-                let dt = v.zones_at.map_or(0.0, |at| {
-                    frame.now.saturating_duration_since(at).as_secs_f32()
-                });
-                v.zones_at = Some(frame.now);
-                draw_spectate_all(canvas, &mut v.games, &v.players, scroll, &mut v.zones, dt);
-            }
-            _ => {}
+            last_man::draw_spectate_bar(
+                canvas,
+                room,
+                event,
+                v.focus,
+                state.last_man_ghosts,
+                frame.now,
+            );
+        } else if focus.is_some() {
+            canvas.text_centered(
+                canvas.width / 2.0,
+                470.0,
+                7.0,
+                rgba(0x9a9ab0, 1.0),
+                tr!("Left/Right: other player   A: everyone   Esc: leave"),
+            );
+        } else if !v.games.is_empty() {
+            let dt = v.watch_dt(frame.now);
+            draw_spectate_all(canvas, &mut v.games, &v.players, scroll, &mut v.zones, dt);
         }
         next
     }

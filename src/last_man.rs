@@ -2131,6 +2131,70 @@ pub(crate) fn can_watch(room: &multiplayer::Session, event: &Session) -> bool {
         && (event.ghost(room.client.id) || room.me().is_some_and(|p| p.spectator))
 }
 
+pub(crate) fn draw_spectate_standing(
+    c: &mut Canvas,
+    player: &Standing,
+    combo: u32,
+    [x, y, width, height]: [f32; 4],
+) {
+    let size = (height - 7.0).clamp(5.5, 8.0);
+    let combo = format!("{combo}x");
+    let combo_width = Canvas::text_width(size, &combo);
+    let hearts_width = f32::from(player.lives.clamp(3, 5)) * 6.5;
+    let shield_width = if player.shielded { 9.0 } else { 0.0 };
+    let right = x + width - 4.0;
+    if player.shielded {
+        style::icon(
+            c,
+            &ICON_SHIELD,
+            [x + 7.0, y + 2.0 + size / 2.0],
+            8.0,
+            LOCAL_NAME,
+            1.0,
+        );
+    }
+    c.text(
+        x + 4.0 + shield_width,
+        y + 2.0,
+        size,
+        rgba(style::ink::PRIMARY, 1.0),
+        &Canvas::fit(
+            size,
+            (width - shield_width - hearts_width - combo_width - 16.0).max(0.0),
+            &player.name,
+        ),
+    );
+    c.text_right(
+        right,
+        y + 2.0,
+        size,
+        rgba(style::ink::SECONDARY, 1.0),
+        &combo,
+    );
+    draw_hearts(
+        c,
+        right - combo_width - hearts_width - 3.0,
+        y + 3.0,
+        player.lives,
+        4.5,
+    );
+    let hp = fraction(player.hp) as f32;
+    c.rect(
+        x + 4.0,
+        y + height - 3.0,
+        width - 8.0,
+        2.0,
+        rgba(0x2a2e42, 0.9),
+    );
+    c.rect(
+        x + 4.0,
+        y + height - 3.0,
+        (width - 8.0) * hp,
+        2.0,
+        rgba(if hp < 0.25 { AMBER } else { GREEN }, 0.95),
+    );
+}
+
 /// Compact ghost control bar drawn at the bottom of the `Spectate` screen during a Last Man round:
 /// shows round/alive status, lets a ghost strike the currently watched player, and vote for the
 /// next round's twist without leaving spectate.
@@ -2156,7 +2220,7 @@ pub(crate) fn draw_spectate_bar(
         });
     let show_votes = is_ghost && !snapshot.twists.is_empty();
 
-    let bar_w = (c.width - 40.0).clamp(320.0, 620.0);
+    let bar_w = (c.width - 32.0).min(620.0);
     let bar_h = 30.0;
     let x = (c.width - bar_w) / 2.0;
     let y = 432.0;
