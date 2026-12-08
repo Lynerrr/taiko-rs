@@ -1565,3 +1565,5 @@
 "View results  (Enter)" = "Посмотреть итоги  (Enter)"
 "Left The Last Man" = "Вы вышли из The Last Man"
 "Medals earned" = "Полученные медали"
+"SKIP {votes}/{of}  more than half skips it" = "ПРОПУСК {votes}/{of}  нужно больше половины"
+"Space: vote to skip (more than half must)" = "Space: голосовать за пропуск (нужно больше половины)"

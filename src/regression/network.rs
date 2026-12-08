@@ -1392,6 +1392,14 @@ fn the_client_says_hello_and_keeps_its_clock_with_the_room() {
         (diff - 1000.0).abs() < 50.0,
         "1 s on the room's clock is 1 s here ({diff} ms)"
     );
+    // A round that started before we connected (rejoining as a ghost) is that far back here
+    // too, not at our connection.
+    let started = client.local_instant(room.clock() - 30_000.0);
+    let ago = now.duration_since(started).as_secs_f64() * 1000.0;
+    assert!(
+        (ago - 30_000.0).abs() < 50.0,
+        "30 s before the connection is 30 s ago ({ago} ms)"
+    );
     // The room going away is reported as a message, not a hang.
     room.close();
     let until = Instant::now() + Duration::from_secs(5);
@@ -6145,6 +6153,62 @@ fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
         frame(&mut s, start);
         assert_eq!(scene_name(&s), "MpPlay");
     }
+}
+
+#[test]
+fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
+    let mut chart = maps::basics();
+    chart.name = "long-intro";
+    chart.objects = (0..32).map(|k| maps::Obj::Don(8_000 + k * 150)).collect();
+    let songs = Songs::new("last-man-intro-skip", &[chart]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    room.send(&ServerMsg::LastManStart {
+        round: 6,
+        at: room.clock() + 1000.0,
+    });
+    let start_time = |s: &State| {
+        s.scene
+            .screen_as::<screens::mp_wait::MpWait>()
+            .and_then(|wait| wait.start)
+    };
+    assert!(wait_for(&mut s, &mut now, |s| start_time(s).is_some()));
+    let start = start_time(&s).unwrap();
+    frame(&mut s, start);
+    assert_eq!(scene_name(&s), "MpPlay");
+    let mut at = start + Duration::from_millis(500);
+    assert!(shows(
+        &frame(&mut s, at),
+        "Space: vote to skip (more than half must)"
+    ));
+
+    press(&mut s, KeyCode::Space, at);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Skipped
+    )));
+    room.send(&ServerMsg::SkipVotes { votes: 1, of: 3 });
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|mp| mp.skip_votes.is_some())));
+    at += Duration::from_millis(100);
+    assert!(shows(
+        &frame(&mut s, at),
+        "SKIP 1/3  more than half skips it"
+    ));
+    let time = |s: &State| s.play.as_deref().map_or(0.0, |game| game.time());
+    assert!(time(&s) < 3_000.0);
+
+    room.send(&ServerMsg::SkipNow);
+    assert!(
+        wait_for(&mut s, &mut now, |s| time(s) > 5_000.0),
+        "skipped to the notes"
+    );
+    assert!(s.mp.as_ref().unwrap().skip_votes.is_none());
 }
 
 #[test]

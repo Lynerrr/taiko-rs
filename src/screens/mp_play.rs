@@ -94,6 +94,13 @@ impl Screen for MpPlay {
         if repeat || state.handle_global_key(code, window) {
             return;
         }
+        if code == KeyCode::Space
+            && state.play.as_deref().is_some_and(|game| game.can_skip())
+            && let Some(room) = state.mp.as_mut().filter(|room| room.last_man.is_some())
+        {
+            room.ask_to_skip();
+            return;
+        }
         let quit_armed = &mut self.quit_armed;
         let event = state.mp.as_mut().and_then(|s| s.last_man.as_mut());
         if let Some(game) = state.play.as_deref_mut() {
@@ -301,6 +308,11 @@ impl Screen for MpPlay {
             .and_then(|event| event.hit_delta(now));
         game.draw_hud_with_intro(canvas, touch_controls);
         if event_game {
+            if let Some(room) = mp.as_ref().filter(|s| {
+                game.can_skip() && (!touch_controls || s.skip_asked || s.skip_votes.is_some())
+            }) {
+                multiplayer::draw_skip_votes(canvas, room);
+            }
             let mut finished = false;
             if let Some(room) = &mut state.mp
                 && let Some(event) = &mut room.last_man

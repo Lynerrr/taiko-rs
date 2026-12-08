@@ -3919,9 +3919,15 @@ pub fn draw_waiting(
 
 /// Live standings drawn over the playfield.
 /// During the intro: how many players have asked to skip it (it's skipped once all of them
-/// have), or that Space asks.
+/// have, in The Last Man once more than half), or that Space asks.
 pub fn draw_skip_votes(c: &mut Canvas, s: &Session) {
     let text = match (s.skip_asked, s.skip_votes) {
+        (_, Some((votes, of))) if s.last_man.is_some() => {
+            tr!("SKIP {votes}/{of}  more than half skips it"; votes, of)
+        }
+        (false, None) if s.last_man.is_some() => {
+            tr!("Space: vote to skip (more than half must)").to_string()
+        }
         (_, Some((votes, of))) => tr!(
             "SKIP {votes}/{of}  waiting for everyone",
             "スキップ {votes}/{of}  全員待ち",

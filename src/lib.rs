@@ -13870,8 +13870,9 @@ impl State {
                     .screen()
                     .is_some_and(|s| s.in_match() && s.holds_game())
                     && let Some(game) = self.play.as_deref_mut()
+                    && game.skip(sound(&self.audio), self.play_offset)
                 {
-                    game.skip(sound(&self.audio), self.play_offset);
+                    self.sfx(audio::Sfx::MatchStart);
                 }
             }
             ServerMsg::MapFile(part) => self.receive_map_part(part),

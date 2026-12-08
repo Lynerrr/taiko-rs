@@ -1565,3 +1565,5 @@
 "View results  (Enter)" = "結果を見る  (Enter)"
 "Left The Last Man" = "The Last Manから退出しました"
 "Medals earned" = "獲得したメダル"
+"SKIP {votes}/{of}  more than half skips it" = "スキップ {votes}/{of}  過半数でスキップ"
+"Space: vote to skip (more than half must)" = "Space: スキップに投票 (過半数が必要)"
