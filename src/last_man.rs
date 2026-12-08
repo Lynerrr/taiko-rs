@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -185,6 +185,131 @@ pub(crate) enum Countdown {
     InProgress,
     /// The start time has come but no open lobby has been seen yet.
     Soon,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Featured {
+    Scheduled(Countdown),
+    Open { room: u32, players: Option<u32> },
+    Watching(u32),
+}
+
+impl Featured {
+    pub(crate) fn room(self) -> Option<u32> {
+        match self {
+            Self::Scheduled(_) => None,
+            Self::Open { room, .. } | Self::Watching(room) => Some(room),
+        }
+    }
+}
+
+pub(crate) const FEATURED_HEIGHT: f32 = 66.0;
+
+pub(crate) fn draw_crown(c: &mut Canvas, center: [f32; 2], size: f32) {
+    style::icon(c, &ICON_CROWN, center, size, OPEN_COLOUR, 1.0);
+}
+
+pub(crate) fn draw_featured(
+    c: &mut Canvas,
+    [x, y, w]: [f32; 3],
+    event: Featured,
+    selection: Option<(usize, bool)>,
+) {
+    let h = FEATURED_HEIGHT;
+    let selected = selection.is_some_and(|(_, selected)| selected)
+        || (selection.is_some() && c.hovered(x, y, w, h));
+    c.round_rect(
+        [x, y],
+        [w, h],
+        8.0,
+        rgba(if selected { 0x47311f } else { 0x2c201c }, 1.0),
+        rgba(OPEN_COLOUR, if selected { 0.95 } else { 0.45 }),
+        if selected { 1.5 } else { 1.0 },
+    );
+    c.circle(
+        x + 33.0,
+        y + h / 2.0,
+        21.0,
+        rgba(OPEN_COLOUR, 0.12),
+        rgba(OPEN_COLOUR, 0.45),
+        1.0,
+    );
+    style::icon(
+        c,
+        &ICON_CROWN,
+        [x + 33.0, y + h / 2.0],
+        26.0,
+        OPEN_COLOUR,
+        1.0,
+    );
+    style::title(
+        c,
+        x + 64.0,
+        y + 13.0,
+        13.0,
+        style::ink::PRIMARY,
+        tr!("The Last Man"),
+    );
+    let status = match event {
+        Featured::Scheduled(Countdown::Starts(left)) => {
+            let minutes = left.div_ceil(60);
+            let (hours, minutes) = (minutes / 60, minutes % 60);
+            if hours > 0 {
+                tr!("Starts in {hours}h {minutes}m"; hours, minutes)
+            } else {
+                tr!("Starts in {minutes}m"; minutes)
+            }
+        }
+        Featured::Scheduled(Countdown::Live | Countdown::Soon) => tr!("Coming soon").to_string(),
+        Featured::Scheduled(Countdown::InProgress) => tr!("In progress").to_string(),
+        Featured::Open {
+            players: Some(1), ..
+        } => tr!("Open · 1 player").to_string(),
+        Featured::Open {
+            players: Some(players),
+            ..
+        } => tr!("Open · {players} players"; players),
+        Featured::Open { players: None, .. } => tr!("Lobby is open").to_string(),
+        Featured::Watching(_) => tr!("In progress").to_string(),
+    };
+    let action = match (selection, event) {
+        (Some(_), Featured::Open { .. }) => tr!("Join"),
+        (Some(_), Featured::Watching(_)) => tr!("Watch"),
+        (None, Featured::Open { .. } | Featured::Watching(_)) => tr!("Sign in to join"),
+        _ => "",
+    };
+    let action_w = if action.is_empty() {
+        0.0
+    } else {
+        let width = Canvas::text_width(7.0, action) + 18.0;
+        let left = x + w - width - 12.0;
+        c.round_rect(
+            [left, y + 35.0],
+            [width, 18.0],
+            4.0,
+            rgba(OPEN_COLOUR, 0.13),
+            rgba(OPEN_COLOUR, 0.5),
+            1.0,
+        );
+        c.text_centered(
+            left + width / 2.0,
+            y + 40.0,
+            7.0,
+            rgba(OPEN_COLOUR, 1.0),
+            action,
+        );
+        width + 10.0
+    };
+    c.text(
+        x + 64.0,
+        y + 40.0,
+        8.0,
+        rgba(OPEN_COLOUR, 1.0),
+        &Canvas::fit(8.0, w - 76.0 - action_w, &status),
+    );
+    if let Some((row, _)) = selection {
+        c.hit(x, y, w, h, Hit::MpRow(row));
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -500,10 +625,16 @@ fn round_live(room: &multiplayer::Session) -> bool {
 pub(crate) struct Session {
     pub snapshot: Snapshot,
     pub playing: Option<u8>,
+    pub(crate) watch_when_ready: bool,
     last_sent: Option<Instant>,
     pending: Option<Report>,
+    round_map: Option<net::MapInfo>,
     next_map: Option<net::MapInfo>,
+    next_entry: Option<usize>,
     sequence: u32,
+    strikes: HashSet<(u8, u32, u32)>,
+    received_strikes: usize,
+    pub(crate) medals: Vec<crate::online::MedalNote>,
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
     /// Our ghost vote: its round and twist.
@@ -535,16 +666,87 @@ pub(crate) fn fraction(hp: u16) -> f64 {
 }
 
 impl Session {
-    fn prepare(&mut self, round: u8, next_map: Option<net::MapInfo>) {
+    pub(crate) fn joining(watch: bool) -> Self {
+        Self {
+            watch_when_ready: watch,
+            ..Self::default()
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        round: u8,
+        map: net::MapInfo,
+        next_map: Option<net::MapInfo>,
+        library: &[crate::library::Entry],
+    ) {
         self.playing = Some(round);
+        self.watch_when_ready = false;
         self.last_sent = None;
         self.pending = None;
+        self.round_map = Some(map);
         self.next_map = next_map;
+        self.find_next_map(library);
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
         self.lives_seen = None;
         self.life_lost = None;
+    }
+
+    pub(crate) fn find_next_map(&mut self, library: &[crate::library::Entry]) {
+        self.next_entry = self
+            .next_map
+            .as_ref()
+            .and_then(|map| crate::library::find_map(library, map));
+    }
+
+    pub(crate) fn lobby_map<'a>(
+        &'a self,
+        room: &'a multiplayer::Session,
+    ) -> Option<(&'a net::MapInfo, Option<usize>)> {
+        if self.snapshot.finished {
+            return None;
+        }
+        if self.playing.is_none()
+            && let Some(next) = &self.next_map
+            && room
+                .map
+                .as_ref()
+                .zip(self.round_map.as_ref())
+                .is_none_or(|(room, previous)| room.hash == previous.hash)
+        {
+            return Some((next, self.next_entry));
+        }
+        room.map.as_ref().map(|map| (map, room.map_entry))
+    }
+
+    pub(crate) fn placement(&self, id: Option<u32>) -> Option<(usize, &Standing)> {
+        self.snapshot
+            .players
+            .iter()
+            .enumerate()
+            .find(|(_, player)| Some(player.id) == id)
+            .map(|(index, player)| (index + 1, player))
+    }
+
+    pub(crate) fn winner(&self) -> Option<&Standing> {
+        (self.snapshot.finished && self.snapshot.players.len() > 1)
+            .then(|| &self.snapshot.players[0])
+    }
+
+    pub(crate) fn is_eliminated(&self, id: Option<u32>) -> bool {
+        self.placement(id)
+            .is_some_and(|(_, player)| player.eliminated.is_some())
+    }
+
+    pub(crate) fn observed_strikes(&self) -> Option<(usize, usize)> {
+        (!self.strikes.is_empty()).then(|| {
+            (
+                self.strikes.len() - self.received_strikes,
+                self.received_strikes,
+            )
+        })
     }
 
     pub fn cycle_overlay(&mut self) -> &'static str {
@@ -722,6 +924,76 @@ impl Session {
 }
 
 impl State {
+    pub(crate) fn last_man_preview_map(&self) -> Option<(&net::MapInfo, Option<usize>)> {
+        let room = self.mp.as_ref()?;
+        let event = room.last_man.as_ref()?;
+        if let Some(wait) = self.scene.screen_as::<MpWait>()
+            && let Some(map) = event.round_map.as_ref()
+        {
+            return Some((map, (!wait.gone).then_some(wait.entry)));
+        }
+        event.lobby_map(room)
+    }
+
+    pub(crate) fn draw_last_man_map(
+        &mut self,
+        c: &mut Canvas,
+        [x, y, w]: [f32; 3],
+        waiting: Option<&MpWait>,
+    ) {
+        let Some(room) = self.mp.as_ref() else { return };
+        let Some(event) = room.last_man.as_ref() else {
+            return;
+        };
+        let selected = if let Some(wait) = waiting {
+            event
+                .round_map
+                .as_ref()
+                .map(|map| (map, (!wait.gone).then_some(wait.entry)))
+        } else {
+            event.lobby_map(room)
+        };
+        let Some((map, entry)) = selected else { return };
+        let notes = entry
+            .and_then(|entry| self.preview.loaded_stats_for(entry))
+            .map(|stats| stats.dons + stats.kats);
+        let mut stats = entry.and_then(|entry| self.map_stats(entry));
+        if let (Some(st), Some(remote)) = (&mut stats, &map.stats) {
+            if st.stars < 0.0 {
+                st.stars = remote.stars;
+            }
+            if st.bpm <= 0.0 {
+                st.bpm = remote.bpm;
+            }
+            if st.length_ms < 0.0 {
+                st.length_ms = remote.length_ms;
+            }
+        }
+        let shown = entry.and_then(|index| {
+            self.library
+                .get(index)
+                .map(|entry| multiplayer::LobbyPreview {
+                    entry,
+                    playing: index,
+                    preview: &mut self.preview,
+                    scroll_speed: self.cfg.scroll_speed,
+                    difficulties: Vec::new(),
+                    own: Some((map.version.clone(), stats.or_else(|| map.stats.clone()))),
+                })
+        });
+        let download = crate::download::map_download(&self.downloads, map)
+            .map(|done| (crate::download::download_text(done), done));
+        multiplayer::draw_map_card(
+            c,
+            room,
+            [x, y, w, multiplayer::EVENT_MAP_CARD_HEIGHT],
+            multiplayer::MapCard::Event { notes },
+            Some(map),
+            download.as_ref(),
+            shown,
+        );
+    }
+
     pub(crate) fn last_man_prepare(
         &mut self,
         round: u8,
@@ -733,51 +1005,76 @@ impl State {
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
         };
-        if rules.combo_step == 0 || rules.lives == 0 || round < event.snapshot.round {
+        if event.snapshot.finished
+            || rules.combo_step == 0
+            || rules.lives == 0
+            || round < event.snapshot.round
+        {
             return;
         }
-        event.prepare(round, next_map);
+        event.prepare(round, map.clone(), next_map, &self.library);
         event.snapshot.twist = twist;
         self.prepare_room_map(map, Some((round, rules)));
     }
 
     pub(crate) fn last_man_start(&mut self, round: u8, at: f64) {
-        if let Some(room) = &mut self.mp
-            && let Some(wait) = self.scene.screen_mut::<MpWait>()
-            && wait.event_round() == Some(round)
-        {
-            wait.start = Some(room.client.local_instant(at));
-            if let Some(map) = room
-                .last_man
-                .as_mut()
-                .and_then(|event| event.next_map.take())
-                && map.set_id.is_some()
-                && crate::library::find_map(&self.library, &map).is_none()
-                && crate::download::map_download(&self.downloads, &map).is_none()
-            {
-                self.fetch_map(map);
-            }
+        let Some(room) = &self.mp else { return };
+        let Some(wait) = self.scene.screen_mut::<MpWait>() else {
+            return;
+        };
+        if wait.event_round() != Some(round) || wait.start.is_some() {
+            return;
+        }
+        wait.start = Some(room.client.local_instant(at));
+        let prefetch = room
+            .last_man
+            .as_ref()
+            .and_then(|event| event.next_map.as_ref())
+            .filter(|map| {
+                map.set_id.is_some()
+                    && crate::library::find_map(&self.library, map).is_none()
+                    && crate::download::map_download(&self.downloads, map).is_none()
+            })
+            .cloned();
+        self.call_player_back(crate::audio::Sfx::MatchStart);
+        if let Some(map) = prefetch {
+            self.fetch_map(map);
         }
     }
 
     pub(crate) fn last_man_stop(&mut self, round: u8) {
-        if self.scene.screen_is::<crate::screens::spectate::Spectate>() {
-            self.stop_audio();
-            self.scene = Lobby::scene();
-        }
+        use crate::screens::{last_man_results::Finale, spectate::Spectate};
+
         let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
             return;
         };
-        if event.playing != Some(round) {
-            return;
+        let playing = event.playing == Some(round);
+        if playing {
+            event.playing = None;
+            event.pending = None;
         }
-        event.playing = None;
-        event.pending = None;
-        event.next_map = None;
-        if self.scene.screen_is::<MpWait>() || self.scene.screen_is::<crate::MpPlay>() {
+        let in_play = self.scene.screen_is::<crate::MpPlay>();
+        let spectate = self
+            .scene
+            .screen_mut::<Spectate>()
+            .filter(|_| event.snapshot.round <= round);
+        let watching = spectate.is_some();
+        let frozen = if playing && in_play {
+            self.play.take()
+        } else {
+            spectate.and_then(|watch| {
+                let games = &mut watch.view.games;
+                let index = watch.view.focus.unwrap_or(0);
+                (index < games.len()).then(|| games.swap_remove(index).1)
+            })
+        };
+        if let Some(frozen) = frozen {
             self.stop_audio();
             self.clear_pending_play();
-            self.play = None;
+            self.scene = Finale::scene(round, Some(frozen));
+        } else if watching || (playing && self.scene.screen_is::<MpWait>()) {
+            self.stop_audio();
+            self.clear_pending_play();
             self.scene = Lobby::scene();
         }
     }
@@ -787,9 +1084,12 @@ impl State {
         let Some(event) = &mut room.last_man else {
             return;
         };
-        if snapshot.round < event.snapshot.round {
+        if snapshot.round < event.snapshot.round || (event.snapshot.finished && !snapshot.finished)
+        {
             return;
         }
+        let finishing = snapshot.finished && !event.snapshot.finished;
+        let final_round = snapshot.round;
         event.load_pending = snapshot.load_left_ms.map(Duration::from_millis);
         if event.load_pending.is_none() {
             event.load_until = None;
@@ -815,6 +1115,17 @@ impl State {
         }
         if let Some(round) = stop {
             self.last_man_stop(round);
+        } else if finishing {
+            self.last_man_stop(final_round);
+        }
+        if finishing
+            && self.scene.screen().is_some_and(|screen| screen.in_room())
+            && !self
+                .scene
+                .screen_is::<crate::screens::last_man_results::Finale>()
+        {
+            self.stop_audio();
+            self.scene = crate::screens::last_man_results::Finale::scene(final_round, None);
         }
     }
 
@@ -852,6 +1163,12 @@ impl State {
             }
         } else if room.client.id != Some(from) {
             return;
+        }
+        if !event.strikes.insert((round, target, sequence)) {
+            return;
+        }
+        if incoming {
+            event.received_strikes += 1;
         }
         event.hit = Some(HitCue {
             at: Instant::now(),
@@ -898,6 +1215,28 @@ impl State {
         }
     }
 
+    pub(crate) fn featured_last_man(&self) -> Option<Featured> {
+        let clock = self.event_clock.unwrap_or_else(crate::discord::unix_now);
+        if let Some(room) = self.mp_menu.rooms.iter().find(|room| room.last_man) {
+            return Some(if room.in_match {
+                Featured::Watching(room.id)
+            } else {
+                Featured::Open {
+                    room: room.id,
+                    players: Some(room.players),
+                }
+            });
+        }
+        let schedule = countdown(clock)?;
+        if let Some(room) = self.open_last_man_lobby(clock) {
+            return Some(Featured::Open {
+                room,
+                players: None,
+            });
+        }
+        Some(Featured::Scheduled(schedule))
+    }
+
     /// An open Last Man lobby the game has seen at `clock` (unix seconds): one in the lobby list
     /// that hasn't started, or the server's lobby-open note from the last `LOBBY_OPEN_FOR`.
     pub(crate) fn open_last_man_lobby(&self, clock: u64) -> Option<u32> {
@@ -941,7 +1280,7 @@ impl State {
         if now >= next {
             let room = rejoin.room;
             rejoin.next = None;
-            if self.connect_last_man(room) {
+            if self.connect_last_man(room, false) {
                 self.mp_status = tr!("rejoining The Last Man...").into();
             }
         }
@@ -949,6 +1288,10 @@ impl State {
 
     /// Joins The Last Man lobby `room` from wherever the player is (the lobby-open note).
     pub(crate) fn join_last_man(&mut self, room: u32) {
+        self.join_last_man_with_watch(room, false);
+    }
+
+    pub(crate) fn join_last_man_with_watch(&mut self, room: u32, watch: bool) {
         let token = self.cfg.online_token.clone();
         if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
             if self.mp.as_ref().is_some_and(|s| s.last_man.is_none()) {
@@ -957,23 +1300,40 @@ impl State {
             self.open_multiplayer();
             return;
         }
-        self.connect_last_man(room);
+        self.connect_last_man(room, watch);
         self.mp_status = tr!("joining The Last Man...").into();
         self.open_multiplayer();
     }
 
-    fn connect_last_man(&mut self, room: u32) -> bool {
+    pub(crate) fn watch_last_man_when_ready(&mut self) {
+        if !self.scene.screen_is::<Lobby>() {
+            return;
+        }
+        let Some(room) = &mut self.mp else { return };
+        if room.have_map
+            && room
+                .last_man
+                .as_ref()
+                .is_some_and(|event| event.watch_when_ready && can_watch(room, event))
+        {
+            room.last_man.as_mut().unwrap().watch_when_ready = false;
+            room.client.send(net::ClientMsg::Spectate(true));
+        }
+    }
+
+    fn connect_last_man(&mut self, room: u32, watch: bool) -> bool {
         let token = self.cfg.online_token.clone();
         if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
             return false;
         }
         let server = self.cfg.online_server.clone();
         let account = self.mp_menu.account.clone().unwrap_or_default();
-        self.mp_connecting = Some(multiplayer::start_online(
+        self.mp_connecting = Some(multiplayer::start_online_with_watch(
             server,
             join_request(token, room),
             account,
             None,
+            watch,
         ));
         true
     }
@@ -1415,7 +1775,7 @@ pub(crate) fn draw_waiting(
     let card_w = (c.width - 48.0).clamp(280.0, 420.0);
     let card_h = 200.0;
     let card_x = (c.width - card_w) / 2.0;
-    let card_y = 92.0;
+    let card_y = 50.0 + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
 
     style::panel(c, card_x, card_y, card_w, card_h);
 
@@ -1461,20 +1821,10 @@ pub(crate) fn draw_waiting(
 
     style::rule(c, card_x + 14.0, card_y + 38.0, card_w - 28.0);
 
-    // Map label.
-    if let Some(m) = &room.map {
-        c.text_centered(
-            c.width / 2.0,
-            card_y + 52.0,
-            9.5,
-            rgba(style::ink::SECONDARY, 1.0),
-            &Canvas::fit(9.5, card_w - 32.0, &m.label()),
-        );
-    }
-
     // Countdown or loading status.
+    let start = start.filter(|&at| at > now);
     let (big, size, col, split) = match start {
-        Some(at) if at > now => {
+        Some(at) => {
             let rem = (at - now).as_secs_f64();
             let secs = rem.ceil() as u32;
             let frac = rem.fract() as f32;
@@ -1485,12 +1835,6 @@ pub(crate) fn draw_waiting(
             };
             (format!("{secs}"), 46.0 + pop * 2.0, OPEN_COLOUR, pop * 1.2)
         }
-        Some(_) => (
-            "GO".into(),
-            48.0,
-            GREEN,
-            if render::animations() { 2.0 } else { 0.0 },
-        ),
         None if loaded => (
             tr!("waiting for players...").into(),
             12.0,
@@ -1768,7 +2112,7 @@ pub(crate) fn draw_lobby(
     room: &multiplayer::Session,
     event: &Session,
     staff: bool,
-    downloading: Option<(String, Option<f32>)>,
+    downloading: bool,
     ghosts: bool,
     now: Instant,
 ) {
@@ -1787,8 +2131,13 @@ pub(crate) fn draw_lobby(
         }
     });
 
-    let top = 46.0;
-    let total_h = 336.0;
+    let top = 46.0
+        + if event.lobby_map(room).is_some() {
+            multiplayer::EVENT_MAP_CARD_HEIGHT + 8.0
+        } else {
+            0.0
+        };
+    let total_h = 382.0 - top;
     let vote_h = if show_vote { 48.0 } else { 0.0 };
     let board_h = if show_vote {
         total_h - vote_h - 6.0
@@ -1819,53 +2168,6 @@ pub(crate) fn draw_lobby(
 
     multiplayer::draw_room_chat(c, room, [24.0 + board_w, top, sidebar, total_h]);
 
-    // Map / download bar cleanly docked below the board & chat.
-    let strip_y = top + total_h + 6.0;
-    let strip_h = 24.0;
-    if let Some((ref status, progress)) = downloading {
-        style::surface(
-            c,
-            [12.0, strip_y, w - 24.0, strip_h],
-            style::radius::CONTROL,
-            style::Surface::Raised,
-        );
-        c.text(
-            20.0,
-            strip_y + 4.0,
-            6.5,
-            rgba(style::ink::SECONDARY, 1.0),
-            &Canvas::fit(6.5, w - 44.0, status),
-        );
-        multiplayer::draw_fetch_bar(c, 20.0, strip_y + 14.0, (w - 44.0).min(280.0), progress);
-    } else if let Some(map) = &room.map
-        && !event.snapshot.finished
-    {
-        style::surface(
-            c,
-            [12.0, strip_y, w - 24.0, strip_h],
-            style::radius::CONTROL,
-            style::Surface::Raised,
-        );
-        let rate_str = format!("{:.2}x", map.rate);
-        let rate_w = Canvas::text_width(7.0, &rate_str) + 12.0;
-        let label = format!("{} - {} [{}]", map.artist, map.title, map.version);
-        c.text(
-            20.0,
-            strip_y + 8.0,
-            7.5,
-            rgba(style::ink::PRIMARY, 0.92),
-            &Canvas::fit(7.5, w - 52.0 - rate_w, &label),
-        );
-        draw_status_pill(
-            c,
-            w - 20.0 - rate_w,
-            strip_y + 4.5,
-            &rate_str,
-            OPEN_COLOUR,
-            None,
-        );
-    }
-
     let leave = (tr!("Leave  (Esc)"), Hit::Key(crate::KeyCode::Escape), false);
     let btn_y = 420.0;
     let alive = event
@@ -1883,57 +2185,34 @@ pub(crate) fn draw_lobby(
             &load_time_text(left),
         );
     }
-    if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
-        c.button_row(
-            btn_y,
-            &[
-                (
-                    tr!("Start event  (Enter)"),
-                    Hit::Key(crate::KeyCode::Enter),
-                    true,
-                ),
-                leave,
-            ],
-        );
-    } else if load_left.is_some() && room.map.is_some() && downloading.is_none() {
-        c.button_row(
-            btn_y,
-            &[
-                (
-                    tr!("Retry download  (D)"),
-                    Hit::Key(crate::KeyCode::KeyD),
-                    true,
-                ),
-                leave,
-            ],
-        );
-    } else if can_watch(room, event) {
-        if room.have_map {
-            c.button_row(
-                btn_y,
-                &[
-                    (tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true),
-                    leave,
-                ],
-            );
-        } else if room.map.is_some() && downloading.is_none() {
-            c.button_row(
-                btn_y,
-                &[
-                    (
-                        tr!("Download map  (D)"),
-                        Hit::Key(crate::KeyCode::KeyD),
-                        false,
-                    ),
-                    leave,
-                ],
-            );
-        } else {
-            c.button_row(btn_y, &[leave]);
-        }
-    } else {
-        c.button_row(btn_y, &[leave]);
+    let mut buttons = Vec::new();
+    if event.snapshot.finished {
+        buttons.push((
+            tr!("View results  (Enter)"),
+            Hit::Key(crate::KeyCode::Enter),
+            true,
+        ));
+    } else if (room.is_host() || staff) && !room.in_match && !event.snapshot.started {
+        buttons.push((
+            tr!("Start event  (Enter)"),
+            Hit::Key(crate::KeyCode::Enter),
+            true,
+        ));
+    } else if can_watch(room, event) && room.have_map {
+        buttons.push((tr!("Watch live  (W)"), Hit::Key(crate::KeyCode::KeyW), true));
     }
+    if let Some((_, None)) = event.lobby_map(room)
+        && !downloading
+    {
+        let label = if load_left.is_some() {
+            tr!("Retry download  (D)")
+        } else {
+            tr!("Download map  (D)")
+        };
+        buttons.push((label, Hit::Key(crate::KeyCode::KeyD), buttons.is_empty()));
+    }
+    buttons.push(leave);
+    c.button_row(btn_y, &buttons);
 }
 
 /// The ghost's line under the board's title, and whether alive rows take a strike.
@@ -2289,7 +2568,7 @@ fn draw_board(
     );
 }
 
-fn draw_podium(
+pub(crate) fn draw_podium(
     c: &mut Canvas,
     players: &[Standing],
     local_id: Option<u32>,
@@ -2319,8 +2598,9 @@ fn draw_podium(
         let cy = y + top_drop;
         let ch = (h - top_drop).max(48.0);
         let rank = rank_idx + 1;
+        let winner = rank == 1 && players.len() > 1;
 
-        let fill = if rank == 1 {
+        let fill = if winner {
             0x241f18
         } else if own {
             0x192332
@@ -2334,9 +2614,9 @@ fn draw_podium(
             rgba(fill, 0.96),
             rgba(
                 if own { LOCAL_NAME } else { col },
-                if rank == 1 { 0.95 } else { 0.65 },
+                if winner { 0.95 } else { 0.65 },
             ),
-            if rank == 1 || own { 1.5 } else { 1.0 },
+            if winner || own { 1.5 } else { 1.0 },
         );
 
         // Top color bar.
@@ -2349,26 +2629,23 @@ fn draw_podium(
             0.0,
         );
 
-        if rank == 1 {
-            style::icon(
-                c,
-                &ICON_CROWN,
-                [cx + card_w / 2.0, cy + 15.0],
-                13.0,
-                OPEN_COLOUR,
-                1.0,
-            );
+        if winner {
+            draw_crown(c, [cx + card_w / 2.0, cy + 15.0], 13.0);
         }
 
-        let name_y = cy + if rank == 1 { 26.0 } else { 11.0 };
+        let name_y = cy + if winner { 26.0 } else { 11.0 };
         let marker = if own { "> " } else { "" };
-        let label = format!("{marker}{rank}. {}", row.name);
+        let label = if players.len() > 1 {
+            format!("{marker}{rank}. {}", row.name)
+        } else {
+            row.name.clone()
+        };
         c.text_centered(
             cx + card_w / 2.0,
             name_y,
-            if rank == 1 { 8.5 } else { 7.5 },
+            if winner { 8.5 } else { 7.5 },
             rgba(if own { LOCAL_NAME } else { style::ink::PRIMARY }, 1.0),
-            &Canvas::fit(if rank == 1 { 8.5 } else { 7.5 }, card_w - 12.0, &label),
+            &Canvas::fit(if winner { 8.5 } else { 7.5 }, card_w - 12.0, &label),
         );
 
         let stat = match row.eliminated {
@@ -2425,7 +2702,7 @@ fn draw_player_grid(
     if rows == 0 {
         return;
     }
-    let rows_per_column = if height < 180.0 { 9 } else { 13 };
+    let rows_per_column = (height / 14.0).floor().clamp(1.0, 13.0) as usize;
     let columns = rows.div_ceil(rows_per_column).max(1);
     let per_column = rows.div_ceil(columns).max(1);
     let col_gap = 6.0;

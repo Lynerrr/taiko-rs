@@ -1,0 +1,321 @@
+use super::lobby::Lobby;
+use super::screen::{Frame, Key, Screen};
+use crate::{hit::Hit, last_man::OPEN_COLOUR, style, *};
+
+const STOP_GRACE: Duration = Duration::from_millis(350);
+const FINALE_TIME: Duration = Duration::from_millis(1800);
+
+pub(crate) struct Finale {
+    round: u8,
+    frozen: Option<Box<Play>>,
+    stopped_at: Option<Instant>,
+    finished_at: Option<Instant>,
+}
+
+impl Finale {
+    pub(crate) fn scene(round: u8, frozen: Option<Box<Play>>) -> Scene {
+        Scene::Other(Box::new(Self {
+            round,
+            frozen,
+            stopped_at: None,
+            finished_at: None,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frozen_time(&self) -> Option<f64> {
+        self.frozen.as_ref().map(|play| play.time())
+    }
+}
+
+impl Screen for Finale {
+    #[cfg(test)]
+    fn name(&self) -> &'static str {
+        "LastManFinale"
+    }
+
+    fn activity(&self) -> &'static str {
+        "event finale"
+    }
+
+    fn presence(&self, _state: &State) -> Option<(String, String)> {
+        None
+    }
+
+    fn in_room(&self) -> bool {
+        true
+    }
+
+    fn in_song(&self) -> bool {
+        true
+    }
+
+    fn dims_background(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, state: &mut State, key: Key) {
+        if !key.repeat && key.code == KeyCode::Escape {
+            state.scene = if self.finished_at.is_some() {
+                Ceremony::scene()
+            } else {
+                Lobby::scene()
+            };
+        }
+    }
+
+    fn draw(&mut self, state: &mut State, c: &mut Canvas, frame: &Frame) -> Option<Scene> {
+        let (room, event) = state
+            .mp
+            .as_ref()
+            .and_then(|r| r.last_man.as_ref().map(|e| (r, e)))?;
+        let local_id = room.client.id;
+        let winner = event
+            .winner()
+            .is_some_and(|winner| Some(winner.id) == local_id);
+        let finished = event.snapshot.finished;
+        let elapsed = if finished {
+            let since = *self.finished_at.get_or_insert(frame.now);
+            frame.now.saturating_duration_since(since)
+        } else {
+            if event.snapshot.round > self.round || event.is_eliminated(local_id) {
+                return Some(Lobby::scene());
+            }
+            // The stop can precede the final standings by a broadcast interval.
+            if event.playing != Some(self.round) {
+                let since = *self.stopped_at.get_or_insert(frame.now);
+                if frame.now.saturating_duration_since(since) >= STOP_GRACE {
+                    return Some(Lobby::scene());
+                }
+            }
+            Duration::ZERO
+        };
+        if elapsed >= FINALE_TIME {
+            return Some(Ceremony::scene());
+        }
+        if let Some(play) = &mut self.frozen {
+            let scroll_speed = play.scroll_speed();
+            let backdrop = state.area_backdrop(state.bg_brightness > 0.0);
+            draw_game_area(
+                c,
+                &state.cfg,
+                &mut state.frame_clip,
+                &state.grip,
+                &state.hover,
+                backdrop,
+                |c| {
+                    play.draw_playfield(c, scroll_speed);
+                },
+            );
+            play.draw_hud(c);
+        }
+
+        let progress = if render::animations() {
+            elapsed.as_secs_f32() / FINALE_TIME.as_secs_f32()
+        } else {
+            1.0
+        };
+        c.rect(
+            0.0,
+            0.0,
+            c.width,
+            c.height,
+            rgba(style::GROUND, 0.4 + 0.48 * progress),
+        );
+        let title = if !finished {
+            tr!("Waiting for round results").into()
+        } else if winner {
+            tr!("LAST ONE STANDING").into()
+        } else if event.snapshot.players.len() == 1 {
+            tr!("Solo run complete").into()
+        } else {
+            match event.placement(local_id) {
+                Some((place, standing)) if standing.eliminated.is_some() => {
+                    tr!("ELIMINATED · #{place}"; place)
+                }
+                Some((place, _)) => tr!("Placed #{place}"; place),
+                None => tr!("Event complete").into(),
+            }
+        };
+        let w = (c.width - 64.0).min(520.0);
+        style::modal_frame(c, [(c.width - w) / 2.0, 170.0, w, 116.0], OPEN_COLOUR);
+        if winner {
+            last_man::draw_crown(c, [c.width / 2.0, 200.0], 36.0);
+        }
+        let size = Canvas::fit_size(22.0, 12.0, w - 32.0, &title);
+        c.text_centered(
+            c.width / 2.0,
+            if winner { 231.0 } else { 216.0 },
+            size,
+            rgba(
+                if winner {
+                    OPEN_COLOUR
+                } else {
+                    style::ink::PRIMARY
+                },
+                1.0,
+            ),
+            &Canvas::fit(size, w - 32.0, &title),
+        );
+        None
+    }
+}
+
+pub(crate) struct Ceremony {
+    since: Option<Instant>,
+}
+
+impl Ceremony {
+    pub(crate) fn scene() -> Scene {
+        Scene::Other(Box::new(Self { since: None }))
+    }
+}
+
+impl Screen for Ceremony {
+    #[cfg(test)]
+    fn name(&self) -> &'static str {
+        "LastManResults"
+    }
+
+    fn activity(&self) -> &'static str {
+        "event results"
+    }
+
+    fn presence(&self, _state: &State) -> Option<(String, String)> {
+        None
+    }
+
+    fn in_room(&self) -> bool {
+        true
+    }
+
+    fn key(&mut self, state: &mut State, key: Key) {
+        if key.repeat {
+            return;
+        }
+        match key.code {
+            KeyCode::Enter | KeyCode::NumpadEnter => state.scene = Lobby::scene(),
+            KeyCode::Escape => state.leave_room(tr!("Left The Last Man")),
+            _ => {}
+        }
+    }
+
+    fn draw(&mut self, state: &mut State, c: &mut Canvas, frame: &Frame) -> Option<Scene> {
+        let (room, event) = state
+            .mp
+            .as_ref()
+            .and_then(|r| r.last_man.as_ref().map(|e| (r, e)))?;
+        let local_id = room.client.id;
+        let roster = &event.snapshot.players;
+        let w = (c.width - 48.0).min(650.0);
+        let (x, cx) = ((c.width - w) / 2.0, c.width / 2.0);
+        c.rect(0.0, 0.0, c.width, c.height, rgba(style::GROUND, 0.9));
+        let elapsed = frame
+            .now
+            .saturating_duration_since(*self.since.get_or_insert(frame.now));
+        if event.winner().is_some() && render::animations() {
+            draw_celebration(c, elapsed);
+        }
+
+        let title = match roster.len() {
+            0 => tr!("Event complete"),
+            1 => tr!("Solo run complete"),
+            _ => tr!("Final standings"),
+        };
+        c.text_centered(cx, 55.0, 9.0, rgba(OPEN_COLOUR, 1.0), tr!("The Last Man"));
+        c.text_centered(cx, 76.0, 19.0, rgba(style::ink::PRIMARY, 1.0), title);
+        last_man::draw_podium(c, roster, local_id, [x, 116.0, w, 102.0]);
+
+        style::panel(c, x, 234.0, w, 72.0);
+        let heading = match event.placement(local_id) {
+            Some((place, _)) if roster.len() > 1 => tr!("Placed #{place}"; place),
+            Some(_) => tr!("Your run").into(),
+            None => tr!("Spectator").into(),
+        };
+        c.text_centered(cx, 244.0, 10.0, rgba(style::ink::PRIMARY, 1.0), &heading);
+        if let Some((_, standing)) = event.placement(local_id) {
+            let played = event.snapshot.round;
+            let survived = standing
+                .eliminated
+                .map_or(played, |round| round.saturating_sub(1))
+                .min(played);
+            let accuracy = f32::from(standing.accuracy) / 100.0;
+            let summary = tr!("Rounds survived {survived}/{played} · Accuracy {accuracy:.2}%"; survived, played, accuracy);
+            c.text_centered(
+                cx,
+                265.0,
+                8.0,
+                rgba(style::ink::SECONDARY, 1.0),
+                &Canvas::fit(8.0, w - 24.0, &summary),
+            );
+        }
+        if let Some((dealt, received)) = event.observed_strikes() {
+            let strikes =
+                tr!("Strikes observed · {dealt} dealt · {received} received"; dealt, received);
+            c.text_centered(
+                cx,
+                285.0,
+                7.5,
+                rgba(style::ink::SECONDARY, 1.0),
+                &Canvas::fit(7.5, w - 24.0, &strikes),
+            );
+        }
+        draw_medals(c, [x, 318.0, w], &event.medals);
+        c.button_row(
+            434.0,
+            &[
+                (
+                    tr!("Stay in lobby  (Enter)"),
+                    Hit::Key(KeyCode::Enter),
+                    true,
+                ),
+                (tr!("Leave  (Esc)"), Hit::Key(KeyCode::Escape), false),
+            ],
+        );
+        None
+    }
+}
+
+fn draw_medals(c: &mut Canvas, [x, y, w]: [f32; 3], medals: &[online::MedalNote]) {
+    if medals.is_empty() {
+        return;
+    }
+    c.text(
+        x + 8.0,
+        y,
+        8.0,
+        rgba(OPEN_COLOUR, 1.0),
+        tr!("Medals earned"),
+    );
+    let columns = medals.len().clamp(1, 2);
+    let width = (w - 8.0 * (columns - 1) as f32) / columns as f32;
+    for (i, medal) in medals.iter().enumerate() {
+        let x = x + (i % columns) as f32 * (width + 8.0);
+        let y = y + 16.0 + (i / columns) as f32 * 44.0;
+        style::panel(c, x, y, width, 38.0);
+        crate::medals::small_badge(c, x + 19.0, y + 19.0, medal);
+        let name = online::said(&medal.name);
+        let size = Canvas::fit_size(9.0, 7.0, width - 48.0, name);
+        c.text(
+            x + 39.0,
+            y + 19.0 - size / 2.0,
+            size,
+            rgba(style::ink::PRIMARY, 1.0),
+            &Canvas::fit(size, width - 48.0, name),
+        );
+    }
+}
+
+fn draw_celebration(c: &mut Canvas, elapsed: Duration) {
+    let t = elapsed.as_secs_f32() / 2.6;
+    if t >= 1.0 {
+        return;
+    }
+    for i in 0..54 {
+        let x = c.width * ((i * 67 % 109) as f32 / 109.0);
+        let y = -90.0 + (i * 29 % 193) as f32 + 300.0 * t;
+        let drift = 25.0 * (i as f32 + 3.0 * t).sin();
+        let ink = [OPEN_COLOUR, 0xe89a69, 0xb59cff][i % 3];
+        c.rect(x + drift, y, 2.0, 3.5, rgba(ink, (1.0 - t) * 0.85));
+    }
+}

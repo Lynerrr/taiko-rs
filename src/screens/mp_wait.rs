@@ -145,6 +145,9 @@ impl Screen for MpWait {
         if self.start.is_some_and(|at| frame.now >= at)
             && let Some(loaded) = self.loaded.take()
         {
+            if self.event.is_some() {
+                state.stop_audio();
+            }
             let (map, track) = *loaded;
             let seed = state
                 .mp
@@ -262,6 +265,14 @@ impl Screen for MpWait {
             }
         }
 
+        if self.event.is_some() {
+            let width = (canvas.width - 48.0).clamp(280.0, 420.0);
+            state.draw_last_man_map(
+                canvas,
+                [(canvas.width - width) / 2.0, 50.0, width],
+                Some(self),
+            );
+        }
         next
     }
 }

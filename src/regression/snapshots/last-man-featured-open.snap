@@ -1,0 +1,72 @@
+text  746,6    ?
+text  778,7    what's new
+text   54,24   t
+text   84,24   i
+text   95,24   k
+text  198,27   SONGS
+text  264,27   SETTINGS
+text  354,27   MULTIPLAYER
+text  467,27   DOWNLOAD
+text  551,27   Tab
+text  740,28   Connecting...
+text   68,29   a
+text  109,29   o
+text  136,29   r
+text  150,29   s
+text  125,35   .
+text  439,64   Refresh
+text  651,64   Change password
+text  773,64   Log out
+text   38,65   LOBBIES
+text  390,65   1 open
+text  755,67     ·
+text   96,97   The Last Man
+text  528,107  NEW LOBBY
+text   96,124  Open · 3 players
+text  445,124  Join
+text  540,136  Mode
+text  735,136  <
+text  751,136  Match
+text  797,136  >
+text   44,165  Normal lobby
+text  447,165  3/16
+text  540,170  Password
+text  670,170  none: open to all
+text   44,179  host Maeko
+text  454,181  open
+text  540,204  Players
+text  758,204  <
+text  775,204  16
+text  797,204  >
+text  839,214  F9
+text  842,228  friends
+text  624,250  OPEN LOBBY
+text  528,279  The host picks the maps; the rest can download them.
+text  361,440  the lobby is busy
+text  230,462  ↑↓
+text  254,462   Navigate
+text  346,462  Enter
+text  387,462   Select
+text  464,462  F5
+text  485,462   Refresh
+text  570,462  Esc
+text  597,462   Back
+text  325,465    ·
+text  444,465    ·
+text  549,465    ·
+hit   188,20     59x22   Tab(0)
+hit   254,20     82x22   Tab(1)
+hit   344,20    105x22   Tab(2)
+hit   457,20     82x22   Tab(3)
+hit   433,61     51x13   Key(F5)
+hit    32,84    458x66   MpRow(0)
+hit    32,158   458x36   MpRow(1)
+hit   647,59     98x16   MpRow(6)
+hit   769,59     50x16   MpRow(7)
+hit   528,126   288x28   MpRow(2)
+hit   528,160   288x28   MpRow(3)
+hit   528,194   288x28   MpRow(4)
+hit   528,239   288x32   MpRow(5)
+hit   836,208    17x65   SocialToggle
+hit   771,2      74x14   Changelog
+hit   739,2      26x14   Account
