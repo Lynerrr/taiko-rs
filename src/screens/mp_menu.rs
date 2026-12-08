@@ -95,12 +95,23 @@ impl Screen for MpMenu {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, _frame: &Frame) -> Option<Scene> {
+        let event = state.featured_last_man();
+        let can_join =
+            event.and_then(last_man::Featured::room).is_some() && state.mp_menu.account.is_some();
+        if can_join != state.mp_menu.featured_last_man {
+            let row = state.mp_menu.row();
+            state.mp_menu.featured_last_man = can_join;
+            if state.mp_menu.cursor != 0 {
+                state.mp_menu.select(row);
+            }
+        }
         multiplayer::draw_menu(
             canvas,
             &state.mp_menu,
             &state.cfg.online_server,
             &state.mp_status,
             state.mp_connecting.is_some(),
+            event,
         );
         None
     }
