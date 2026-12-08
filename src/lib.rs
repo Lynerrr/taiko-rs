@@ -209,9 +209,9 @@ use screens::play::{FAIL_RESTART_LINGER, PlayScreen, draw_spectate_all, pause_la
 use screens::preview::Preview;
 use screens::results::{ResultsScreen, results_job, results_title};
 use screens::select::leaderboard::{
-    BOARD_HEAD, BOARD_ROW, BoardLine, BoardShown, COLUMN_TAB_H, ColumnTab, draw_board_section,
-    draw_column_tabs, draw_divider, draw_leaderboard, draw_online_leaderboard, fetch_board,
-    misses_and_age, section_rows,
+    BOARD_HEAD, BOARD_ROW, BoardLine, BoardScope, BoardShown, COLUMN_TAB_H, ColumnTab, ScopeView,
+    draw_board_section, draw_column_tabs, draw_divider, draw_leaderboard, draw_online_leaderboard,
+    draw_scope_menu, fetch_board, misses_and_age, section_rows,
 };
 use screens::select::presets::{draw_preset_deleting, draw_preset_naming, preset_key};
 use screens::select::preview_chrome::{draw_analysis, draw_preview_chrome};
@@ -674,8 +674,8 @@ struct State {
     total_follow: Option<(String, bool, Instant)>,
     /// The song select leaderboard shows the server's scores, not the local ones.
     board_online: bool,
-    /// When on, the map leaderboard shows only scores matching the currently selected mods.
-    board_mod_filter: bool,
+    board_scope: BoardScope,
+    board_scope_open: bool,
     /// The right column's body in the main menu's look shows the preview (its Preview tab), not
     /// the leaderboard. Kept from map to map; on again each time song select is come to.
     column_preview: bool,
@@ -724,7 +724,7 @@ struct State {
     /// The leaderboard's rows scrolled past, for which map and tab (a new one starts at the
     /// top), how far it goes, and where its rows were drawn (for the wheel).
     board_scroll: usize,
-    board_for: (u64, bool, bool, Option<mods::Mods>),
+    board_for: (u64, bool, bool, BoardScope, Option<mods::Mods>),
     board_max: usize,
     board_rect: Option<[f32; 4]>,
     /// Screen units to one of song select's own (it lays itself out in a space of its own
@@ -2578,6 +2578,7 @@ impl State {
         self.stop_audio();
         self.report_smoothness();
         self.column_preview = true;
+        self.board_scope_open = false;
         self.scene = SongSelect::scene();
     }
 
@@ -3135,6 +3136,7 @@ impl State {
         let left = self.main_menu.take();
         // Song select opens on its preview.
         self.column_preview = true;
+        self.board_scope_open = false;
         if !shifts {
             self.menu_shift = None;
             return;
@@ -14028,6 +14030,10 @@ impl State {
         if self.idle.input(at) {
             return;
         }
+        if code == KeyCode::Escape && self.board_scope_open {
+            self.board_scope_open = false;
+            return;
+        }
         if self.top_layer_key(code, repeat, text, at, window) {
             return;
         }
@@ -16867,6 +16873,9 @@ impl State {
         if self.support_shown() && !matches!(hit, Hit::Key(KeyCode::Enter | KeyCode::Escape)) {
             return;
         }
+        if self.board_scope_open && !matches!(hit, Hit::BoardScopeMenu | Hit::BoardScope(_)) {
+            self.board_scope_open = false;
+        }
         // Any click but the chat line itself puts the chat line away.
         if hit != Hit::LobbyChat
             && let Some(s) = self.mp.as_mut()
@@ -17172,10 +17181,16 @@ impl State {
                 self.board_online = online;
                 self.column_preview = false;
             }
-            Hit::BoardModFilter => {
-                self.board_mod_filter = !self.board_mod_filter;
-                self.board_scroll = 0;
+            Hit::BoardScopeMenu => self.board_scope_open = !self.board_scope_open,
+            Hit::BoardScope(k) => {
+                let offered = BoardScope::offered(self.board_online);
+                if let Some(&scope) = offered.get(usize::from(k)) {
+                    self.board_scope = scope;
+                    self.board_scroll = 0;
+                }
+                self.board_scope_open = false;
             }
+            Hit::BoardScopeClose => self.board_scope_open = false,
             Hit::PreviewTab => self.column_preview = true,
             Hit::BoardPage => self.mob.flip_board(),
             Hit::RateOpen

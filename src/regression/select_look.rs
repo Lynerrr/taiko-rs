@@ -4419,3 +4419,107 @@ fn map_hp_is_shown_across_song_select_and_pause_with_mods() {
         c.texts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>()
     );
 }
+
+/// Owner report: the leaderboard's Mods chip vanished once pressed with no mods picked (its
+/// "NM" was too narrow to draw). The board's scope is a dropdown now, there after every pick.
+#[test]
+fn the_board_scope_is_a_dropdown_that_stays_after_picking_mods() {
+    let (mut s, _songs, mut now) = menu_look("select-look-board-scope");
+    let c = on_board(&mut s, &mut now, false);
+    let scope_button = |c: &Canvas| hit_rect(c, |h| *h == Hit::BoardScopeMenu);
+    let button = scope_button(&c).expect("the scope dropdown");
+    assert!(
+        texts_in(&c, button).iter().any(|t| t == "All scores"),
+        "{:?}",
+        texts_in(&c, button)
+    );
+    s.click(Hit::BoardScopeMenu, None);
+    let c = settled(&mut s, &mut now);
+    let picks = |c: &Canvas| {
+        c.hits
+            .iter()
+            .filter(|h| matches!(h.hit, Hit::BoardScope(_)))
+            .count()
+    };
+    assert_eq!(
+        picks(&c),
+        2,
+        "the local board: all scores and the mods, no friends"
+    );
+    assert!(shows(&c, "Mods: NM"));
+    s.click(Hit::BoardScope(1), None);
+    let c = settled(&mut s, &mut now);
+    assert_eq!(picks(&c), 0, "a pick closes the list");
+    let button = scope_button(&c).expect("the dropdown is still there with no mods picked");
+    assert!(
+        texts_in(&c, button).iter().any(|t| t == "Mods: NM"),
+        "{:?}",
+        texts_in(&c, button)
+    );
+    // A click anywhere else closes it without picking.
+    s.click(Hit::BoardScopeMenu, None);
+    assert_eq!(picks(&settled(&mut s, &mut now)), 2);
+    s.click(Hit::BoardScopeClose, None);
+    let c = settled(&mut s, &mut now);
+    assert_eq!(picks(&c), 0);
+    assert!(shows(&c, "Mods: NM"), "closing keeps the scope");
+}
+
+#[test]
+fn the_friends_scope_lists_only_friends_and_the_player_on_the_online_board() {
+    let (mut s, _songs, mut now) = menu_look("select-look-board-friends");
+    settled(&mut s, &mut now);
+    let i = s.select.selected().expect("a map");
+    let hash = loop {
+        if let Some(hash) = s.known_hash_of(i) {
+            break hash;
+        }
+        settled(&mut s, &mut now);
+    };
+    let row = |player: &str, score: u64| online::OnlineScore {
+        player: player.into(),
+        map_hash: hash,
+        score,
+        accuracy: 0.95,
+        rate: 1.0,
+        ..Default::default()
+    };
+    let rows = vec![
+        row("Stranger", 900_000),
+        row("pal", 800_000),
+        row("Me", 700_000),
+    ];
+    s.online_boards
+        .insert((hash, false), (Instant::now(), Ok(rows)));
+    s.cfg.online_user = "me".into();
+    s.mp_menu.account = Some("me".into());
+    s.social.friends = vec![online::Friend {
+        name: "Pal".into(),
+        activity: None,
+    }];
+    let c = on_board(&mut s, &mut now, true);
+    assert!(shows(&c, "Stranger"));
+    s.click(Hit::BoardScopeMenu, None);
+    let c = settled(&mut s, &mut now);
+    assert!(
+        c.hits.iter().any(|h| h.hit == Hit::BoardScope(2)),
+        "online offers friends"
+    );
+    s.click(Hit::BoardScope(2), None);
+    let c = settled(&mut s, &mut now);
+    assert!(!shows(&c, "Stranger"), "not a friend");
+    assert!(
+        shows(&c, "pal") && shows(&c, "Me"),
+        "the friend and the player"
+    );
+    assert_eq!(s.online_leaderboard.len(), 2);
+    s.social.friends.clear();
+    s.cfg.online_user = "nobody".into();
+    s.mp_menu.account = Some("nobody".into());
+    let c = settled(&mut s, &mut now);
+    assert!(shows(&c, "Add friends (F9) to see their scores here"));
+    // The local board has no friends: it lists all its plays.
+    let c = on_board(&mut s, &mut now, false);
+    let button = hit_rect(&c, |h| *h == Hit::BoardScopeMenu).expect("the dropdown");
+    assert!(texts_in(&c, button).iter().any(|t| t == "All scores"));
+}

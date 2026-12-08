@@ -705,11 +705,46 @@ fn draw_split_column(
     // The details of the map before go out within the column.
     let [x, y, w, h] = rect;
     canvas.clip_since(start, x - 2.0, y - 2.0, w + 4.0, h + 4.0);
-    let mod_filter = state.board_mod_filter.then_some(state.cfg.mods);
-    draw_column_tabs(canvas, tabs, tab, state.cfg.mods.relax(), mod_filter);
+    let view = scope_view(state);
+    let button = draw_column_tabs(canvas, tabs, tab, state.cfg.mods.relax(), &view);
     if tab != ColumnTab::Preview {
         draw_board_section_for(state, canvas, space, body);
+        if view.open
+            && let Some(at) = button
+        {
+            draw_scope_menu(canvas, at, state.board_online, &view);
+        }
     }
+}
+
+fn scope_view(state: &State) -> ScopeView {
+    ScopeView {
+        scope: state.board_scope.on(state.board_online),
+        mods: state.cfg.mods,
+        open: state.board_scope_open,
+    }
+}
+
+/// The friends' names and the player's own, which the Friends scope keeps.
+fn friend_names(state: &State) -> Vec<String> {
+    let me = &state.cfg.online_user;
+    state
+        .social
+        .friends
+        .iter()
+        .map(|f| f.name.clone())
+        .chain((!me.is_empty()).then(|| me.clone()))
+        .collect()
+}
+
+/// What an empty board says when its scope left nothing.
+fn scope_note(state: &State, view: &ScopeView, online: bool) -> Option<String> {
+    let logged_in = state
+        .mp_menu
+        .account
+        .as_ref()
+        .is_some_and(|a| !a.is_empty());
+    view.empty_note(online, logged_in, state.social.friends.len())
 }
 
 /// The selected map's leaderboard as the right column's body, `rect` (its tab shown): local or
@@ -721,7 +756,8 @@ fn draw_board_section_for(
     rect: [f32; 4],
 ) {
     let relax = state.cfg.mods.relax();
-    let mod_filter = state.board_mod_filter.then_some(state.cfg.mods);
+    let view = scope_view(state);
+    let mod_filter = view.mod_filter();
     state.online_leaderboard = Vec::new();
     let Some(i) = state.select.selected() else {
         let shown = BoardShown::Note(String::new());
@@ -734,8 +770,9 @@ fn draw_board_section_for(
         draw_board_section(canvas, rect, state.board_online, &shown);
         return;
     };
-    if state.board_for != (hash, state.board_online, relax, mod_filter) {
-        state.board_for = (hash, state.board_online, relax, mod_filter);
+    let board_key = (hash, state.board_online, relax, view.scope, mod_filter);
+    if state.board_for != board_key {
+        state.board_for = board_key;
         state.board_scroll = 0;
     }
     // TJA charts have online boards only on a server with TJA boards.
@@ -771,32 +808,20 @@ fn draw_board_section_for(
                 draw_board_section(canvas, rect, true, &shown);
             }
             Some(Ok(rows)) => {
+                let friends = friend_names(state);
                 let filtered: Vec<&online::OnlineScore> = rows
                     .iter()
-                    .filter(|r| {
-                        crate::screens::select::leaderboard::matches_mod_filter(
-                            &r.mods.concat(),
-                            mod_filter,
-                        )
-                    })
+                    .filter(|r| view.keeps(&r.player, &r.mods.concat(), &friends))
                     .collect();
                 if filtered.is_empty() {
-                    let msg = mod_filter.map_or_else(
-                        || {
-                            tr!(
-                                "No online scores yet - log in (F9) and finish a play",
-                                "オンラインのスコアはまだありません - ログイン (F9) してプレイを終えましょう",
-                                "Онлайн-рекордов пока нет - войдите (F9) и доиграйте карту"
-                            )
-                            .to_string()
-                        },
-                        |m| {
-                            format!(
-                                "No online scores with {} yet",
-                                crate::screens::select::leaderboard::mod_filter_label(m)
-                            )
-                        },
-                    );
+                    let msg = scope_note(state, &view, true).unwrap_or_else(|| {
+                        tr!(
+                            "No online scores yet - log in (F9) and finish a play",
+                            "オンラインのスコアはまだありません - ログイン (F9) してプレイを終えましょう",
+                            "Онлайн-рекордов пока нет - войдите (F9) и доиграйте карту"
+                        )
+                        .to_string()
+                    });
                     draw_board_section(canvas, rect, true, &BoardShown::Note(msg));
                     return;
                 }
@@ -839,17 +864,10 @@ fn draw_board_section_for(
     }
     let all: Vec<&scores::ScoreRow> = scores::top(&state.scores, hash, usize::MAX, relax)
         .into_iter()
-        .filter(|r| crate::screens::select::leaderboard::matches_mod_filter(&r.mods, mod_filter))
+        .filter(|r| view.keeps(&r.player, &r.mods, &[]))
         .collect();
     if all.is_empty() {
-        let shown = if let Some(m) = mod_filter {
-            BoardShown::Note(format!(
-                "No local scores with {} yet",
-                crate::screens::select::leaderboard::mod_filter_label(m)
-            ))
-        } else {
-            BoardShown::NoLocal
-        };
+        let shown = scope_note(state, &view, false).map_or(BoardShown::NoLocal, BoardShown::Note);
         draw_board_section(canvas, rect, false, &shown);
         return;
     }
@@ -1379,22 +1397,20 @@ fn draw_board_page(
     }
     let hash = state.known_hash_of(i)?;
     let relax = state.cfg.mods.relax();
-    let mod_filter = state.board_mod_filter.then_some(state.cfg.mods);
-    if state.board_for != (hash, state.board_online, relax, mod_filter) {
-        state.board_for = (hash, state.board_online, relax, mod_filter);
+    let view = scope_view(state);
+    let mod_filter = view.mod_filter();
+    let board_key = (hash, state.board_online, relax, view.scope, mod_filter);
+    if state.board_for != board_key {
+        state.board_for = board_key;
         state.board_scroll = 0;
     }
     // TJA charts have online boards only on a server with TJA boards.
-    if state.board_online && state.has_online_board(&state.library[i]) {
+    let button = if state.board_online && state.has_online_board(&state.library[i]) {
+        let friends = friend_names(state);
         let board = state.online_board(hash, relax).cloned().map(|res| {
             res.map(|rows| {
                 rows.into_iter()
-                    .filter(|r| {
-                        crate::screens::select::leaderboard::matches_mod_filter(
-                            &r.mods.concat(),
-                            mod_filter,
-                        )
-                    })
+                    .filter(|r| view.keeps(&r.player, &r.mods.concat(), &friends))
                     .collect::<Vec<_>>()
             })
         });
@@ -1404,7 +1420,7 @@ fn draw_board_page(
             .map_or(0, Vec::len);
         state.board_max = total.saturating_sub(fits);
         state.board_scroll = state.board_scroll.min(state.board_max);
-        draw_online_leaderboard(
+        let button = draw_online_leaderboard(
             canvas,
             [x, top],
             pw,
@@ -1413,7 +1429,8 @@ fn draw_board_page(
             fits,
             state.board_scroll,
             relax,
-            mod_filter,
+            &view,
+            scope_note(state, &view, true),
         );
         state.online_leaderboard = match board {
             Some(Ok(rows)) => rows
@@ -1423,12 +1440,11 @@ fn draw_board_page(
                 .collect(),
             _ => Vec::new(),
         };
+        button
     } else {
         let all: Vec<&scores::ScoreRow> = scores::top(&state.scores, hash, usize::MAX, relax)
             .into_iter()
-            .filter(|r| {
-                crate::screens::select::leaderboard::matches_mod_filter(&r.mods, mod_filter)
-            })
+            .filter(|r| view.keeps(&r.player, &r.mods, &[]))
             .collect();
         state.board_max = all.len().saturating_sub(fits);
         state.board_scroll = state.board_scroll.min(state.board_max);
@@ -1448,8 +1464,13 @@ fn draw_board_page(
             state.board_scroll,
             all.len(),
             relax,
-            mod_filter,
-        );
+            &view,
+        )
+    };
+    if view.open
+        && let Some(at) = button
+    {
+        draw_scope_menu(canvas, at, state.board_online, &view);
     }
     Some([x, top + BOARD_HEAD, pw + 18.0, fits as f32 * BOARD_ROW])
 }

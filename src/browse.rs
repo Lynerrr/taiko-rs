@@ -1747,7 +1747,7 @@ fn dropdown(c: &mut Canvas, x: f32, y: f32, title: &str, value: &str, hit: Hit, 
 }
 
 /// A small chevron centred on (`x`, `y`), `r` from its tip to its arms: pointing down, or up.
-fn chevron(c: &mut Canvas, x: f32, y: f32, r: f32, down: bool, color: [f32; 4]) {
+pub(crate) fn chevron(c: &mut Canvas, x: f32, y: f32, r: f32, down: bool, color: [f32; 4]) {
     let dy = if down { -r * 0.25 } else { r * 0.25 };
     for side in [-1.0_f32, 1.0] {
         let angle = side * if down { -0.785 } else { 0.785 };
