@@ -360,7 +360,7 @@ fn a_life_lost_buys_a_grace_in_real_time_before_misses_and_strikes_cost_again() 
     );
     let rate = g.speed.rate_at(0.0);
     assert!(rate > 1.0);
-    g.set_time(1000.0);
+    g.put_at(1000.0);
     g.take_event_hit(1.0);
     assert_eq!((g.hp, g.event_health().unwrap().lives), (0.5, 2));
     assert!((g.event_grace_left_ms() - 2000.0).abs() < 1e-9);
@@ -378,8 +378,12 @@ fn a_life_lost_buys_a_grace_in_real_time_before_misses_and_strikes_cost_again() 
     let before = g.hp;
     g.apply(2, Judge::Miss, 1000.0 + 2000.0 * rate, None);
     assert!(g.hp < before, "a miss once the grace is over");
-    g.set_time(1000.0 + 2500.0 * rate);
+    g.put_at(1000.0 + 2500.0 * rate);
     assert_eq!(g.event_grace_left_ms(), 0.0);
+    let before = g.hp;
+    g.take_event_hit(0.02);
+    assert!((g.hp - (before - 0.02)).abs() < 1e-9);
+    assert_eq!(g.event_health().unwrap().lives, 2);
 }
 
 #[test]

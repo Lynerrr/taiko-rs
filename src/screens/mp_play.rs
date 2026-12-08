@@ -263,6 +263,20 @@ impl Screen for MpPlay {
             game.set_team(team);
         }
         let live = multiplayer::live_from(game);
+        let event_health = game.event_health().map(|health| {
+            let hp = (game.hp() * f64::from(taiko_proto::last_man::FULL_HP)).round() as u16;
+            (hp, health.lives)
+        });
+        let mut life_lost_pulse = 0.0;
+        if let Some(room) = &mut state.mp
+            && let Some(event) = &mut room.last_man
+            && event_health.is_some()
+        {
+            event.tick_visuals(canvas.dt_ms, room.client.id, event_health);
+            if !state.cfg.calm_maps {
+                life_lost_pulse = event.life_lost_pulse(now);
+            }
+        }
         let mp = &state.mp;
         draw_game_area(
             canvas,
@@ -272,6 +286,7 @@ impl Screen for MpPlay {
             &state.hover,
             area_backdrop,
             |c| {
+                last_man::draw_life_loss_pulse(c, life_lost_pulse);
                 game.draw_playfield(c, game.scroll_speed());
             },
         );
@@ -289,22 +304,14 @@ impl Screen for MpPlay {
             let mut finished = false;
             if let Some(room) = &mut state.mp
                 && let Some(event) = &mut room.last_man
-                && let Some(health) = game.event_health()
+                && let Some((_, lives)) = event_health
             {
-                let hp = (game.hp() * f64::from(taiko_proto::last_man::FULL_HP)).round() as u16;
-                event.tick_visuals(canvas.dt_ms, room.client.id, Some((hp, health.lives)));
                 if !hidden.has(hud::Part::Scoreboard) && event.overlay_visible() {
                     game.placed_from(canvas, hud::Part::Scoreboard, [12.0, 276.0], |c| {
-                        last_man::draw_play(
-                            c,
-                            event,
-                            room.client.id,
-                            Some((hp, health.lives)),
-                            now,
-                        );
+                        last_man::draw_play(c, event, room.client.id, event_health, now);
                     });
                 }
-                finished = done || health.lives == 0;
+                finished = done || lives == 0;
                 event.report(game, finished, false);
                 event.flush_report(&room.client, now);
                 if room.last_live.elapsed() >= Duration::from_millis(100) {

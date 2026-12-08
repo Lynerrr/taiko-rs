@@ -1486,6 +1486,8 @@
 "Hit by {name}" = "{name} の攻撃"
 "Hit {name}" = "{name} に攻撃"
 "Last life lost: you're out" = "最後のライフを失った: 脱落"
+"Invulnerable {seconds:.1}s" = "無敵：残り{seconds:.1}秒"
+"After you lose a life: {seconds}s without damage" = "ライフを失うと{seconds}秒間ダメージを受けません"
 "Life lost: {lives} left" = "ライフを失った: 残り {lives}"
 "OUT" = "脱落"
 "R{round} OUT" = "R{round} 脱落"

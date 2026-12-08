@@ -74,15 +74,23 @@ impl Screen for Finale {
             .winner()
             .is_some_and(|winner| Some(winner.id) == local_id);
         let finished = event.snapshot.finished;
+        let lost_last_life = self
+            .frozen
+            .as_ref()
+            .and_then(|play| play.event_health())
+            .is_some_and(|health| health.lives == 0)
+            && event.life_loss_impact(frame.now);
         let elapsed = if finished {
             let since = *self.finished_at.get_or_insert(frame.now);
             frame.now.saturating_duration_since(since)
         } else {
-            if event.snapshot.round > self.round || event.is_eliminated(local_id) {
+            if event.snapshot.round > self.round
+                || (event.is_eliminated(local_id) && !lost_last_life)
+            {
                 return Some(Lobby::scene());
             }
             // The stop can precede the final standings by a broadcast interval.
-            if event.playing != Some(self.round) {
+            if event.playing != Some(self.round) && !lost_last_life {
                 let since = *self.stopped_at.get_or_insert(frame.now);
                 if frame.now.saturating_duration_since(since) >= STOP_GRACE {
                     return Some(Lobby::scene());
@@ -104,6 +112,9 @@ impl Screen for Finale {
                 &state.hover,
                 backdrop,
                 |c| {
+                    if !state.cfg.calm_maps {
+                        last_man::draw_life_loss_pulse(c, event.life_lost_pulse(frame.now));
+                    }
                     play.draw_playfield(c, scroll_speed);
                 },
             );
@@ -122,7 +133,9 @@ impl Screen for Finale {
             c.height,
             rgba(style::GROUND, 0.4 + 0.48 * progress),
         );
-        let title = if !finished {
+        let title = if !finished && lost_last_life {
+            tr!("Last life lost: you're out").into()
+        } else if !finished {
             tr!("Waiting for round results").into()
         } else if winner {
             tr!("LAST ONE STANDING").into()

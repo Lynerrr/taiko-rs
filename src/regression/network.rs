@@ -5973,6 +5973,10 @@ fn start_last_man(
     rules: taiko_proto::last_man::RoundRules,
 ) {
     prepare_last_man(s, now, room, rules, None);
+    start_prepared_last_man(s, now, room);
+}
+
+fn start_prepared_last_man(s: &mut State, now: &mut Instant, room: &FakeRoom) {
     room.send(&ServerMsg::LastManStart {
         round: 6,
         at: room.clock() + 150.0,
@@ -6253,6 +6257,87 @@ fn the_last_man_hit_drains_hp_and_a_miss_spends_a_life_without_restarting() {
     assert!(pump(&mut s, &mut now, &room, |msg| matches!(
         msg, ClientMsg::LastManReport(report) if report.received == 1 && report.losses == 1
     )));
+}
+
+#[test]
+fn the_last_man_life_loss_pulses_twice_and_shows_the_respawn_grace() {
+    let songs = Songs::new("last-man-grace", &[maps::stream()]);
+    let mut cfg = harness::config();
+    cfg.animations = true;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(1_800);
+    rules.grace_ms = 2_400;
+    prepare_last_man(&mut s, &mut now, &room, rules, None);
+    assert!(shows(
+        &frame(&mut s, now),
+        "After you lose a life: 2.4s without damage"
+    ));
+    start_prepared_last_man(&mut s, &mut now, &room);
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 2_000,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.event_grace_left_ms() > 0.0)
+    }));
+    let pulse = |canvas: &Canvas| {
+        let rgb = rgba(0xff3055, 1.0);
+        canvas.shapes.iter().any(|shape| {
+            shape.fill[..3] == rgb[..3] && shape.fill[3] > 0.04 && shape.half[1] > 200.0
+        })
+    };
+    let lost = now;
+    let at = |ms| lost + Duration::from_millis(ms);
+    let first = frame(&mut s, at(150));
+    assert!(pulse(&first));
+    assert!(shows(&first, "Life lost: 2 left"));
+    assert!(shows(&first, "Invulnerable "));
+    assert!(!pulse(&frame(&mut s, at(320))));
+    assert!(pulse(&frame(&mut s, at(450))));
+    s.cfg.calm_maps = true;
+    let calm = frame(&mut s, at(480));
+    assert!(!pulse(&calm));
+    assert!(shows(&calm, "Invulnerable "));
+    s.cfg.calm_maps = false;
+    assert!(!pulse(&frame(&mut s, at(660))));
+    assert!(!shows(&frame(&mut s, at(2_500)), "Invulnerable "));
+}
+
+#[test]
+fn the_last_life_pulses_before_the_last_man_returns_an_eliminated_player_to_the_lobby() {
+    let songs = Songs::new("last-man-final-life", &[maps::stream()]);
+    let mut cfg = harness::config();
+    cfg.animations = true;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(4_000);
+    rules.lives = 1;
+    start_last_man(&mut s, &mut now, &room, rules);
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 5_000,
+        sequence: 1,
+    });
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).is_eliminated(Some(2))));
+    assert_eq!(scene_name(&s), "LastManFinale");
+    let impact = frame(&mut s, now + Duration::from_millis(150));
+    assert!(shows(&impact, "Last life lost: you're out"));
+    assert!(impact.shapes.iter().any(|shape| {
+        shape.fill[..3] == rgba(0xff3055, 1.0)[..3] && shape.fill[3] > 0.04 && shape.half[1] > 200.0
+    }));
+    frame(&mut s, now + Duration::from_millis(700));
+    assert_eq!(scene_name(&s), "Lobby");
 }
 
 fn finish_last_man_ceremony(s: &mut State, now: &mut Instant) {

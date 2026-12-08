@@ -19,6 +19,7 @@ const REJOIN_FOR: Duration = Duration::from_secs(30);
 const REJOIN_RETRY: Duration = Duration::from_secs(2);
 const HIT_TIME: Duration = Duration::from_millis(1100);
 const LIFE_LOST_TIME: Duration = Duration::from_millis(2200);
+const LIFE_LOST_PULSE: Duration = Duration::from_millis(640);
 const GHOST_INTRO_TIME: Duration = Duration::from_millis(3500);
 
 const RED: u32 = 0xff5575;
@@ -677,6 +678,7 @@ impl Session {
         &mut self,
         round: u8,
         map: net::MapInfo,
+        lives: u8,
         next_map: Option<net::MapInfo>,
         library: &[crate::library::Entry],
     ) {
@@ -690,7 +692,7 @@ impl Session {
         self.sequence = 0;
         self.loading_hits.clear();
         self.hit = None;
-        self.lives_seen = None;
+        self.lives_seen = Some(lives);
         self.life_lost = None;
     }
 
@@ -778,10 +780,7 @@ impl Session {
         local_health: Option<(u16, u8)>,
     ) {
         if let Some((_, lives)) = local_health {
-            if self.lives_seen.is_some_and(|seen| lives < seen) {
-                self.life_lost = Some(render::frame_now());
-            }
-            self.lives_seen = Some(lives);
+            self.observe_lives(lives);
         }
         let animate = render::animations();
         let fast = 1.0 - (-dt_ms / 60.0).exp();
@@ -805,6 +804,13 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn observe_lives(&mut self, lives: u8) {
+        if self.lives_seen.is_some_and(|seen| lives < seen) {
+            self.life_lost = Some(render::frame_now());
+        }
+        self.lives_seen = Some(lives);
     }
 
     fn smoothed_hp(&self, id: u32, raw_hp: u16) -> (f32, f32) {
@@ -879,6 +885,23 @@ impl Session {
         let at = self.life_lost?;
         let (_, lives) = local_health?;
         (now.saturating_duration_since(at) < LIFE_LOST_TIME).then_some(lives)
+    }
+
+    pub(crate) fn life_lost_pulse(&self, now: Instant) -> f32 {
+        let Some(at) = self.life_lost.filter(|_| render::animations()) else {
+            return 0.0;
+        };
+        let progress =
+            now.saturating_duration_since(at).as_secs_f32() / LIFE_LOST_PULSE.as_secs_f32();
+        if progress >= 1.0 {
+            return 0.0;
+        }
+        (2.0 * std::f32::consts::PI * progress).sin().powi(2) * (1.0 - progress) * 0.24
+    }
+
+    pub(crate) fn life_loss_impact(&self, now: Instant) -> bool {
+        self.life_lost
+            .is_some_and(|at| now.saturating_duration_since(at) < LIFE_LOST_PULSE)
     }
 
     fn cue(&self, now: Instant) -> Option<&HitCue> {
@@ -1012,7 +1035,7 @@ impl State {
         {
             return;
         }
-        event.prepare(round, map.clone(), next_map, &self.library);
+        event.prepare(round, map.clone(), rules.lives, next_map, &self.library);
         event.snapshot.twist = twist;
         self.prepare_room_map(map, Some((round, rules)));
     }
@@ -1157,6 +1180,9 @@ impl State {
                     .filter(|game| game.event_health().is_some())
                 {
                     game.take_event_hit(fraction(amount));
+                    if let Some(health) = game.event_health() {
+                        event.observe_lives(health.lives);
+                    }
                 } else if self.scene.screen_is::<MpWait>() {
                     event.loading_hits.push(amount);
                 }
@@ -1364,6 +1390,12 @@ fn draw_hit_cue(c: &mut Canvas, snapshot: &Snapshot, hit: &HitCue, [x, y, w]: [f
         rgba(ink, 0.98),
         &Canvas::fit(7.0, (w - amount_w - 6.0).max(16.0), &text),
     );
+}
+
+pub(crate) fn draw_life_loss_pulse(c: &mut Canvas, alpha: f32) {
+    if alpha > 0.0 {
+        c.rect(0.0, 0.0, c.width, c.height, rgba(0xff3055, alpha));
+    }
 }
 
 /// The callout for a life just lost, in place of the header while `LIFE_LOST_TIME` lasts.
@@ -1773,7 +1805,8 @@ pub(crate) fn draw_waiting(
     let snapshot = &event.snapshot;
     let (alive, total) = alive_count(snapshot);
     let card_w = (c.width - 48.0).clamp(280.0, 420.0);
-    let card_h = 200.0;
+    let grace_ms = rules.map_or(0, |rules| rules.grace_ms);
+    let card_h = if grace_ms == 0 { 200.0 } else { 214.0 };
     let card_x = (c.width - card_w) / 2.0;
     let card_y = 50.0 + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
 
@@ -1917,6 +1950,23 @@ pub(crate) fn draw_waiting(
                 card_w - 28.0,
                 &tr!("Every {step} combo strikes the player above you"; step),
             ),
+        );
+    }
+
+    if grace_ms > 0 {
+        let seconds = f64::from(grace_ms) / 1000.0;
+        let seconds = if grace_ms.is_multiple_of(1000) {
+            format!("{seconds:.0}")
+        } else {
+            format!("{seconds:.3}").trim_end_matches('0').to_owned()
+        };
+        let text = tr!("After you lose a life: {seconds}s without damage"; seconds);
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 13.0,
+            7.0,
+            rgba(0x78daff, 1.0),
+            &Canvas::fit(7.0, card_w - 28.0, &text),
         );
     }
 
