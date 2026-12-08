@@ -921,7 +921,7 @@ pub type Said = [String; 3];
 /// The side of `text` for the language the game is in.
 pub fn said(text: &Said) -> &str {
     match crate::lang::current() {
-        crate::lang::Lang::En | crate::lang::Lang::ZhCn => &text[0],
+        crate::lang::Lang::En | crate::lang::Lang::ZhCn | crate::lang::Lang::El => &text[0],
         crate::lang::Lang::Ja => &text[1],
         crate::lang::Lang::Ru => &text[2],
     }

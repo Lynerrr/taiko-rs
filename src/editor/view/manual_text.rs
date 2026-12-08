@@ -29,7 +29,7 @@ pub fn chapters() -> &'static [Chapter] {
     match lang::current() {
         Lang::Ru => &RU,
         Lang::ZhCn => ZH.get_or_init(chinese_chapters),
-        Lang::En | Lang::Ja => &EN,
+        Lang::En | Lang::Ja | Lang::El => &EN,
     }
 }
 
