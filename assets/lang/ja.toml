@@ -1488,3 +1488,6 @@
 "Hit {name}" = "{name} に攻撃"
 "Last life lost: you're out" = "最後のライフを失った: 脱落"
 "Life lost: {lives} left" = "ライフを失った: 残り {lives}"
+"OUT" = "脱落"
+"R{round} OUT" = "R{round} 脱落"
+"STRIKE" = "攻撃"

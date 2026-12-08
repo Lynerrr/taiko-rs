@@ -1488,3 +1488,6 @@
 "Hit {name}" = "Удар по {name}"
 "Last life lost: you're out" = "Последняя жизнь потеряна: вы выбыли"
 "Life lost: {lives} left" = "Жизнь потеряна: осталось {lives}"
+"OUT" = "ВЫБЫЛ"
+"R{round} OUT" = "Р{round} ВЫБЫЛ"
+"STRIKE" = "УДАР"

@@ -2337,6 +2337,80 @@ fn draw_player_grid(
     }
 }
 
+/// A row of the final standings: the rank, the name and stat columns that keep their place
+/// row to row, as many as the column's width holds (lives or the round out, then HP, then
+/// accuracy).
+fn draw_standing_text(
+    c: &mut Canvas,
+    row: &Standing,
+    rank: usize,
+    [x, y, width, height]: [f32; 4],
+    own: bool,
+    (hp, lives): (u16, u8),
+    out: bool,
+) {
+    let size = (height - 9.0).clamp(6.0, 7.5);
+    let text_y = if out {
+        y + (height - size) / 2.0
+    } else {
+        y + 2.5
+    };
+    let (ink, stat_ink) = if own {
+        (LOCAL_NAME, LOCAL_NAME)
+    } else if out {
+        (0x7f849c, RED)
+    } else {
+        (0xf1f1fa, 0xc8d2e8)
+    };
+    let state = match row.eliminated {
+        Some(round) => format!("R{round}"),
+        None => format!("{lives}L"),
+    };
+    let health = if out {
+        tr!("OUT").to_string()
+    } else {
+        format!("{:.0}%", fraction(hp) * 100.0)
+    };
+    let accuracy = format!("{:.1}%", fraction(row.accuracy) * 100.0);
+    let gap = 6.0;
+    let mut columns = vec![(state, Canvas::text_width(size, "R10"))];
+    if width >= 150.0 {
+        columns.push((health, Canvas::text_width(size, "100%")));
+    }
+    if width >= 215.0 {
+        columns.push((accuracy, Canvas::text_width(size, "100.0%")));
+    }
+    let mut right = x + width - 5.0;
+    for (text, column_w) in columns.iter().rev() {
+        c.text_right(right, text_y, size, rgba(stat_ink, 0.95), text);
+        right -= column_w + gap;
+    }
+
+    let rank_w = Canvas::text_width(size, "30.");
+    let left = x + 6.0;
+    let marker_w = if own {
+        c.text(left, text_y, size, rgba(LOCAL_NAME, 1.0), ">");
+        Canvas::text_width(size, "> ")
+    } else {
+        0.0
+    };
+    c.text_right(
+        left + marker_w + rank_w,
+        text_y,
+        size,
+        rgba(ink, 0.8),
+        &format!("{rank}."),
+    );
+    let name_x = left + marker_w + rank_w + 4.0;
+    c.text(
+        name_x,
+        text_y,
+        size,
+        rgba(ink, 1.0),
+        &Canvas::fit(size, (right + gap - name_x - 4.0).max(12.0), &row.name),
+    );
+}
+
 fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
     let total = lives.clamp(3, 5);
     let step = size + 2.0;
@@ -2434,11 +2508,15 @@ fn draw_lobby_row(
         );
     }
 
+    if let Some(rank) = rank {
+        draw_standing_text(c, row, rank, [rx, y, width, height], own, (hp, lives), out);
+        if !out {
+            draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
+        }
+        return;
+    }
     let marker = if own { "> " } else { "" };
-    let label = match rank {
-        Some(rank) => format!("{marker}{rank}. {}", row.name),
-        None => format!("{marker}{}", row.name),
-    };
+    let label = format!("{marker}{}", row.name);
     let name_ink = if own {
         LOCAL_NAME
     } else if out {
@@ -2471,20 +2549,14 @@ fn draw_lobby_row(
         name_x = rx + 18.0;
     }
 
-    let detail = match (rank, row.eliminated) {
-        (Some(_), Some(round)) => format!("R{round} OUT  {:.1}%", fraction(row.accuracy) * 100.0),
-        (Some(_), None) => format!(
-            "{lives}L  {:.0}% HP  {:.1}%",
-            fraction(hp) * 100.0,
-            fraction(row.accuracy) * 100.0
-        ),
-        (_, Some(round)) => format!("R{round} OUT"),
-        (_, _) if out => "OUT".into(),
-        _ if hover => "STRIKE".into(),
-        _ => format!("{:.0}%", fraction(hp) * 100.0),
+    let detail = match row.eliminated {
+        Some(round) => tr!("R{round} OUT"; round),
+        None if out => tr!("OUT").to_string(),
+        None if hover => tr!("STRIKE").to_string(),
+        None => format!("{:.0}%", fraction(hp) * 100.0),
     };
 
-    let show_hearts = !out && rank.is_none() && !hover && width >= 120.0;
+    let show_hearts = !out && !hover && width >= 120.0;
     let hearts_w = if show_hearts { 28.0 } else { 0.0 };
     let detail_w = Canvas::text_width(size, &detail).min(width * 0.55);
 
@@ -2531,45 +2603,56 @@ fn draw_lobby_row(
     );
 
     if !out {
-        let bar_y = y + height - 5.0;
-        let bar_h = 3.0;
-        let bar_w = width - 10.0;
+        draw_row_bar(c, event, row.id, hp, [rx, y, width, height], flash);
+    }
+}
+
+fn draw_row_bar(
+    c: &mut Canvas,
+    event: &Session,
+    id: u32,
+    hp: u16,
+    [rx, y, width, height]: [f32; 4],
+    flash: bool,
+) {
+    let bar_y = y + height - 5.0;
+    let bar_h = 3.0;
+    let bar_w = width - 10.0;
+    c.round_rect(
+        [rx + 5.0, bar_y],
+        [bar_w, bar_h],
+        1.5,
+        rgba(0x2a2e42, 0.9),
+        rgba(0, 0.0),
+        0.0,
+    );
+    let (cur, trail) = event.smoothed_hp(id, hp);
+    if trail > cur + 0.005 {
         c.round_rect(
             [rx + 5.0, bar_y],
-            [bar_w, bar_h],
+            [bar_w * trail.clamp(0.0, 1.0), bar_h],
             1.5,
-            rgba(0x2a2e42, 0.9),
+            rgba(RED, 0.8),
             rgba(0, 0.0),
             0.0,
         );
-        let (cur, trail) = event.smoothed_hp(row.id, hp);
-        if trail > cur + 0.005 {
-            c.round_rect(
-                [rx + 5.0, bar_y],
-                [bar_w * trail.clamp(0.0, 1.0), bar_h],
-                1.5,
-                rgba(RED, 0.8),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
-        let bar_col = if flash {
-            RED
-        } else if cur < 0.25 {
-            AMBER
-        } else {
-            GREEN
-        };
-        if cur > 0.0 {
-            c.round_rect(
-                [rx + 5.0, bar_y],
-                [bar_w * cur.clamp(0.0, 1.0), bar_h],
-                1.5,
-                rgba(bar_col, 1.0),
-                rgba(0, 0.0),
-                0.0,
-            );
-        }
+    }
+    let bar_col = if flash {
+        RED
+    } else if cur < 0.25 {
+        AMBER
+    } else {
+        GREEN
+    };
+    if cur > 0.0 {
+        c.round_rect(
+            [rx + 5.0, bar_y],
+            [bar_w * cur.clamp(0.0, 1.0), bar_h],
+            1.5,
+            rgba(bar_col, 1.0),
+            rgba(0, 0.0),
+            0.0,
+        );
     }
 }
 

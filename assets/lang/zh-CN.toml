@@ -3253,3 +3253,6 @@
 "Hit {name}" = "攻击 {name}"
 "Last life lost: you're out" = "失去最后一条命: 你出局了"
 "Life lost: {lives} left" = "失去一条命: 剩余 {lives}"
+"OUT" = "出局"
+"R{round} OUT" = "R{round} 出局"
+"STRIKE" = "攻击"
