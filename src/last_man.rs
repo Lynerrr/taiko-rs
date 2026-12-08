@@ -849,21 +849,27 @@ impl State {
     }
 
     pub(crate) fn last_man_start(&mut self, round: u8, at: f64) {
-        if let Some(room) = &mut self.mp
-            && let Some(wait) = self.scene.screen_mut::<MpWait>()
-            && wait.event_round() == Some(round)
-        {
-            wait.start = Some(room.client.local_instant(at));
-            if let Some(map) = room
-                .last_man
-                .as_mut()
-                .and_then(|event| event.next_map.clone())
-                && map.set_id.is_some()
-                && crate::library::find_map(&self.library, &map).is_none()
-                && crate::download::map_download(&self.downloads, &map).is_none()
-            {
-                self.fetch_map(map);
-            }
+        let Some(room) = &self.mp else { return };
+        let Some(wait) = self.scene.screen_mut::<MpWait>() else {
+            return;
+        };
+        if wait.event_round() != Some(round) || wait.start.is_some() {
+            return;
+        }
+        wait.start = Some(room.client.local_instant(at));
+        let prefetch = room
+            .last_man
+            .as_ref()
+            .and_then(|event| event.next_map.as_ref())
+            .filter(|map| {
+                map.set_id.is_some()
+                    && crate::library::find_map(&self.library, map).is_none()
+                    && crate::download::map_download(&self.downloads, map).is_none()
+            })
+            .cloned();
+        self.call_player_back(crate::audio::Sfx::MatchStart);
+        if let Some(map) = prefetch {
+            self.fetch_map(map);
         }
     }
 
@@ -1568,8 +1574,9 @@ pub(crate) fn draw_waiting(
     style::rule(c, card_x + 14.0, card_y + 38.0, card_w - 28.0);
 
     // Countdown or loading status.
+    let start = start.filter(|&at| at > now);
     let (big, size, col, split) = match start {
-        Some(at) if at > now => {
+        Some(at) => {
             let rem = (at - now).as_secs_f64();
             let secs = rem.ceil() as u32;
             let frac = rem.fract() as f32;
@@ -1580,12 +1587,6 @@ pub(crate) fn draw_waiting(
             };
             (format!("{secs}"), 46.0 + pop * 2.0, OPEN_COLOUR, pop * 1.2)
         }
-        Some(_) => (
-            "GO".into(),
-            48.0,
-            GREEN,
-            if render::animations() { 2.0 } else { 0.0 },
-        ),
         None if loaded => (
             tr!("waiting for players...").into(),
             12.0,

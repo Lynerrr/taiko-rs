@@ -13573,7 +13573,9 @@ impl State {
                     })
                     .unwrap_or(host);
                 self.stop_audio();
-                self.call_player_back(audio::Sfx::MatchStart);
+                if event.is_none() {
+                    self.call_player_back(audio::Sfx::MatchStart);
+                }
                 self.picking_lobby_map = false;
                 self.preview.show_background_for(&self.library[i]);
                 // The host's speed mods, and our own others; in Defense, or when the

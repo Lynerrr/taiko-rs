@@ -6051,6 +6051,58 @@ fn the_last_man_previews_round_one_then_shows_the_next_chart_and_its_download() 
 }
 
 #[test]
+fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
+    for lead in [5_u32, 3] {
+        let songs = Songs::new("last-man-countdown", &[maps::basics()]);
+        let mut s = state_with(harness::config(), songs.entries());
+        s.focused = false;
+        s.cfg.lobby_alerts = true;
+        let mut now = Instant::now();
+        ready(&mut s, &mut now);
+        let room = FakeRoom::new();
+        prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+        assert!(!s.want_attention, "loading is silent");
+        let at = room.clock() + f64::from(lead) * 1000.0;
+        room.send(&ServerMsg::LastManStart { round: 5, at });
+        room.send(&ServerMsg::LastManStart { round: 6, at });
+        let start_time = |s: &State| {
+            s.scene
+                .screen_as::<screens::mp_wait::MpWait>()
+                .and_then(|wait| wait.start)
+        };
+        assert!(wait_for(&mut s, &mut now, |s| start_time(s).is_some()));
+        assert!(
+            std::mem::take(&mut s.want_attention),
+            "the match-start alert fired"
+        );
+        let start = start_time(&s).unwrap();
+        room.send(&ServerMsg::LastManStart {
+            round: 6,
+            at: at + 1000.0,
+        });
+        for seconds in (1..=lead).rev() {
+            let tick = start - Duration::from_millis(u64::from(seconds) * 1000 - 250);
+            let countdown = frame(&mut s, tick);
+            assert!(
+                countdown
+                    .texts
+                    .iter()
+                    .any(|(_, text)| text == &seconds.to_string())
+            );
+            assert_eq!(scene_name(&s), "MpWait");
+            #[cfg(target_os = "linux")]
+            if lead == 5 && seconds == 5 {
+                assert_snapshot("last-man-countdown", &screen(&countdown, &["fps"]));
+            }
+        }
+        assert_eq!(start_time(&s), Some(start));
+        assert!(!s.want_attention, "duplicate start is silent");
+        frame(&mut s, start);
+        assert_eq!(scene_name(&s), "MpPlay");
+    }
+}
+
+#[test]
 fn the_last_man_prefetches_the_next_chart_when_the_current_round_starts() {
     let songs = Songs::new("last-man-prefetch", &[maps::basics()]);
     let mut s = state_with(harness::config(), songs.entries());
