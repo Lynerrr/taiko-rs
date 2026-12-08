@@ -75,9 +75,9 @@ impl Screen for Finale {
             .as_ref()
             .and_then(|r| r.last_man.as_ref().map(|e| (r, e)))?;
         let local_id = room.client.id;
-        let winner = event
-            .winner()
-            .is_some_and(|winner| Some(winner.id) == local_id);
+        let winners = event.winners();
+        let winner = local_id.is_some_and(|id| winners.contains(&id));
+        let shared = winners.len() > 1;
         let finished = event.snapshot.finished;
         let lost_last_life = self
             .frozen
@@ -142,6 +142,8 @@ impl Screen for Finale {
             tr!("Last life lost: you're out").into()
         } else if !finished {
             tr!("Waiting for round results").into()
+        } else if shared {
+            tr!("Shared win").into()
         } else if winner {
             tr!("LAST ONE STANDING").into()
         } else if event.snapshot.players.len() == 1 {
@@ -157,16 +159,16 @@ impl Screen for Finale {
         };
         let w = (c.width - 64.0).min(520.0);
         style::modal_frame(c, [(c.width - w) / 2.0, 170.0, w, 116.0], OPEN_COLOUR);
-        if winner {
+        if winner || shared {
             last_man::draw_crown(c, [c.width / 2.0, 200.0], 36.0);
         }
         let size = Canvas::fit_size(22.0, 12.0, w - 32.0, &title);
         c.text_centered(
             c.width / 2.0,
-            if winner { 231.0 } else { 216.0 },
+            if winner || shared { 231.0 } else { 216.0 },
             size,
             rgba(
-                if winner {
+                if winner || shared {
                     OPEN_COLOUR
                 } else {
                     style::ink::PRIMARY
@@ -175,6 +177,23 @@ impl Screen for Finale {
             ),
             &Canvas::fit(size, w - 32.0, &title),
         );
+        if shared {
+            let names = event
+                .snapshot
+                .players
+                .iter()
+                .filter(|p| winners.contains(&p.id))
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            c.text_centered(
+                c.width / 2.0,
+                260.0,
+                9.0,
+                rgba(OPEN_COLOUR, 1.0),
+                &Canvas::fit(9.0, w - 32.0, &names),
+            );
+        }
         None
     }
 }
@@ -236,13 +255,16 @@ impl Screen for Ceremony {
         let elapsed = frame
             .now
             .saturating_duration_since(*self.since.get_or_insert(frame.now));
-        if event.winner().is_some() && render::animations() {
+        let winners = event.winners();
+        if !winners.is_empty() && render::animations() {
             draw_celebration(c, elapsed);
         }
 
         let title = match roster.len() {
             0 => tr!("Event complete"),
             1 => tr!("Solo run complete"),
+            _ if winners.len() > 1 => tr!("Shared win"),
+            _ if winners.is_empty() => tr!("No winner"),
             _ => tr!("Final standings"),
         };
         c.text_centered(cx, 55.0, 9.0, rgba(OPEN_COLOUR, 1.0), tr!("The Last Man"));
@@ -286,7 +308,13 @@ impl Screen for Ceremony {
             c.button_row(434.0, &sections);
             return None;
         }
-        last_man::draw_podium(c, roster, local_id, [x, 116.0, w, 102.0]);
+        last_man::draw_podium(
+            c,
+            &event.final_roster(),
+            winners,
+            local_id,
+            [x, 116.0, w, 102.0],
+        );
 
         style::panel(c, x, 234.0, w, 72.0);
         let heading = match event.placement(local_id) {

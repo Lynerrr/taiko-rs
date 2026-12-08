@@ -774,17 +774,40 @@ impl Session {
     }
 
     pub(crate) fn placement(&self, id: Option<u32>) -> Option<(usize, &Standing)> {
-        self.snapshot
-            .players
+        let players = &self.snapshot.players;
+        let (index, player) = players
             .iter()
             .enumerate()
-            .find(|(_, player)| Some(player.id) == id)
-            .map(|(index, player)| (index + 1, player))
+            .find(|(_, player)| Some(player.id) == id)?;
+        let winners = self.winners();
+        let rank = if winners.is_empty() {
+            index + 1
+        } else if winners.contains(&player.id) {
+            1
+        } else {
+            players.iter().filter(|p| winners.contains(&p.id)).count()
+                + players[..index]
+                    .iter()
+                    .filter(|p| !winners.contains(&p.id))
+                    .count()
+                + 1
+        };
+        Some((rank, player))
     }
 
-    pub(crate) fn winner(&self) -> Option<&Standing> {
-        (self.snapshot.finished && self.snapshot.players.len() > 1)
-            .then(|| &self.snapshot.players[0])
+    pub(crate) fn winners(&self) -> &[u32] {
+        if self.snapshot.finished {
+            &self.snapshot.winners
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn final_roster(&self) -> Vec<&Standing> {
+        let winners = self.winners();
+        let mut roster: Vec<_> = self.snapshot.players.iter().collect();
+        roster.sort_by_key(|p| !winners.contains(&p.id));
+        roster
     }
 
     pub(crate) fn is_eliminated(&self, id: Option<u32>) -> bool {
@@ -2738,7 +2761,9 @@ fn draw_board(
     style::panel(c, x, y, width, height);
 
     // Hero header.
-    let title = if snapshot.finished {
+    let title = if event.winners().len() > 1 {
+        tr!("Shared win").to_string()
+    } else if snapshot.finished {
         tr!("Final standings").to_string()
     } else {
         "The Last Man".to_string()
@@ -2902,21 +2927,23 @@ fn draw_board(
     // Final standings podium for Top-3 + remaining rows below.
     if snapshot.finished && !snapshot.players.is_empty() && avail_h >= 120.0 {
         let podium_h = (avail_h * 0.42).clamp(78.0, 102.0);
-        draw_podium(
+        let roster = event.final_roster();
+        let on_podium = draw_podium(
             c,
-            &snapshot.players,
+            &roster,
+            event.winners(),
             local_id,
             [x + 10.0, content_y, width - 20.0, podium_h],
         );
-        let rest = &snapshot.players[snapshot.players.len().min(3)..];
+        let rest = &roster[on_podium..];
         if !rest.is_empty() {
             let list_y = content_y + podium_h + 6.0;
             let list_h = (y + height - list_y - 8.0).max(20.0);
             draw_player_grid(
                 c,
                 event,
-                rest,
-                3,
+                rest.iter().copied(),
+                on_podium,
                 [x + 8.0, list_y, width - 16.0, list_h],
                 local_id,
                 local_health,
@@ -2932,7 +2959,7 @@ fn draw_board(
     draw_player_grid(
         c,
         event,
-        &snapshot.players,
+        snapshot.players.iter(),
         0,
         [x + 8.0, content_y, width - 16.0, avail_h],
         local_id,
@@ -2946,35 +2973,74 @@ fn draw_board(
 
 pub(crate) fn draw_podium(
     c: &mut Canvas,
-    players: &[Standing],
+    players: &[&Standing],
+    winners: &[u32],
     local_id: Option<u32>,
     [x, y, w, h]: [f32; 4],
-) {
+) -> usize {
+    let winner_count = players
+        .iter()
+        .take_while(|p| winners.contains(&p.id))
+        .count();
+    if winner_count > 3 {
+        let columns = winner_count.div_ceil((h / 14.0).max(1.0) as usize);
+        let rows = winner_count.div_ceil(columns);
+        let width = w / columns as f32;
+        let height = (h / rows as f32).min(22.0);
+        for (i, p) in players[..winner_count].iter().enumerate() {
+            let left = x + (i / rows) as f32 * width;
+            let top = y + (i % rows) as f32 * height;
+            style::panel(c, left + 2.0, top, width - 4.0, height - 2.0);
+            draw_crown(c, [left + 11.0, top + (height - 2.0) / 2.0], 10.0);
+            let own = local_id == Some(p.id);
+            let marker = if own { "> " } else { "" };
+            let label = format!("{marker}1. {}", p.name);
+            c.text(
+                left + 20.0,
+                top + (height - 9.0) / 2.0,
+                7.0,
+                rgba(if own { LOCAL_NAME } else { OPEN_COLOUR }, 1.0),
+                &Canvas::fit(7.0, width - 26.0, &label),
+            );
+        }
+        return winner_count;
+    }
+
     // Visual order: 2nd (left), 1st (center, taller), 3rd (right).
-    let slots: [(usize, f32, u32, &str); 3] = [
-        (1, 12.0, SILVER, "#2"),
-        (0, 0.0, OPEN_COLOUR, "#1"),
-        (2, 18.0, BRONZE, "#3"),
+    let slots = [
+        (1, 12.0, SILVER),
+        (
+            0,
+            0.0,
+            if winners.is_empty() {
+                SILVER
+            } else {
+                OPEN_COLOUR
+            },
+        ),
+        (2, 18.0, BRONZE),
     ];
     let present: Vec<_> = slots
         .into_iter()
-        .filter(|(idx, _, _, _)| *idx < players.len())
+        .filter(|(idx, _, _)| *idx < players.len())
         .collect();
     let count = present.len();
     if count == 0 {
-        return;
+        return 0;
     }
     let gap = 8.0;
     let card_w = ((w - gap * (count - 1) as f32) / count as f32).max(60.0);
 
-    for (slot_i, (rank_idx, top_drop, col, _)) in present.into_iter().enumerate() {
-        let row = &players[rank_idx];
+    for (slot_i, (rank_idx, top_drop, col)) in present.into_iter().enumerate() {
+        let row = players[rank_idx];
         let own = Some(row.id) == local_id;
+        let winner = winners.contains(&row.id);
+        let top_drop = if winner { 0.0 } else { top_drop };
+        let col = if winner { OPEN_COLOUR } else { col };
         let cx = x + slot_i as f32 * (card_w + gap);
         let cy = y + top_drop;
         let ch = (h - top_drop).max(48.0);
-        let rank = rank_idx + 1;
-        let winner = rank == 1 && players.len() > 1;
+        let rank = if winner { 1 } else { rank_idx + 1 };
 
         let fill = if winner {
             0x241f18
@@ -3058,13 +3124,14 @@ pub(crate) fn draw_podium(
             draw_hearts(c, cx + card_w / 2.0 - 15.0, cy + ch - 14.0, row.lives, 8.0);
         }
     }
+    count
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_player_grid(
+fn draw_player_grid<'a>(
     c: &mut Canvas,
     event: &Session,
-    players: &[Standing],
+    players: impl ExactSizeIterator<Item = &'a Standing>,
     rank_offset: usize,
     [x, y, width, height]: [f32; 4],
     local_id: Option<u32>,
@@ -3086,7 +3153,7 @@ fn draw_player_grid(
     let row_height = ((height) / per_column as f32).min(24.0);
     let cue = event.cue(now);
 
-    for (index, row) in players.iter().take(rows).enumerate() {
+    for (index, row) in players.take(rows).enumerate() {
         let col = index / per_column;
         let left = x + (col_width + col_gap) * col as f32;
         let top = y + row_height * (index % per_column) as f32;

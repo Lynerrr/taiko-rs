@@ -5850,6 +5850,7 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
         rounds: 10,
         started: true,
         finished,
+        winners: if finished { vec![1] } else { Vec::new() },
         players: players
             .into_iter()
             .enumerate()
@@ -6415,6 +6416,7 @@ fn the_last_man_freezes_the_chart_and_shows_the_winner_stats_and_medals() {
     assert!(chart_time >= before);
     let mut standings = last_man_snapshot(true);
     standings.players.swap(0, 1);
+    standings.winners = vec![2];
     room.send(&ServerMsg::LastManState(standings.clone()));
     assert!(wait_for(&mut s, &mut now, |s| event_of(s)
         .snapshot
@@ -6483,6 +6485,9 @@ fn the_last_man_presents_solo_runs_spectators_and_eliminated_players() {
         room.send(&ServerMsg::Welcome { id });
         let mut standings = last_man_snapshot(true);
         standings.players.truncate(count);
+        if count == 1 {
+            standings.winners.clear();
+        }
         if eliminated {
             standings.players.swap(1, 3);
             standings.players[3].eliminated = Some(5);
@@ -6495,12 +6500,54 @@ fn the_last_man_presents_solo_runs_spectators_and_eliminated_players() {
         finish_last_man_ceremony(&mut s, &mut now);
         let card = frame(&mut s, now);
         assert!(shows(&card, summary));
-        assert_eq!(event_of(&s).winner().is_some(), count > 1);
+        assert_eq!(event_of(&s).winners().len(), usize::from(count > 1));
         if eliminated {
             assert!(shows(&card, "Rounds survived 4/6"));
         }
         if id == 99 {
             assert!(!shows(&card, "Rounds survived"));
+        }
+    }
+}
+
+#[test]
+fn the_last_man_finale_and_ceremony_use_the_declared_shared_winners() {
+    for winners in [vec![3, 2], vec![2, 3, 4, 5], Vec::new()] {
+        let (mut s, mut now, room) = ghost_lobby(true);
+        let mut standings = last_man_snapshot(true);
+        standings.winners.clone_from(&winners);
+        if winners.is_empty() {
+            for player in &mut standings.players {
+                player.lives = 0;
+                player.hp = 0;
+                player.eliminated = Some(6);
+            }
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+            .snapshot
+            .finished));
+        let finale = frame(&mut s, now);
+        assert!(!shows(&finale, "LAST ONE STANDING"));
+        if !winners.is_empty() {
+            assert!(shows(&finale, "Shared win"));
+            assert!(shows(&finale, "Rin, Kitsune"));
+        }
+        finish_last_man_ceremony(&mut s, &mut now);
+        let ceremony = frame(&mut s, now);
+        if winners.is_empty() {
+            assert!(shows(&ceremony, "No winner"));
+            assert!(!shows(&ceremony, "Shared win"));
+        } else {
+            assert!(shows(&ceremony, "Shared win"));
+            assert!(shows(&ceremony, "Placed #1"));
+            assert!(shows(&ceremony, "1. Rin"));
+            assert!(shows(&ceremony, "1. Kitsune"));
+            assert!(!shows(&ceremony, "1. Maeko"));
+            if winners.len() > 3 {
+                assert!(shows(&ceremony, "1. Oniko"));
+                assert!(shows(&ceremony, "1. Yuki"));
+            }
         }
     }
 }
@@ -7509,6 +7556,7 @@ fn crowd_snapshot(count: u32, started: bool, finished: bool) -> taiko_proto::las
         rounds: 10,
         started,
         finished,
+        winners: if finished { vec![1] } else { Vec::new() },
         players: (1..=count)
             .map(|id| {
                 let out = started && id > count / 2;

@@ -1528,6 +1528,8 @@
 "event overlay: hidden (Tab)" = "イベント表示: 非表示 (Tab)"
 "STRIKE  (S)" = "攻撃  (S)"
 "Ghost mode" = "ゴーストモード"
+"Shared win" = "同率優勝"
+"No winner" = "勝者なし"
 "Final standings" = "最終順位"
 "ELIMINATED  ·  You're now a ghost: strike & vote!" = "脱落  ·  ゴーストになった: 攻撃と投票を!"
 "Left/Right: other player   A: everyone   Esc: leave" = "左右: 他のプレイヤー   A: 全員   Esc: 退出"
