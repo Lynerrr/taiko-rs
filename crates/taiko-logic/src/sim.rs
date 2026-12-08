@@ -548,6 +548,8 @@ pub struct EventHealthRules {
     pub regen_scale: f64,
     pub miss_scale: f64,
     pub combo_step: u32,
+    /// Real milliseconds after a life is lost in which nothing costs HP.
+    pub grace_ms: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -556,6 +558,8 @@ pub struct EventHealth {
     pub lives: u8,
     pub losses: u8,
     pub streak_hits: u32,
+    /// Map time the grace after the last life lost runs to.
+    grace_until: f64,
 }
 
 impl EventHealth {
@@ -1855,7 +1859,15 @@ impl Game {
             lives,
             losses: 0,
             streak_hits: 0,
+            grace_until: f64::NEG_INFINITY,
         });
+    }
+
+    /// Real milliseconds left of the grace after a life lost (0 when there is none).
+    pub fn event_grace_left_ms(&self) -> f64 {
+        self.event_health.map_or(0.0, |event| {
+            ((event.grace_until - self.time) / self.speed.rate_at(self.time)).max(0.0)
+        })
     }
 
     pub fn event_health(&self) -> Option<EventHealth> {
@@ -1869,6 +1881,13 @@ impl Game {
     }
 
     fn change_active_health(&mut self, delta: f64, time: f64) {
+        if delta < 0.0
+            && self
+                .event_health
+                .is_some_and(|event| time < event.grace_until)
+        {
+            return;
+        }
         self.hp = (self.hp + delta).clamp(0.0, 1.0);
         if delta >= 0.0 || self.hp > 0.0 {
             return;
@@ -1878,6 +1897,7 @@ impl Game {
             event.losses += 1;
             if event.lives > 0 {
                 self.hp = event.rules.respawn_hp;
+                event.grace_until = time + event.rules.grace_ms * self.speed.rate_at(time);
                 return;
             }
             self.fail(time);

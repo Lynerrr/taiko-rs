@@ -182,6 +182,7 @@ impl Screen for MpWait {
                         regen_scale: rules.regen_scale,
                         miss_scale: rules.miss_scale,
                         combo_step: rules.combo_step,
+                        grace_ms: f64::from(rules.grace_ms),
                     },
                 );
             }
