@@ -6599,6 +6599,14 @@ fn the_last_man_screens_fit_every_width_with_a_full_field() {
         problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-play", width));
     }
 
+    // The same game watched by a ghost: the spectating banner over it. A spectating view
+    // only starts with audio, which tests don't have, so the banner is put on the play.
+    s.play.as_mut().unwrap().view.banner =
+        Some("SPECTATING  (1/30)  -  AnExtremelyLongPlayerName".into());
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-watch", width));
+    }
+
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 

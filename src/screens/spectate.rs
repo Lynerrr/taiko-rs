@@ -258,8 +258,10 @@ impl Screen for Spectate {
                 }
                 let inputs = v.pending.remove(id).unwrap_or_default();
                 g.set_replay(Some((inputs, 0)));
+                // The count first: a long name is what gets cut on a narrow window.
                 g.view.banner = Some(format!(
-                    "SPECTATING  -  {name}  ({}/{})",
+                    "{}  ({}/{})  -  {name}",
+                    tr!("SPECTATING"),
                     k + 1,
                     v.players.len()
                 ));
