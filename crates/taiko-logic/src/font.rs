@@ -510,4 +510,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_simplified_chinese_translation_has_detailed_glyphs() {
+        let missing: std::collections::BTreeSet<char> = [
+            include_str!("../../../assets/lang/zh-CN.toml"),
+            include_str!("../../../assets/lang/android/zh-CN.toml"),
+            include_str!("../../../assets/lang/manual/zh-CN.txt"),
+        ]
+        .concat()
+        .chars()
+        .filter(|&c| c as u32 >= 0x2e80)
+        .filter(|&c| chinese_pixels(index_for(c, Script::SimplifiedChinese)).is_none())
+        .collect();
+        assert!(
+            missing.is_empty(),
+            "rerun assets/font/chinese.py for {}",
+            missing.into_iter().collect::<String>()
+        );
+    }
 }
