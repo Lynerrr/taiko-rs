@@ -102,8 +102,9 @@ text  384,365  T
 text  398,365  Write a message...
 text  169,426  View results  (Enter)
 text  349,426  Leave  (Esc)
-hit   278,434   179x20   Key(Enter)
-hit   465,434   110x20   Key(Escape)
+hit   375,360   171x16   LobbyChat
+hit   155,420   172x20   Key(Enter)
+hit   335,420   110x20   Key(Escape)
 standings 640
 text  408,57   CHAT
 text   40,58   Final standings
@@ -143,9 +144,9 @@ text  411,365  T
 text  425,365  Write a message...
 text  189,426  View results  (Enter)
 text  369,426  Leave  (Esc)
-hit   375,360   171x16   LobbyChat
-hit   155,420   172x20   Key(Enter)
-hit   335,420   110x20   Key(Escape)
+hit   402,360   184x16   LobbyChat
+hit   175,420   172x20   Key(Enter)
+hit   355,420   110x20   Key(Escape)
 standings 768
 text  494,57   CHAT
 text   40,58   Final standings
@@ -185,9 +186,9 @@ text  497,365  T
 text  510,365  Write a message...
 text  253,426  View results  (Enter)
 text  433,426  Leave  (Esc)
-hit   402,360   184x16   LobbyChat
-hit   175,420   172x20   Key(Enter)
-hit   355,420   110x20   Key(Escape)
+hit   488,360   226x16   LobbyChat
+hit   239,420   172x20   Key(Enter)
+hit   419,420   110x20   Key(Escape)
 standings 853.3
 text  569,57   CHAT
 text   40,58   Final standings
@@ -227,9 +228,9 @@ text  572,365  T
 text  586,365  Write a message...
 text  296,426  View results  (Enter)
 text  476,426  Leave  (Esc)
-hit   488,360   226x16   LobbyChat
-hit   239,420   172x20   Key(Enter)
-hit   419,420   110x20   Key(Escape)
+hit   563,360   236x16   LobbyChat
+hit   282,420   172x20   Key(Enter)
+hit   462,420   110x20   Key(Escape)
 standings 1120
 text  836,57   CHAT
 text   40,58   Final standings
@@ -269,6 +270,6 @@ text  839,365  T
 text  853,365  Write a message...
 text  429,426  View results  (Enter)
 text  609,426  Leave  (Esc)
-hit   563,360   236x16   LobbyChat
-hit   282,420   172x20   Key(Enter)
-hit   462,420   110x20   Key(Escape)
+hit   830,360   236x16   LobbyChat
+hit   415,420   172x20   Key(Enter)
+hit   595,420   110x20   Key(Escape)

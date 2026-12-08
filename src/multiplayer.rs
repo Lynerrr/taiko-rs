@@ -746,6 +746,16 @@ pub fn start_online(
     name: String,
     password: Option<String>,
 ) -> Connecting {
+    start_online_with_watch(server, request, name, password, false)
+}
+
+pub(crate) fn start_online_with_watch(
+    server: String,
+    request: online::Request,
+    name: String,
+    password: Option<String>,
+    watch: bool,
+) -> Connecting {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let last_man = matches!(
@@ -764,7 +774,7 @@ pub fn start_online(
                 let client = Client::over(reader, &name, host_token, password)?;
                 let mut s = Session::new(client, None, format!("online: {title}"));
                 s.online_room = Some(room);
-                s.last_man = last_man.then(crate::last_man::Session::default);
+                s.last_man = last_man.then(|| crate::last_man::Session::joining(watch));
                 Ok(s)
             }
             (online::Reply::Error(e), _) => Err(e),
@@ -2288,27 +2298,32 @@ pub(crate) fn draw_map_card(
             }
             // At the match rate.
             let rate = m.rate.max(0.01) as f32;
+            let [length, bpm, od, speed] = if compact {
+                [tr!("LENGTH"), tr!("BPM"), tr!("OD"), tr!("RATE")]
+            } else {
+                ["LENGTH", "BPM", "OD", "RATE"]
+            };
             let mut line: Vec<(&str, String)> = Vec::new();
             if let Some(st) = stats {
                 if st.length_ms >= 0.0 {
                     let secs = (st.length_ms / rate / 1000.0).round() as u32;
-                    line.push((tr!("LENGTH"), format!("{}:{:02}", secs / 60, secs % 60)));
+                    line.push((length, format!("{}:{:02}", secs / 60, secs % 60)));
                 }
                 if st.bpm > 0.0 {
-                    line.push((tr!("BPM"), format!("{:.0}", st.bpm * rate)));
+                    line.push((bpm, format!("{:.0}", st.bpm * rate)));
                 }
-                if st.od >= 0.0 {
+                if !compact || st.od >= 0.0 {
                     line.push((
-                        tr!("OD"),
+                        od,
                         format!("{:.1}", crate::beatmap::od_at_rate(st.od as f64, m.rate)),
                     ));
                 }
                 if !compact {
-                    line.push((tr!("HP"), format!("{:.1}", st.hp)));
+                    line.push(("HP", format!("{:.1}", st.hp)));
                 }
             }
             if compact || (m.rate - 1.0).abs() > 1e-6 {
-                line.push((tr!("RATE"), format!("{:.2}x", m.rate)));
+                line.push((speed, format!("{:.2}x", m.rate)));
             }
             if compact && let Some(notes) = notes {
                 line.push((tr!("NOTES"), notes.to_string()));

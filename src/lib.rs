@@ -9391,13 +9391,13 @@ impl State {
                         self.mp_connecting =
                             Some(multiplayer::start_online(server, request, account, None));
                     }
-                    Row::LastMan => {
-                        if let Some(room) =
-                            self.featured_last_man().and_then(last_man::Featured::room)
-                        {
-                            self.join_last_man(room);
+                    Row::LastMan => match self.featured_last_man() {
+                        Some(last_man::Featured::Watching(room)) => {
+                            self.join_last_man_with_watch(room, true)
                         }
-                    }
+                        Some(last_man::Featured::Open { room, .. }) => self.join_last_man(room),
+                        _ => {}
+                    },
                     Row::Lobby(k) => {
                         let Some(room) = menu.rooms.get(k).cloned() else {
                             return;
@@ -13546,6 +13546,7 @@ impl State {
         for msg in s.client.poll() {
             self.handle_server_msg(msg);
         }
+        self.watch_last_man_when_ready();
         if let Some(s) = &mut self.mp {
             if let Some(event) = &mut s.last_man {
                 event.anchor_clock(now);
@@ -15863,9 +15864,12 @@ impl State {
     /// A lobby map we don't have comes by itself: from the host, who has it whatever it is, and
     /// from the mirrors if that fails.
     fn auto_fetch_lobby_map(&mut self) {
-        if let Some(s) = self.mp.as_ref().filter(|s| s.last_man.is_some()) {
+        if let Some(s) = self.mp.as_ref()
+            && let Some(event) = s.last_man.as_ref()
+        {
             if !s.have_map
-                && s.me().is_some_and(|p| !p.spectator)
+                && s.me()
+                    .is_some_and(|p| !p.spectator || event.watch_when_ready)
                 && let Some(map) = &s.map
                 && self.auto_fetched != Some(map.hash)
                 && self.lobby_download_status().is_none()

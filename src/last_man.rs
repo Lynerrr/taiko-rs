@@ -625,6 +625,7 @@ fn round_live(room: &multiplayer::Session) -> bool {
 pub(crate) struct Session {
     pub snapshot: Snapshot,
     pub playing: Option<u8>,
+    pub(crate) watch_when_ready: bool,
     last_sent: Option<Instant>,
     pending: Option<Report>,
     round_map: Option<net::MapInfo>,
@@ -665,6 +666,13 @@ pub(crate) fn fraction(hp: u16) -> f64 {
 }
 
 impl Session {
+    pub(crate) fn joining(watch: bool) -> Self {
+        Self {
+            watch_when_ready: watch,
+            ..Self::default()
+        }
+    }
+
     fn prepare(
         &mut self,
         round: u8,
@@ -673,6 +681,7 @@ impl Session {
         library: &[crate::library::Entry],
     ) {
         self.playing = Some(round);
+        self.watch_when_ready = false;
         self.last_sent = None;
         self.pending = None;
         self.round_map = Some(map);
@@ -1271,7 +1280,7 @@ impl State {
         if now >= next {
             let room = rejoin.room;
             rejoin.next = None;
-            if self.connect_last_man(room) {
+            if self.connect_last_man(room, false) {
                 self.mp_status = tr!("rejoining The Last Man...").into();
             }
         }
@@ -1279,6 +1288,10 @@ impl State {
 
     /// Joins The Last Man lobby `room` from wherever the player is (the lobby-open note).
     pub(crate) fn join_last_man(&mut self, room: u32) {
+        self.join_last_man_with_watch(room, false);
+    }
+
+    pub(crate) fn join_last_man_with_watch(&mut self, room: u32, watch: bool) {
         let token = self.cfg.online_token.clone();
         if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
             if self.mp.as_ref().is_some_and(|s| s.last_man.is_none()) {
@@ -1287,23 +1300,40 @@ impl State {
             self.open_multiplayer();
             return;
         }
-        self.connect_last_man(room);
+        self.connect_last_man(room, watch);
         self.mp_status = tr!("joining The Last Man...").into();
         self.open_multiplayer();
     }
 
-    fn connect_last_man(&mut self, room: u32) -> bool {
+    pub(crate) fn watch_last_man_when_ready(&mut self) {
+        if !self.scene.screen_is::<Lobby>() {
+            return;
+        }
+        let Some(room) = &mut self.mp else { return };
+        if room.have_map
+            && room
+                .last_man
+                .as_ref()
+                .is_some_and(|event| event.watch_when_ready && can_watch(room, event))
+        {
+            room.last_man.as_mut().unwrap().watch_when_ready = false;
+            room.client.send(net::ClientMsg::Spectate(true));
+        }
+    }
+
+    fn connect_last_man(&mut self, room: u32, watch: bool) -> bool {
         let token = self.cfg.online_token.clone();
         if self.mp.is_some() || self.mp_connecting.is_some() || token.is_empty() {
             return false;
         }
         let server = self.cfg.online_server.clone();
         let account = self.mp_menu.account.clone().unwrap_or_default();
-        self.mp_connecting = Some(multiplayer::start_online(
+        self.mp_connecting = Some(multiplayer::start_online_with_watch(
             server,
             join_request(token, room),
             account,
             None,
+            watch,
         ));
         true
     }
@@ -2672,7 +2702,7 @@ fn draw_player_grid(
     if rows == 0 {
         return;
     }
-    let rows_per_column = if height < 180.0 { 9 } else { 13 };
+    let rows_per_column = (height / 14.0).floor().clamp(1.0, 13.0) as usize;
     let columns = rows.div_ceil(rows_per_column).max(1);
     let per_column = rows.div_ceil(columns).max(1);
     let col_gap = 6.0;

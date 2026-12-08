@@ -1519,7 +1519,6 @@
 
 "LENGTH" = "ДЛИНА"
 "OD" = "OD"
-"HP" = "HP"
 "RATE" = "СКОРОСТЬ"
 "No mods" = "Без модов"
 
@@ -1529,7 +1528,7 @@
 "Coming soon" = "Скоро начнётся"
 "In progress" = "Событие идёт"
 "Open · 1 player" = "Открыто · 1 игрок"
-"Open · {players} players" = "Открыто · Игроков: {players}"
+"Open · {players} players" = "Открыто · игроков: {players}"
 "Join" = "Войти"
 "Watch" = "Смотреть"
 "Sign in to join" = "Войдите для участия"
