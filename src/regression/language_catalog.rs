@@ -288,7 +288,10 @@ fn en_catalog_matches_client_translation_calls() {
     if std::env::var_os("TAIKO_BLESS").is_some() {
         std::fs::write(&path, &out).expect("write assets/lang/en.toml");
     }
-    let existing = std::fs::read_to_string(&path).expect("assets/lang/en.toml");
+    // A Windows checkout can turn the catalog's line endings into CRLF.
+    let existing = std::fs::read_to_string(&path)
+        .expect("assets/lang/en.toml")
+        .replace("\r\n", "\n");
     assert_eq!(
         existing, out,
         "assets/lang/en.toml is out of date; run TAIKO_BLESS=1 cargo test --locked --lib regression::language_catalog::en_catalog_matches_client_translation_calls"
