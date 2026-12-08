@@ -16746,7 +16746,7 @@ impl State {
         {
             s.map_entry = find_map(library, m);
             s.have_map = s.map_entry.is_some();
-            s.client.send(net::ClientMsg::HasMap(s.have_map));
+            s.report_map(Some(m.hash));
             if !s.have_map && m.set_id == Some(set.id) {
                 lobby_note = Some(
                     "downloaded, but the host has a different version of this map".to_string(),

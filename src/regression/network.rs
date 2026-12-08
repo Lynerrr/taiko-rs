@@ -1387,7 +1387,10 @@ fn guest(tag: &str, chart: maps::Chart, room: &FakeRoom) -> (State, Songs, Insta
 }
 
 fn lobby_map(s: &State) -> net::MapInfo {
-    let e = &s.library[0];
+    entry_map(&s.library[0])
+}
+
+fn entry_map(e: &Entry) -> net::MapInfo {
     net::MapInfo {
         hash: e.hash(),
         artist: e.meta.artist.clone(),
@@ -5886,6 +5889,51 @@ fn prepare_last_man(
     )));
 }
 
+#[test]
+fn a_map_downloaded_in_the_last_man_lobby_is_reported_for_the_event() {
+    let room = FakeRoom::new();
+    let songs = Songs::new("mp-last-man-download", &[maps::basics()]);
+    let downloaded = songs.entries().remove(0);
+    let mut s = state_with(harness::config(), Vec::new());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    room.send(&room_msg(Some(entry_map(&downloaded)), false));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManHave { have: false, .. }
+    )));
+
+    let set = download::SetInfo {
+        id: 1,
+        artist: downloaded.meta.artist.clone(),
+        title: downloaded.meta.title.clone(),
+        creator: String::new(),
+        status: String::new(),
+        diffs: Vec::new(),
+        play_count: 0,
+        favourite_count: 0,
+        rating: 0.0,
+        ranked_date: String::new(),
+        genre_id: None,
+        language_id: None,
+        custom: None,
+    };
+    s.add_downloaded(&set, downloaded.path.parent().unwrap());
+    assert!(
+        pump(&mut s, &mut now, &room, |msg| matches!(
+            msg,
+            ClientMsg::LastManHave { have: true, hash } if *hash == downloaded.hash()
+        )),
+        "the event lobby only takes LastManHave"
+    );
+}
+
 fn start_last_man(
     s: &mut State,
     now: &mut Instant,
@@ -5958,10 +6006,10 @@ fn the_last_man_lobby_says_a_lone_player_plays_a_solo_run_in_each_language() {
     s.scene = Lobby::scene();
 
     for (language, minimum) in [
-        (Lang::En, "alone, it's a solo run"),
-        (Lang::Ru, "в одиночку — соло-забег"),
-        (Lang::Ja, "1人ならソロラン"),
-        (Lang::ZhCn, "一人也可单人挑战"),
+        (Lang::En, "alone: a solo run, no winner"),
+        (Lang::Ru, "в одиночку: соло-забег без победителя"),
+        (Lang::Ja, "1人ならソロラン（勝者なし）"),
+        (Lang::ZhCn, "一人则为单人挑战，不设胜者"),
     ] {
         s.cfg.language = language;
         let canvas = frame(&mut s, Instant::now());
@@ -5971,6 +6019,15 @@ fn the_last_man_lobby_says_a_lone_player_plays_a_solo_run_in_each_language() {
             language.code()
         );
     }
+
+    s.cfg.language = Lang::En;
+    let mut forming = last_man_snapshot(false);
+    forming.started = false;
+    forming.finished = false;
+    s.mp.as_mut().unwrap().last_man.as_mut().unwrap().snapshot = forming;
+    let text = screen(&frame(&mut s, Instant::now()), &[]);
+    assert!(text.contains("Saturday 15:00 UTC"), "{text}");
+    assert!(!text.contains("solo run"), "{text}");
 }
 
 #[test]
