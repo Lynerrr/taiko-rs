@@ -3104,6 +3104,7 @@ mod tests {
     #[test]
     fn play_neighborhood_focuses_on_neighbors_and_picks_alive_target_above() {
         let mk = |id: u32, eliminated: Option<u8>| Standing {
+            cheers: 0,
             id,
             name: format!("P{id}"),
             hp: if eliminated.is_some() {
@@ -3142,6 +3143,7 @@ mod tests {
     #[test]
     fn the_strike_target_is_the_rooms_nearest_above_by_hp_past_the_shielded() {
         let mk = |id: u32, hp: u16, shielded: bool| Standing {
+            cheers: 0,
             id,
             name: format!("P{id}"),
             hp,

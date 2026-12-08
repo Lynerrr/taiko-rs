@@ -564,6 +564,10 @@ pub enum ClientMsg {
         round: u8,
         twist: crate::last_man::Twist,
     },
+    /// A spectator or ghost cheers a player on (rate-limited by the server).
+    LastManCheer {
+        target: u32,
+    },
     Live(Live),
     Finished(Final),
     /// A player without the lobby map asks the host for it.
@@ -692,6 +696,12 @@ pub enum ServerMsg {
         target: u32,
         amount: u16,
         sequence: u32,
+    },
+    /// Someone watching cheered `target` on; only to games that declared
+    /// `last_man::CHEERS_FEATURE`.
+    LastManCheer {
+        from: String,
+        target: u32,
     },
     /// To the host: player `from` wants the lobby map's files.
     MapRequested {

@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 pub const FEATURE: &str = "last-man/1";
 /// Ghost strikes and votes, twist rounds and the lobby-open announcement.
 pub const GHOSTS_FEATURE: &str = "last-man/2";
+/// Cheers from spectators and ghosts, a respawn grace and shared wins.
+pub const CHEERS_FEATURE: &str = "last-man/3";
 pub const FULL_HP: u16 = 10_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -13,6 +15,13 @@ pub struct RoundRules {
     pub regen_scale: f64,
     pub miss_scale: f64,
     pub combo_step: u32,
+    /// After losing a life, misses and strikes cost nothing for this long (real milliseconds).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grace_ms: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -34,6 +43,9 @@ pub struct Standing {
     /// The round a ghost's curse makes their misses cost more in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curse: Option<u8>,
+    /// Cheers spectators and ghosts sent this player over the event.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cheers: u32,
 }
 
 /// A twist round's rule for everyone: Hidden (HD), Sprint (+0.25x) or Precision (PR).
@@ -62,6 +74,10 @@ pub struct Snapshot {
     /// While the round's chart loads: the milliseconds left for it, when sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_left_ms: Option<u64>,
+    /// Once finished: everyone who shares first place (several on an exact tie), empty when
+    /// nobody won (everyone out, or a solo run).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub winners: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

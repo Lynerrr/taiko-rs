@@ -5823,6 +5823,7 @@ fn last_man_rules(hp: u16) -> taiko_proto::last_man::RoundRules {
         regen_scale: 0.15,
         miss_scale: 1.0,
         combo_step: 100,
+        grace_ms: 0,
     }
 }
 
@@ -5849,6 +5850,7 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
             .enumerate()
             .map(
                 |(index, (name, hp, lives, eliminated, accuracy))| Standing {
+                    cheers: 0,
                     id: index as u32 + 1,
                     name: name.into(),
                     hp,
@@ -7024,6 +7026,7 @@ fn crowd_snapshot(count: u32, started: bool, finished: bool) -> taiko_proto::las
             .map(|id| {
                 let out = started && id > count / 2;
                 Standing {
+                    cheers: 0,
                     id,
                     name: if id == 2 {
                         "Rin".into()

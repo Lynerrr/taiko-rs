@@ -13723,6 +13723,7 @@ impl State {
                 twist,
             } => self.last_man_prepare(round, map, rules, next_map, twist),
             ServerMsg::LastManStart { round, at } => self.last_man_start(round, at),
+            ServerMsg::LastManCheer { .. } => {}
             ServerMsg::LastManStop { round } => self.last_man_stop(round),
             ServerMsg::LastManState(snapshot) => self.last_man_state(snapshot),
             ServerMsg::LastManHit {
