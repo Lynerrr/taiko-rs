@@ -318,7 +318,7 @@ impl Screen for Spectate {
                     470.0,
                     7.0,
                     rgba(0x9a9ab0, 1.0),
-                    "Left/Right: other player   A: everyone   Esc: leave",
+                    tr!("Left/Right: other player   A: everyone   Esc: leave"),
                 );
                 if let Some(s) = &state.mp
                     && let Some(event) = &s.last_man

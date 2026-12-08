@@ -5946,7 +5946,7 @@ fn the_last_man_prefetches_the_next_chart_when_the_current_round_starts() {
 }
 
 #[test]
-fn the_last_man_lobby_shows_the_two_player_minimum_in_each_language() {
+fn the_last_man_lobby_says_a_lone_player_plays_a_solo_run_in_each_language() {
     use crate::lang::Lang;
 
     let mut s = state_with(harness::config(), Vec::new());
@@ -5958,10 +5958,10 @@ fn the_last_man_lobby_shows_the_two_player_minimum_in_each_language() {
     s.scene = Lobby::scene();
 
     for (language, minimum) in [
-        (Lang::En, "2 players minimum"),
-        (Lang::Ru, "минимум 2 игрока"),
-        (Lang::Ja, "最低2人"),
-        (Lang::ZhCn, "至少2名玩家"),
+        (Lang::En, "alone, it's a solo run"),
+        (Lang::Ru, "в одиночку — соло-забег"),
+        (Lang::Ja, "1人ならソロラン"),
+        (Lang::ZhCn, "一人也可单人挑战"),
     ] {
         s.cfg.language = language;
         let canvas = frame(&mut s, Instant::now());
@@ -6642,4 +6642,97 @@ fn the_last_man_lobby_shows_who_has_the_map_before_the_start() {
     assert_eq!(shown.matches(" MAP\n").count(), 1, "{shown}");
     assert_eq!(shown.matches(" --\n").count(), 1, "{shown}");
     assert!(!shown.contains("READY"), "{shown}");
+}
+
+#[test]
+fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
+    let songs = Songs::new("last-man-intro", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(8_200);
+    rules.combo_step = 50;
+    prepare_last_man(&mut s, &mut now, &room, rules, None);
+    assert_eq!(scene_name(&s), "MpWait");
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(
+        shown.contains("Every 50 combo strikes the player above you"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("cost"),
+        "level on lives, not cursed: {shown}"
+    );
+
+    // Two lives behind Maeko's three.
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.players[1].lives = 1;
+    room.send(&ServerMsg::LastManState(snapshot.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [1]
+    .lives
+        == 1));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(
+        shown.contains("2 lives behind the leader: your misses cost less this round"),
+        "{shown}"
+    );
+
+    // A ghost's curse for this round, level on lives.
+    snapshot.players[1].lives = 3;
+    snapshot.players[1].curse = Some(6);
+    room.send(&ServerMsg::LastManState(snapshot.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [1]
+    .curse
+        == Some(6)));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(
+        shown.contains("A ghost cursed you: your misses cost more this round"),
+        "{shown}"
+    );
+
+    // The final duel.
+    snapshot.players[1].curse = None;
+    snapshot.duel = true;
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("FINAL DUEL"), "{shown}");
+    assert!(
+        shown.contains("One life, no regeneration: every 50 combo strikes"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_last_man_sidebar_shows_the_duel_and_who_is_cursed() {
+    let songs = Songs::new("last-man-curse-sidebar", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.players[0].curse = Some(6);
+    snapshot.duel = true;
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "FINAL DUEL"));
+    assert!(!shows(&c, "R6/10"));
+    // The cursed row (Maeko) gets a ghost mark before its stats.
+    let curse_marks = c.shapes.len();
+    let mut uncursed = last_man_snapshot(false);
+    uncursed.duel = true;
+    room.send(&ServerMsg::LastManState(uncursed));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [0]
+    .curse
+    .is_none()));
+    assert!(
+        frame(&mut s, now).shapes.len() < curse_marks,
+        "the curse mark is drawn"
+    );
 }

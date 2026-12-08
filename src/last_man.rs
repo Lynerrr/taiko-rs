@@ -554,9 +554,9 @@ impl Session {
             PlayOverlay::Hidden => PlayOverlay::Compact,
         };
         match self.overlay {
-            PlayOverlay::Compact => "event overlay: compact (Tab)",
-            PlayOverlay::Minimal => "event overlay: minimal (Tab)",
-            PlayOverlay::Hidden => "event overlay: hidden (Tab)",
+            PlayOverlay::Compact => tr!("event overlay: compact (Tab)"),
+            PlayOverlay::Minimal => tr!("event overlay: minimal (Tab)"),
+            PlayOverlay::Hidden => tr!("event overlay: hidden (Tab)"),
         }
     }
 
@@ -1139,8 +1139,15 @@ pub(crate) fn draw_play(
     } else if let Some(hit) = event.cue(now) {
         draw_hit_cue(c, snapshot, hit, [x + 7.0, y + 6.0, width - 14.0]);
     } else {
-        let round_str = format!("R{}/{}", snapshot.round, snapshot.rounds);
-        c.text(x + 7.0, y + 6.0, 7.0, rgba(OPEN_COLOUR, 0.92), &round_str);
+        let (round_str, round_ink) = if snapshot.duel {
+            (tr!("FINAL DUEL").to_string(), RED)
+        } else {
+            (
+                format!("R{}/{}", snapshot.round, snapshot.rounds),
+                OPEN_COLOUR,
+            )
+        };
+        c.text(x + 7.0, y + 6.0, 7.0, rgba(round_ink, 0.92), &round_str);
         let alive_str = format!("{alive}/{total}");
         let rx = x + 12.0 + Canvas::text_width(7.0, &round_str);
         c.text(rx, y + 6.0, 6.5, rgba(GREEN, 0.85), &alive_str);
@@ -1265,12 +1272,24 @@ fn draw_play_row(
         0xe8eaf6
     };
     let detail = if out {
-        "OUT".to_string()
+        tr!("OUT").to_string()
     } else {
         format!("{lives}L {:.0}%", fraction(hp) * 100.0)
     };
     let size = 6.5;
-    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45);
+    let cursed = !out && row.curse.is_some_and(|round| Some(round) == event.playing);
+    let curse_w = if cursed { 10.0 } else { 0.0 };
+    let detail_w = Canvas::text_width(size, &detail).min(width * 0.45) + curse_w;
+    if cursed {
+        style::icon(
+            c,
+            &ICON_GHOST,
+            [rx + width - 3.0 - detail_w + 4.0, y + 4.5],
+            7.0,
+            GHOST,
+            0.95,
+        );
+    }
     c.text(
         name_x,
         y + 1.5,
@@ -1381,10 +1400,12 @@ fn draw_minimap_strip(
 }
 
 /// Round intro / waiting screen before a Last Man round begins.
+/// `rules`: the local player's rules for the round, from the room's prepare.
 pub(crate) fn draw_waiting(
     c: &mut Canvas,
     room: &multiplayer::Session,
     event: &Session,
+    rules: Option<&RoundRules>,
     start: Option<Instant>,
     loaded: bool,
     now: Instant,
@@ -1403,11 +1424,15 @@ pub(crate) fn draw_waiting(
     let py = card_y + 14.0;
     let round_num = event.playing.unwrap_or(snapshot.round).max(1);
     let round_label = if snapshot.rounds > 0 {
-        format!("ROUND {round_num}/{}", snapshot.rounds)
+        let rounds = snapshot.rounds;
+        tr!("ROUND {round_num}/{rounds}"; round_num, rounds)
     } else {
-        format!("ROUND {round_num}")
+        tr!("ROUND {round_num}"; round_num)
     };
     px += draw_status_pill(c, px, py, &round_label, OPEN_COLOUR, None) + 6.0;
+    if snapshot.duel {
+        px += draw_status_pill(c, px, py, tr!("FINAL DUEL"), RED, None) + 6.0;
+    }
 
     if let Some(m) = &room.map
         && (m.rate - 1.0).abs() > 0.005
@@ -1422,7 +1447,7 @@ pub(crate) fn draw_waiting(
     }
 
     if total > 0 {
-        let alive_label = format!("{alive}/{total} ALIVE");
+        let alive_label = tr!("{alive}/{total} ALIVE"; alive, total);
         let aw = Canvas::text_width(6.5, &alive_label) + 12.0;
         draw_status_pill(
             c,
@@ -1501,10 +1526,35 @@ pub(crate) fn draw_waiting(
         );
     }
 
+    // What this round does to the local player's own misses.
+    if let Some((note, ink)) = round_note(snapshot, room.client.id, event.playing) {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 40.0,
+            7.0,
+            rgba(ink, 0.95),
+            &Canvas::fit(7.0, card_w - 28.0, &note),
+        );
+    }
+
     // Subtitle / tip at the bottom of the card.
-    if let Some(twist) = snapshot.twist {
+    let step = rules.map_or(100, |rules| rules.combo_step);
+    if snapshot.duel {
+        c.text_centered(
+            c.width / 2.0,
+            card_y + card_h - 24.0,
+            7.0,
+            rgba(RED, 0.95),
+            &Canvas::fit(
+                7.0,
+                card_w - 28.0,
+                &tr!("One life, no regeneration: every {step} combo strikes"; step),
+            ),
+        );
+    } else if let Some(twist) = snapshot.twist {
         let (_, tcol, hint) = twist_meta(twist);
-        let note = format!("Twist active: {} ({hint})", twist_name(twist));
+        let name = twist_name(twist);
+        let note = tr!("Twist active: {name} ({hint})"; name, hint);
         c.text_centered(
             c.width / 2.0,
             card_y + card_h - 24.0,
@@ -1518,7 +1568,11 @@ pub(crate) fn draw_waiting(
             card_y + card_h - 24.0,
             7.0,
             rgba(style::ink::CAPTION, 1.0),
-            "Every 100 combo strikes the player above you",
+            &Canvas::fit(
+                7.0,
+                card_w - 28.0,
+                &tr!("Every {step} combo strikes the player above you"; step),
+            ),
         );
     }
 
@@ -1548,6 +1602,40 @@ pub(crate) fn draw_waiting(
 fn load_time_text(left: Duration) -> String {
     let seconds = left.as_secs();
     tr!("{seconds}s left to load the map"; seconds)
+}
+
+/// The round intro's line about the local player's misses this round: a ghost's curse makes
+/// them cost more, being behind the leader on lives makes them cost less.
+fn round_note(snapshot: &Snapshot, me: Option<u32>, playing: Option<u8>) -> Option<(String, u32)> {
+    let row = snapshot.players.iter().find(|p| Some(p.id) == me)?;
+    if row.eliminated.is_some() || row.lives == 0 {
+        return None;
+    }
+    let round = playing.unwrap_or(snapshot.round);
+    let cursed = row.curse.is_some_and(|curse| curse == round);
+    let most = snapshot
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none())
+        .map(|p| p.lives)
+        .max()
+        .unwrap_or(0);
+    let behind = most.saturating_sub(row.lives);
+    match (cursed, behind) {
+        (true, 0) => Some((
+            tr!("A ghost cursed you: your misses cost more this round").into(),
+            GHOST,
+        )),
+        (true, _) => Some((
+            tr!("Cursed, but behind on lives: misses cost more, then less").into(),
+            GHOST,
+        )),
+        (false, 0) => None,
+        (false, behind) => Some((
+            tr!("{behind} lives behind the leader: your misses cost less this round"; behind),
+            GREEN,
+        )),
+    }
 }
 
 /// Whether the local player can spectate the round currently in progress.
@@ -1607,7 +1695,7 @@ pub(crate) fn draw_spectate_bar(
     if let Some(hit) = event.cue(now) {
         draw_hit_cue(c, snapshot, hit, [cx, y + 11.5, 150.0]);
     } else if can_strike && let Some(target_id) = watched_id {
-        let label = "STRIKE  (S)";
+        let label = tr!("STRIKE  (S)");
         let bw = Canvas::text_width(7.0, label) + 26.0;
         let bh = 18.0;
         let by = y + 6.0;
@@ -1630,7 +1718,7 @@ pub(crate) fn draw_spectate_bar(
         );
         c.hit(cx, by, bw, bh, Hit::LastManStrike(target_id));
     } else if is_ghost {
-        c.text(cx, y + 11.5, 6.5, rgba(GHOST, 0.8), "Ghost mode");
+        c.text(cx, y + 11.5, 6.5, rgba(GHOST, 0.8), tr!("Ghost mode"));
     }
 
     if show_votes {
@@ -1996,7 +2084,7 @@ fn draw_board(
 
     // Hero header.
     let title = if snapshot.finished {
-        "Final standings".to_string()
+        tr!("Final standings").to_string()
     } else {
         "The Last Man".to_string()
     };
@@ -2041,7 +2129,7 @@ fn draw_board(
                 rx -= 5.0;
             }
         }
-        let al = format!("{alive} ALIVE");
+        let al = tr!("{alive} ALIVE"; alive);
         let pw = Canvas::text_width(6.5, &al) + 12.0;
         if rx - pw > x + 110.0 {
             rx -= pw;
@@ -2081,7 +2169,7 @@ fn draw_board(
             &Canvas::fit(
                 7.0,
                 width - 24.0,
-                tr!("Saturday 15:00 UTC · 2 players minimum"),
+                tr!("Saturday 15:00 UTC · alone, it's a solo run"),
             ),
         );
     } else if let Some(hint) = ghost.hint {
@@ -2142,7 +2230,7 @@ fn draw_board(
                     &Canvas::fit(
                         7.0,
                         bw - 30.0,
-                        "ELIMINATED  ·  You're now a ghost: strike & vote!",
+                        tr!("ELIMINATED  ·  You're now a ghost: strike & vote!"),
                     ),
                 );
             }
