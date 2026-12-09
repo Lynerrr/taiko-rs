@@ -818,6 +818,7 @@ fn a_watched_or_spectated_play_is_drawn_with_the_viewers_visual_offset() {
         zones: Vec::new(),
         zones_at: None,
         ended: None,
+        finale: None,
     }));
     s.build_frame(&mut Canvas::default(), Instant::now(), 853.3);
     let spectated = s
@@ -851,6 +852,7 @@ fn a_spectator_sees_the_last_seconds_before_the_results() {
             zones: Vec::new(),
             zones_at: None,
             ended: None,
+            finale: None,
         }))
     };
     let game = || {

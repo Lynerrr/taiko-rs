@@ -13813,6 +13813,7 @@ impl State {
                             zones: Vec::new(),
                             zones_at: None,
                             ended: None,
+                            finale: None,
                         }));
                     }
                     None => {

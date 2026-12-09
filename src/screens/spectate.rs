@@ -13,6 +13,8 @@ use taiko_proto::last_man::Standing;
 
 /// How far behind the live match spectators watch, so players' presses arrive in time.
 pub(crate) const SPECTATE_DELAY: Duration = Duration::from_millis(1500);
+/// How long a Last Man round that stopped may still play out for its watchers.
+const LAST_MAN_LINGER: Duration = Duration::from_secs(8);
 
 enum WatchTile<'a> {
     Alive(&'a Standing),
@@ -98,6 +100,8 @@ pub(crate) struct SpectateView {
     /// The match is over (the results came); we're `SPECTATE_DELAY` behind, so the last seconds
     /// are still to be watched.
     pub(crate) ended: Option<Instant>,
+    /// The Last Man round that stopped while we watched, whose results follow once we have.
+    pub(crate) finale: Option<u8>,
 }
 
 impl SpectateView {
@@ -404,27 +408,43 @@ impl Screen for Spectate {
             None => {}
             Some(None) => next = Some(Lobby::scene()),
         }
-        if state
-            .mp
-            .as_ref()
-            .and_then(|s| s.last_man.as_ref())
-            .is_some_and(|event| event.snapshot.finished)
-        {
-            if let Some(a) = &state.audio {
-                a.stop();
-            }
-            return Some(Lobby::scene());
+        let last_man = state.mp.as_ref().and_then(|s| s.last_man.as_ref());
+        if last_man.is_some_and(|event| event.snapshot.finished) {
+            v.ended.get_or_insert(frame.now);
         }
-        if v.ended
-            .is_some_and(|t| frame.now >= t + SPECTATE_DELAY + Duration::from_millis(500))
-        {
-            if let Some(a) = &state.audio {
-                a.stop();
-            }
-            next = Some(if state.mp.as_ref().is_some_and(|s| s.last_man.is_some()) {
-                Lobby::scene()
-            } else {
+        let last_man = last_man.is_some();
+        // The players finish the chart SPECTATE_DELAY ahead of us, and the event stops the round
+        // as soon as they all have: we play out what's left before the results take over.
+        let played_out = v
+            .games
+            .iter()
+            .all(|(_, g)| g.time() >= g.end_time() + 500.0);
+        let linger = if last_man {
+            LAST_MAN_LINGER
+        } else {
+            SPECTATE_DELAY + Duration::from_millis(500)
+        };
+        if v.ended.is_some_and(|t| {
+            frame.now >= t + linger
+                || (last_man && played_out && frame.now >= t + Duration::from_millis(500))
+        }) {
+            state.stop_audio();
+            next = Some(if !last_man {
                 MpResults::scene()
+            } else if let Some(round) = v.finale.take()
+                && !v.games.is_empty()
+            {
+                let index = v
+                    .focus
+                    .and_then(|id| v.games.iter().position(|(player, _)| *player == id))
+                    .unwrap_or(0);
+                state.clear_pending_play();
+                crate::screens::last_man_results::Finale::scene(
+                    round,
+                    Some(v.games.swap_remove(index).1),
+                )
+            } else {
+                Lobby::scene()
             });
         }
         // Start once the map is ready and the delay has passed: the music where the

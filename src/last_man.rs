@@ -1309,15 +1309,13 @@ impl State {
         let frozen = if playing && in_play {
             self.play.take()
         } else {
-            spectate.and_then(|watch| {
-                let games = &mut watch.view.games;
-                let index = watch
-                    .view
-                    .focus
-                    .and_then(|id| games.iter().position(|(player, _)| *player == id))
-                    .unwrap_or(0);
-                (index < games.len()).then(|| games.swap_remove(index).1)
-            })
+            if let Some(watch) = spectate.filter(|watch| !watch.view.games.is_empty()) {
+                // The watch plays out the round's last seconds, then shows these results.
+                watch.view.finale = Some(round);
+                watch.view.ended.get_or_insert(render::frame_now());
+                return;
+            }
+            None
         };
         if let Some(frozen) = frozen {
             self.stop_audio();

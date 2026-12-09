@@ -7139,6 +7139,38 @@ fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
 }
 
 #[test]
+fn a_last_man_watch_plays_out_a_stopped_round_before_its_results() {
+    let songs = Songs::new("last-man-watch-linger", &[maps::basics()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    s.mp.as_mut().unwrap().have_map = true;
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|mp| mp.last_man.as_ref().unwrap().snapshot.round == 6)
+    }));
+    press(&mut s, KeyCode::KeyW, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Spectate(true)
+    )));
+    start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+    let stopped = now;
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    // The players are SPECTATE_DELAY ahead: the stop must not cut the watch off at once.
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .scene
+        .screen_as::<Spectate>()
+        .is_some_and(|watch| watch.view.finale == Some(6))));
+    while now < stopped + Duration::from_secs(3) {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+        assert_eq!(scene_name(&s), "Spectate");
+    }
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "LastManFinale"));
+    assert!(now <= stopped + Duration::from_secs(9));
+}
+
+#[test]
 fn last_man_watch_all_shares_room_chat_and_keeps_spectate_keys_out_of_it() {
     let songs = Songs::new("last-man-watch-chat", &[maps::basics()]);
     let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
