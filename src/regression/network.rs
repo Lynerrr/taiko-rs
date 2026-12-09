@@ -6233,8 +6233,44 @@ fn last_man_waiting_chat_shares_the_room_and_stays_beside_the_card() {
 }
 
 #[test]
+fn a_last_man_round_plays_at_its_own_rate_and_mods_whatever_song_select_holds() {
+    let songs = Songs::new("last-man-own-settings", &[maps::basics()]);
+    let mut config = harness::config();
+    config.rate = 1.4;
+    config.mods.toggle(mods::Mod::Hidden);
+    config.scroll_speed = 1.7;
+    let mut s = state_with(config, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    start_prepared_last_man(&mut s, &mut now, &room);
+    let game = harness::game(&s).unwrap();
+    assert_eq!(game.rate(), 1.0);
+    assert_eq!(game.mods().list(), ["AH"]);
+    // Scroll speed only changes how far ahead the notes show: it stays the player's own.
+    assert_eq!(game.scroll_speed(), 1.7);
+}
+
+#[test]
+fn a_last_man_round_does_not_fetch_the_next_chart_while_it_plays() {
+    let songs = Songs::new("last-man-no-prefetch", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut next = map_info();
+    next.title = "The next round".into();
+    next.set_id = Some(987_654);
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), Some(next));
+    start_prepared_last_man(&mut s, &mut now, &room);
+    assert!(s.downloads.is_empty());
+    assert!(!s.lobby_lookup.is_busy());
+}
+
+#[test]
 fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
-    for lead in [5_u32, 3] {
+    for lead in [10_u32, 5, 3] {
         let songs = Songs::new("last-man-countdown", &[maps::basics()]);
         let mut s = state_with(harness::config(), songs.entries());
         s.focused = false;
@@ -6403,51 +6439,6 @@ fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
         "skipped to the notes"
     );
     assert!(s.mp.as_ref().unwrap().skip_votes.is_none());
-}
-
-#[test]
-fn the_last_man_prefetches_the_next_chart_when_the_current_round_starts() {
-    let songs = Songs::new("last-man-prefetch", &[maps::basics()]);
-    let mut s = state_with(harness::config(), songs.entries());
-    let mut now = Instant::now();
-    ready(&mut s, &mut now);
-
-    let room = FakeRoom::new();
-    let next_map = map_info();
-    let next_id = next_map.set_id.unwrap();
-    prepare_last_man(
-        &mut s,
-        &mut now,
-        &room,
-        last_man_rules(10_000),
-        Some(next_map),
-    );
-    assert!(s.downloads.is_empty());
-    room.send(&ServerMsg::LastManStart {
-        round: 6,
-        at: room.clock() + 150.0,
-    });
-
-    let until = Instant::now() + Duration::from_secs(5);
-    while s
-        .scene
-        .screen_as::<screens::mp_wait::MpWait>()
-        .unwrap()
-        .start
-        .is_none()
-    {
-        assert!(Instant::now() < until, "the round start arrived");
-        std::thread::sleep(Duration::from_millis(2));
-        s.poll_multiplayer(now);
-    }
-    assert_eq!(s.downloads.len(), 1, "the next set has a background job");
-    assert_eq!(s.downloads[0].set.id, next_id);
-    assert!(s.mp.as_ref().unwrap().have_map);
-    assert_eq!(
-        s.mp.as_ref().unwrap().map.as_ref().unwrap().hash,
-        s.library[0].hash()
-    );
-    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "MpPlay"));
 }
 
 #[test]

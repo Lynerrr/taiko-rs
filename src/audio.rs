@@ -2790,10 +2790,11 @@ const LOBBY_CALL: [(f32, f32); 3] = [(0.0, 1046.5), (0.08, 1318.5), (0.16, 1568.
 const MATCH_START: [(f32, f32); 2] = [(0.0, 784.0), (0.14, 2093.0)];
 
 fn countdown_tick(rate: u32) -> Vec<f32> {
+    const LOUDNESS: f32 = 1.8;
     let mut tone = bells(rate, &[(0.0, 988.0)], 0.08);
     let length = tone.len() as f32;
     for (index, sample) in tone.iter_mut().enumerate() {
-        *sample *= (1.0 - index as f32 / length).powi(3);
+        *sample *= LOUDNESS * (1.0 - index as f32 / length).powi(3);
     }
     tone
 }

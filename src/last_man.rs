@@ -1268,20 +1268,10 @@ impl State {
             return;
         }
         wait.start = Some(room.client.local_instant(at));
-        let prefetch = room
-            .last_man
-            .as_ref()
-            .and_then(|event| event.next_map.as_ref())
-            .filter(|map| {
-                map.set_id.is_some()
-                    && crate::library::find_map(&self.library, map).is_none()
-                    && crate::download::map_download(&self.downloads, map).is_none()
-            })
-            .cloned();
+        // No fetch of the next round's chart here: unpacking it mid-round stutters the play, and
+        // its "downloaded" notice gives the next chart away. The load window between rounds is
+        // long enough to get it then.
         self.want_attention |= self.cfg.lobby_alerts && !self.focused;
-        if let Some(map) = prefetch {
-            self.fetch_map(map);
-        }
     }
 
     pub(crate) fn last_man_stop(&mut self, round: u8) {
