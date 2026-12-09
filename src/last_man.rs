@@ -1278,7 +1278,7 @@ impl State {
                     && crate::download::map_download(&self.downloads, map).is_none()
             })
             .cloned();
-        self.call_player_back(crate::audio::Sfx::MatchStart);
+        self.want_attention |= self.cfg.lobby_alerts && !self.focused;
         if let Some(map) = prefetch {
             self.fetch_map(map);
         }
@@ -2228,9 +2228,13 @@ impl WaitingVisuals {
 pub(crate) struct WaitingCard<'a> {
     pub(crate) map_area: [f32; 3],
     pub(crate) rules: Option<&'a RoundRules>,
-    pub(crate) start: Option<Instant>,
+    pub(crate) remaining: Option<Duration>,
     pub(crate) loaded: bool,
     pub(crate) now: Instant,
+}
+
+pub(crate) fn round_seconds(remaining: Duration) -> u32 {
+    remaining.as_secs_f64().ceil() as u32
 }
 
 pub(crate) fn draw_waiting(
@@ -2243,7 +2247,7 @@ pub(crate) fn draw_waiting(
     let WaitingCard {
         map_area: [card_x, map_y, card_w],
         rules,
-        start,
+        remaining,
         loaded,
         now,
     } = card;
@@ -2294,12 +2298,10 @@ pub(crate) fn draw_waiting(
     }
 
     // Countdown or loading status.
-    let start = start.filter(|&at| at > now);
-    let (big, size, col, split) = match start {
-        Some(at) => {
-            let rem = (at - now).as_secs_f64();
-            let secs = rem.ceil() as u32;
-            let frac = rem.fract() as f32;
+    let (big, size, col, split) = match remaining {
+        Some(remaining) => {
+            let secs = round_seconds(remaining);
+            let frac = remaining.as_secs_f64().fract() as f32;
             let pop = if render::animations() {
                 (1.0 - frac).powi(3) * 3.0
             } else {
@@ -2324,7 +2326,7 @@ pub(crate) fn draw_waiting(
     style::glitch_text(
         c,
         center - text_w / 2.0,
-        if start.is_some() {
+        if remaining.is_some() {
             disc_y - size / 2.0
         } else {
             card_y + 127.0
@@ -2334,7 +2336,7 @@ pub(crate) fn draw_waiting(
         &big,
         split,
     );
-    if start.is_none()
+    if remaining.is_none()
         && let Some(left) = event.load_left(now)
     {
         c.text_centered(

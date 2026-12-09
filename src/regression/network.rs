@@ -6243,8 +6243,22 @@ fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
         ready(&mut s, &mut now);
         let room = FakeRoom::new();
         prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+        let audio = audio::Engine::silent_for_tests(48_000);
+        let commands = audio.commands_for_tests();
+        s.audio = Some(audio);
+        let sounds = || {
+            commands
+                .try_iter()
+                .filter_map(|cmd| match cmd {
+                    audio::Cmd::Sfx(sound, _) => Some(sound),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         assert!(!s.want_attention, "loading is silent");
-        let at = room.clock() + f64::from(lead) * 1000.0;
+        assert!(sounds().is_empty());
+        let ahead = now.saturating_duration_since(Instant::now());
+        let at = room.clock() + (ahead.as_secs_f64() + f64::from(lead)) * 1000.0 - 100.0;
         room.send(&ServerMsg::LastManStart { round: 5, at });
         room.send(&ServerMsg::LastManStart { round: 6, at });
         let start_time = |s: &State| {
@@ -6272,6 +6286,9 @@ fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
                     .any(|(_, text)| text == &seconds.to_string())
             );
             assert_eq!(scene_name(&s), "MpWait");
+            assert_eq!(sounds(), [audio::Sfx::LastManTick], "count {seconds}");
+            frame(&mut s, tick + Duration::from_millis(25));
+            assert!(sounds().is_empty(), "count {seconds} repeated");
             #[cfg(target_os = "linux")]
             if lead == 5 && seconds == 5 {
                 assert_snapshot("last-man-countdown", &screen(&countdown, &["fps"]));
@@ -6281,6 +6298,54 @@ fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
         assert!(!s.want_attention, "duplicate start is silent");
         frame(&mut s, start);
         assert_eq!(scene_name(&s), "MpPlay");
+        assert_eq!(sounds(), [audio::Sfx::LastManGo]);
+        frame(&mut s, start + Duration::from_millis(50));
+        assert!(sounds().is_empty());
+    }
+}
+
+#[test]
+fn last_man_spectators_and_ghosts_do_not_hear_the_round_countdown() {
+    for spectator in [false, true] {
+        let (mut s, mut now, room) = ghost_lobby(true);
+        let mut lobby = room_msg(None, true);
+        if let ServerMsg::Room { players, .. } = &mut lobby {
+            players[0].status = net::Status::Playing;
+            players[1].spectator = spectator;
+        }
+        room.send(&lobby);
+        let mut standings = ghost_snapshot(false);
+        if spectator {
+            standings.players.retain(|p| p.id != 2);
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+        let audio = audio::Engine::silent_for_tests(48_000);
+        let commands = audio.commands_for_tests();
+        s.audio = Some(audio);
+        room.send(&ServerMsg::LastManStart {
+            round: 6,
+            at: room.clock() + 3000.0,
+        });
+        room.send(&ServerMsg::Chat {
+            from: "host".into(),
+            text: "go".into(),
+        });
+        assert!(wait_for(&mut s, &mut now, |s| !s
+            .mp
+            .as_ref()
+            .unwrap()
+            .chat
+            .is_empty()));
+        for seconds in 0..=4 {
+            frame(&mut s, now + Duration::from_secs(seconds));
+        }
+        assert_eq!(scene_name(&s), "Lobby");
+        assert!(
+            commands
+                .try_iter()
+                .all(|cmd| !matches!(cmd, audio::Cmd::Sfx(..)))
+        );
     }
 }
 

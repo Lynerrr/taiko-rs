@@ -11,6 +11,7 @@ pub(crate) struct MpWait {
     loaded: Option<Box<(Beatmap, Arc<Track>)>>,
     /// When the match starts, once the server has said.
     pub(crate) start: Option<Instant>,
+    last_tick: Option<u32>,
     /// The library entry actually loaded for this match (picked freestyle difficulty or host map).
     pub(crate) entry: usize,
     /// The map left the library while waiting (e.g. library refreshed).
@@ -37,6 +38,7 @@ impl MpWait {
             rx,
             loaded: None,
             start: None,
+            last_tick: None,
             entry,
             gone: false,
             from,
@@ -150,11 +152,35 @@ impl Screen for MpWait {
                 next = Some(super::lobby::Lobby::scene());
             }
         }
-        if self.start.is_some_and(|at| frame.now >= at)
+        let remaining = self
+            .start
+            .filter(|&at| at > frame.now)
+            .map(|at| at - frame.now);
+        let contestant = self.event_round().is_some_and(|round| {
+            let Some(room) = &state.mp else { return false };
+            room.me().is_some_and(|p| !p.spectator)
+                && room.last_man.as_ref().is_some_and(|event| {
+                    event.playing == Some(round)
+                        && !event.snapshot.finished
+                        && !event.is_eliminated(room.client.id)
+                })
+        });
+        if contestant
+            && let Some(seconds) = remaining.map(last_man::round_seconds)
+            && self.last_tick.is_none_or(|last| seconds < last)
+        {
+            self.last_tick = Some(seconds);
+            state.sfx(audio::Sfx::LastManTick);
+        }
+        if self.start.is_some()
+            && remaining.is_none()
             && let Some(loaded) = self.loaded.take()
         {
             if self.event.is_some() {
                 state.stop_audio();
+                if contestant {
+                    state.sfx(audio::Sfx::LastManGo);
+                }
             }
             let (map, track) = *loaded;
             let seed = state
@@ -279,7 +305,7 @@ impl Screen for MpWait {
                     last_man::WaitingCard {
                         map_area,
                         rules: self.event.as_ref().map(|(_, rules)| rules),
-                        start: self.start,
+                        remaining,
                         loaded: self.loaded.is_some(),
                         now: frame.now,
                     },
