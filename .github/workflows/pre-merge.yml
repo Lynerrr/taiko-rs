@@ -6,8 +6,10 @@ on:
   # A push to stable warms the build caches the pull requests start from: a cache saved by a pull
   # request is only seen by that pull request, and without these every run built from nothing.
   # Pull requests into dev read stable's caches too (the default branch's are open to all).
+  # A push to dev runs every platform too: pull requests into dev check Linux only, so without
+  # this a Windows or macOS failure first showed on the release pull request into stable.
   push:
-    branches: [worktree-taiko-client]
+    branches: [worktree-taiko-client, dev]
   workflow_dispatch:
   # sync-to-dev.yml checks the stable commits it copies onto dev with this.
   workflow_call:

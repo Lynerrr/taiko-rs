@@ -630,11 +630,19 @@ fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
     }
 }
 
-/// The Last Man lobby being joined again, until when, and the next try.
+/// The Last Man lobby being joined again, until when, the next try, and when a try got in.
 pub(crate) struct Rejoin {
     room: u32,
     until: Option<Instant>,
     next: Option<Instant>,
+    joined_at: Option<Instant>,
+}
+
+impl Rejoin {
+    pub(crate) fn joined(&mut self, now: Instant) {
+        self.until.get_or_insert(now + REJOIN_FOR);
+        self.joined_at = Some(now);
+    }
 }
 
 /// The online lobby of `room` if it runs an event that hasn't finished: worth joining again
@@ -1554,14 +1562,22 @@ impl State {
         })
     }
 
+    /// Joins `room` again without leaving the screen the player is on. A drop soon after a
+    /// rejoin got in keeps the first drop's deadline: a lobby that takes the join and closes the
+    /// link again is not joined forever.
     pub(crate) fn rejoin_last_man(&mut self, room: u32) {
+        let again = self
+            .last_man_rejoin
+            .as_ref()
+            .filter(|rejoin| rejoin.room == room && rejoin.joined_at.is_some())
+            .map(|rejoin| rejoin.until);
         self.last_man_rejoin = Some(Rejoin {
             room,
-            until: None,
+            until: again.flatten(),
             next: None,
+            joined_at: None,
         });
-        self.join_last_man(room);
-        if self.mp_connecting.is_some() {
+        if again.is_none() && self.connect_last_man(room, false) {
             self.mp_status = tr!("rejoining The Last Man...").into();
         }
     }
@@ -1570,6 +1586,12 @@ impl State {
         let Some(rejoin) = &mut self.last_man_rejoin else {
             return;
         };
+        if let Some(joined_at) = rejoin.joined_at {
+            if now >= joined_at + REJOIN_FOR {
+                self.last_man_rejoin = None;
+            }
+            return;
+        }
         if self.mp.is_some() || now >= *rejoin.until.get_or_insert(now + REJOIN_FOR) {
             self.last_man_rejoin = None;
             return;
@@ -2162,8 +2184,6 @@ fn draw_minimap_strip<'a>(
     }
 }
 
-/// Round intro / waiting screen before a Last Man round begins.
-/// `rules`: the local player's rules for the round, from the room's prepare.
 #[derive(Default)]
 pub(crate) struct WaitingVisuals {
     spectrum: crate::player::Spectrum,
@@ -2216,8 +2236,10 @@ impl WaitingVisuals {
     }
 }
 
+/// Round intro / waiting screen before a Last Man round begins.
 pub(crate) struct WaitingCard<'a> {
     pub(crate) map_area: [f32; 3],
+    /// The local player's rules for the round, from the room's prepare.
     pub(crate) rules: Option<&'a RoundRules>,
     pub(crate) remaining: Option<Duration>,
     pub(crate) loaded: bool,

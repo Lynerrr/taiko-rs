@@ -800,7 +800,6 @@ impl Play {
         if let Some(health) = self.game.event_health() {
             let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);
             let pip_y = height + 3.0;
-            // Thin golden attack-charge strip showing progress toward the next combo strike.
             let step = health.combo_step();
             if step > 0 {
                 let combo = self.game.stats().combo;
@@ -833,7 +832,6 @@ impl Play {
                     }
                 }
             }
-            // Three life pips beneath the left edge of the HP bar.
             let total_lives = (health.lives + health.losses).clamp(3, 5);
             for i in 0..total_lives {
                 let px = i as f32 * 8.5 + 1.0;
