@@ -60,10 +60,10 @@ pub struct Standing {
     pub cut: Option<u8>,
 }
 
-/// A twist round's rule for everyone: Hidden (HD), Sprint (+0.25x) or Precision (PR).
+/// A twist round's rule for everyone: Crumble (CR), Sprint (+0.15x) or Precision (PR).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Twist {
-    Hidden,
+    Crumble,
     Sprint,
     Precision,
 }

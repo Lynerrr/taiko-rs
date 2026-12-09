@@ -40,7 +40,6 @@
 "Found {:.2} BPM, {}. First beat at {} ms." = "{:.2} BPM（{}）を検出。最初の拍: {} ms。"
 "Get" = "取得"
 "Go on with a map" = "譜面の編集を続ける"
-"Hidden" = "Hidden"
 "Installed" = "導入済み"
 "Keep pitch" = "ピッチ維持"
 "Local" = "ローカル"
@@ -1570,3 +1569,5 @@
 "Cut zone" = "脱落圏"
 "Cut: if the map takes fewer lives, the most damaged lose one" = "カット：譜面が奪ったライフが少なければ、最もダメージを受けた人が1つ失う"
 "The cut took one of your lives last round" = "前のラウンドでカットによりライフを1つ失った"
+"Crumble" = "Crumble"
+"lane breaks" = "レーンが割れる"

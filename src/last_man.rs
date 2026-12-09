@@ -144,21 +144,21 @@ const ICON_TARGET: Icon = [
     ".......##.......",
 ];
 
-const ICON_HIDDEN: Icon = [
-    ".............##.",
-    "............##..",
-    ".....######.##..",
-    "...#########....",
-    "..#####.###.##..",
-    ".####..##..####.",
-    "###...##.....###",
-    "###..##......###",
-    ".###.##....####.",
-    "..####....####..",
-    "...##.#######...",
-    "..##..######....",
-    ".##.............",
-    "##..............",
+const ICON_CRUMBLE: Icon = [
+    "................",
+    "................",
+    "................",
+    "######.#########",
+    "######.#########",
+    "######..########",
+    ".......#........",
+    "................",
+    "..####..........",
+    "..####...#####..",
+    "..####...#####..",
+    ".........#####..",
+    ".....##.........",
+    ".....##.........",
     "................",
     "................",
 ];
@@ -616,7 +616,7 @@ pub(crate) fn join_request(token: String, room: u32) -> crate::online::Request {
 
 fn twist_name(twist: Twist) -> &'static str {
     match twist {
-        Twist::Hidden => tr!("Hidden"),
+        Twist::Crumble => tr!("Crumble"),
         Twist::Sprint => tr!("Sprint"),
         Twist::Precision => tr!("Precision"),
     }
@@ -624,7 +624,7 @@ fn twist_name(twist: Twist) -> &'static str {
 
 fn twist_meta(twist: Twist) -> (&'static Icon, u32, &'static str) {
     match twist {
-        Twist::Hidden => (&ICON_HIDDEN, GHOST, tr!("fade out")),
+        Twist::Crumble => (&ICON_CRUMBLE, AMBER, tr!("lane breaks")),
         Twist::Sprint => (&ICON_SPRINT, AMBER, tr!("speed up")),
         Twist::Precision => (&ICON_PRECISION, LOCAL_NAME, tr!("tight OD")),
     }

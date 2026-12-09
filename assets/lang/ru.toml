@@ -40,7 +40,6 @@
 "Found {:.2} BPM, {}. First beat at {} ms." = "Найдено {:.2} BPM, {}. Первая доля на {} мс."
 "Get" = "Скачать"
 "Go on with a map" = "Продолжить работу над картой"
-"Hidden" = "Hidden"
 "Installed" = "Установлена"
 "Keep pitch" = "Сохранять тон"
 "Local" = "Локальные"
@@ -1570,3 +1569,5 @@
 "Cut zone" = "Зона вылета"
 "Cut: if the map takes fewer lives, the most damaged lose one" = "Отсечка: если карта заберёт мало жизней, их потеряют самые побитые"
 "The cut took one of your lives last round" = "Отсечка забрала у вас жизнь в прошлом раунде"
+"Crumble" = "Crumble"
+"lane breaks" = "дорожка ломается"

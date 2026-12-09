@@ -201,7 +201,7 @@ fn server_messages() -> Vec<ServerMsg> {
                 set_id: Some(124),
                 ..map_info()
             }),
-            twist: Some(taiko_proto::last_man::Twist::Hidden),
+            twist: Some(taiko_proto::last_man::Twist::Crumble),
         },
         ServerMsg::LastManStart {
             round: 1,
@@ -5900,7 +5900,7 @@ fn ghost_snapshot(struck: bool) -> taiko_proto::last_man::Snapshot {
         }
     }
     snapshot.twist = Some(Twist::Sprint);
-    snapshot.twists = vec![Twist::Hidden, Twist::Sprint, Twist::Precision];
+    snapshot.twists = vec![Twist::Crumble, Twist::Sprint, Twist::Precision];
     snapshot
 }
 
