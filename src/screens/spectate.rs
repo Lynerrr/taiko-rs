@@ -262,7 +262,7 @@ impl Screen for Spectate {
                 let ids: Vec<_> = if let Some(event) =
                     state.mp.as_ref().and_then(|room| room.last_man.as_ref())
                 {
-                    last_man::alive_by_hp(&event.snapshot.players, None)
+                    last_man::alive_in_table(&event.snapshot.players)
                         .iter()
                         .map(|p| p.id)
                         .collect()
@@ -436,7 +436,7 @@ impl Screen for Spectate {
         let event_room = state.mp.as_ref().filter(|room| room.last_man.is_some());
         let alive = event_room
             .and_then(|room| room.last_man.as_ref())
-            .map(|event| last_man::alive_by_hp(&event.snapshot.players, None));
+            .map(|event| last_man::alive_in_table(&event.snapshot.players));
         if let Some(alive) = &alive {
             v.focus = v
                 .focus

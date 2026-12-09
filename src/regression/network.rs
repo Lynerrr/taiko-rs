@@ -5876,7 +5876,7 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
                     struck: false,
                     shielded: false,
                     curse: None,
-                    damage: 0,
+                    lost: 0,
                     danger: false,
                     cut: None,
                 },
@@ -6812,7 +6812,7 @@ fn the_last_man_play_overlay_cycles_with_tab_and_respects_scoreboard_hud() {
 }
 
 #[test]
-fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships() {
+fn the_last_man_play_panel_ranks_the_table_by_points_lost_and_marks_strike_relationships() {
     let songs = Songs::new("last-man-play-ranks", &[maps::stream()]);
     let mut cfg = harness::config();
     cfg.animations = true;
@@ -6822,8 +6822,10 @@ fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships()
     let room = FakeRoom::new();
     start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
     let mut standings = last_man_snapshot(false);
-    standings.players[0].hp = 9_000;
-    standings.players[2].hp = 8_500;
+    // Points lost order the table whatever the HP: Maeko, Kitsune, Rin, Oniko, Yuki.
+    for (row, lost) in standings.players.iter_mut().zip([2, 6, 4, 8, 10]) {
+        row.lost = lost;
+    }
     standings.players[2].shielded = true;
     standings.players.reverse();
     room.send(&ServerMsg::LastManState(standings.clone()));
@@ -6853,10 +6855,19 @@ fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships()
     );
     assert!((incoming - position(&before, "Oniko").unwrap()[1] - 7.0).abs() < 4.0);
 
-    standings.players.iter_mut().find(|p| p.id == 3).unwrap().hp = 9_500;
+    standings
+        .players
+        .iter_mut()
+        .find(|p| p.id == 3)
+        .unwrap()
+        .lost = 0;
     room.send(&ServerMsg::LastManState(standings.clone()));
     assert!(wait_for(&mut s, &mut now, |s| {
-        event_of(s).snapshot.players.iter().any(|p| p.hp == 9_500)
+        event_of(s)
+            .snapshot
+            .players
+            .iter()
+            .any(|p| p.id == 3 && p.lost == 0)
     }));
     let moving = position(&frame(&mut s, now), "Kitsune").unwrap()[1];
     assert!((maeko..kitsune).contains(&moving));
@@ -6878,6 +6889,8 @@ fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships()
         .observed_strikes()
         == Some((0, 1))));
     let hit = frame(&mut s, now);
+    // The header calls the hit out; the rows keep their points lost, not a flashing percent.
+    assert!(shows(&hit, "Hit by Oniko"));
     assert_eq!(
         hit.texts
             .iter()
@@ -6886,11 +6899,12 @@ fn the_last_man_play_panel_animates_alive_ranks_and_marks_strike_relationships()
                     && hit
                         .shapes
                         .get(range.start)
-                        .is_some_and(|shape| shape.center[0] < 180.0 && shape.center[1] > 298.0)
+                        .is_some_and(|shape| shape.center[0] < 180.0)
             })
             .count(),
-        2
+        1
     );
+    assert!(shows(&hit, "-6") && shows(&hit, "-2"));
 
     let eliminated = standings.players.iter_mut().find(|p| p.id == 3).unwrap();
     eliminated.eliminated = Some(6);
@@ -7690,7 +7704,7 @@ fn crowd_snapshot(count: u32, started: bool, finished: bool) -> taiko_proto::las
                     struck: false,
                     shielded: false,
                     curse: None,
-                    damage: 0,
+                    lost: 0,
                     danger: false,
                     cut: None,
                 }
@@ -7913,7 +7927,7 @@ fn the_last_man_reports_what_misses_cost_and_reads_the_cut() {
     let state: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {
         "round": 6, "rounds": 10, "started": true, "finished": false, "cut": true,
         "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 2, "eliminated": null,
-            "accuracy": 9000, "done": false, "damage": 4200, "danger": true, "cut": 4}],
+            "accuracy": 9000, "done": false, "lost": 21, "danger": true, "cut": 4}],
     }}))
     .unwrap();
     let ServerMsg::LastManState(snapshot) = state else {
@@ -7921,7 +7935,7 @@ fn the_last_man_reports_what_misses_cost_and_reads_the_cut() {
     };
     assert!(snapshot.cut);
     let row = &snapshot.players[0];
-    assert_eq!((row.damage, row.danger, row.cut), (4200, true, Some(4)));
+    assert_eq!((row.lost, row.danger, row.cut), (21, true, Some(4)));
     let older = serde_json::to_value(last_man_snapshot(false)).unwrap();
     assert!(older.get("cut").is_none());
     assert!(older["players"][0].get("danger").is_none());
@@ -7945,6 +7959,7 @@ fn the_last_man_play_panel_marks_the_cut_zone() {
     now += Duration::from_millis(500);
     let shown = screen(&frame(&mut s, now), &[]);
     assert!(shown.contains("Cut zone"), "{shown}");
+    assert!(shown.contains("3 above the cut"), "{shown}");
 }
 
 #[test]
@@ -7967,7 +7982,7 @@ fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
     let canvas = frame(&mut s, now);
     let shown = screen(&canvas, &[]);
     assert!(
-        shown.contains("Cut: if the map takes fewer lives, the most damaged lose one"),
+        shown.contains("Cut: the table's bottom loses a life · OK -1, miss or hit -2"),
         "{shown}"
     );
     assert!(

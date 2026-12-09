@@ -48,10 +48,10 @@ pub struct Standing {
     /// Cheers spectators and ghosts sent this player over the event.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cheers: u32,
-    /// What the cut ranks by this round: HP misses cost before regeneration, plus each strike
-    /// taken at a full strike's weight (`FULL_HP` is all of the HP).
+    /// Points lost this round, what the round's table ranks by: an OK costs 1, a miss or a
+    /// strike taken 2.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub damage: u32,
+    pub lost: u32,
     /// Would lose a life to the cut if the round ended now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub danger: bool,
@@ -90,7 +90,7 @@ pub struct Snapshot {
     /// nobody won (everyone out, or a solo run).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub winners: Vec<u32>,
-    /// The round ends with a cut: the most damaged lose a life unless the round took enough.
+    /// The round ends with a cut: the bottom of the table loses a life unless the round took enough.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }

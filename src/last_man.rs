@@ -701,7 +701,6 @@ struct HitCue {
 
 struct RowHit {
     at: Instant,
-    amount: u16,
     incoming: bool,
 }
 
@@ -901,7 +900,7 @@ impl Session {
     ) {
         let animate = render::animations();
         let follow = if animate {
-            1.0 - (-dt_ms / 90.0).exp()
+            1.0 - (-dt_ms / 200.0).exp()
         } else {
             1.0
         };
@@ -1026,18 +1025,11 @@ impl Session {
         (progress < 1.0).then_some((hit, 1.0 - progress))
     }
 
-    fn record_row_hit(&mut self, at: Instant, from: u32, target: u32, amount: u16) {
+    fn record_row_hit(&mut self, at: Instant, from: u32, target: u32) {
         self.row_hits
             .retain(|_, hit| at.saturating_duration_since(hit.at) < HIT_TIME);
         for (id, incoming) in [(from, false), (target, true)] {
-            self.row_hits.insert(
-                id,
-                RowHit {
-                    at,
-                    amount,
-                    incoming,
-                },
-            );
+            self.row_hits.insert(id, RowHit { at, incoming });
         }
     }
 
@@ -1378,7 +1370,7 @@ impl State {
         }
         let at = render::frame_now();
         if !incoming && room.client.id != Some(from) {
-            event.record_row_hit(at, from, target, amount);
+            event.record_row_hit(at, from, target);
             return;
         }
         if !event.strikes.insert((round, target, sequence)) {
@@ -1393,7 +1385,7 @@ impl State {
             incoming,
             amount,
         });
-        event.record_row_hit(at, from, target, amount);
+        event.record_row_hit(at, from, target);
     }
 
     pub(crate) fn last_man_strike(&mut self, target: u32) {
@@ -1661,16 +1653,11 @@ fn is_alive(player: &Standing) -> bool {
     player.eliminated.is_none() && player.lives > 0
 }
 
-fn hp_rank(player: &Standing, local_hp: Option<(u32, u16)>) -> (u16, std::cmp::Reverse<u32>) {
-    let hp = local_hp
-        .filter(|&(id, _)| id == player.id)
-        .map_or(player.hp, |(_, hp)| hp);
-    (hp, std::cmp::Reverse(player.id))
-}
-
-pub(crate) fn alive_by_hp(players: &[Standing], local_hp: Option<(u32, u16)>) -> Vec<&Standing> {
+/// The round's table, as the server ranks it for strikes: fewest points lost first, ties on
+/// the lower id.
+pub(crate) fn alive_in_table(players: &[Standing]) -> Vec<&Standing> {
     let mut alive: Vec<_> = players.iter().filter(|p| is_alive(p)).collect();
-    alive.sort_unstable_by_key(|p| std::cmp::Reverse(hp_rank(p, local_hp)));
+    alive.sort_unstable_by_key(|p| (p.lost, p.id));
     alive
 }
 
@@ -1752,8 +1739,7 @@ pub(crate) fn draw_play(
         return;
     }
 
-    let local_hp = local_id.zip(local_health.map(|(hp, _)| hp));
-    let ranked = alive_by_hp(&snapshot.players, local_hp);
+    let ranked = alive_in_table(&snapshot.players);
     let target = local_id.and_then(|id| strike_target(&ranked, id));
     let attacker = local_id.and_then(|id| {
         let own = ranked.iter().position(|p| p.id == id)?;
@@ -1779,8 +1765,10 @@ pub(crate) fn draw_play(
     let header_h = 20.0;
     let minimap_h = if alive > visible.len() { 12.0 } else { 0.0 };
     let out_h = if out > 0 { 13.0 } else { 0.0 };
+    let cut_note = cut_note(snapshot, &ranked, local_id);
+    let note_h = if cut_note.is_some() { 12.0 } else { 0.0 };
     let rows_bottom = y + header_h + row_count * row_h;
-    let height = rows_bottom - y + minimap_h + out_h + 3.0;
+    let height = rows_bottom - y + minimap_h + note_h + out_h + 3.0;
 
     c.round_rect(
         [x, y],
@@ -1879,8 +1867,17 @@ pub(crate) fn draw_play(
             [x + 6.0, rows_bottom + 3.0, width - 12.0, 8.0],
         );
     }
+    if let Some((note, ink)) = cut_note {
+        c.text(
+            x + 8.0,
+            rows_bottom + minimap_h + 3.0,
+            6.5,
+            rgba(ink, 0.95),
+            &Canvas::fit(6.5, width - 16.0, &note),
+        );
+    }
     if out > 0 {
-        let gy = rows_bottom + minimap_h + 4.0;
+        let gy = rows_bottom + minimap_h + note_h + 4.0;
         let icons = out.min(3);
         for i in 0..icons {
             style::icon(
@@ -1899,6 +1896,32 @@ pub(crate) fn draw_play(
             rgba(GHOST, 0.95),
             &tr!("{out} out"; out),
         );
+    }
+}
+
+/// Where the local player stands against the cut: places above it, or in it.
+fn cut_note(
+    snapshot: &Snapshot,
+    table: &[&Standing],
+    local_id: Option<u32>,
+) -> Option<(String, u32)> {
+    if snapshot.duel {
+        return None;
+    }
+    if !snapshot.cut {
+        return Some((tr!("No cut this round").into(), style::ink::SECONDARY));
+    }
+    let first = table.iter().position(|p| p.danger)?;
+    match local_id.and_then(|id| table.iter().position(|p| p.id == id)) {
+        Some(own) if table[own].danger => Some((tr!("You're in the cut zone").into(), RED)),
+        Some(own) if own < first => {
+            let places = table[own + 1..first].iter().filter(|p| !p.danger).count() + 1;
+            Some((tr!("{places} above the cut"; places).to_string(), GREEN))
+        }
+        _ => {
+            let zone = table.iter().filter(|p| p.danger).count();
+            Some((tr!("{zone} in the cut zone"; zone).to_string(), RED))
+        }
     }
 }
 
@@ -1969,13 +1992,18 @@ fn draw_play_row(
     } else {
         row.name.clone()
     };
-    let detail = match hit {
-        Some((hit, _)) => format!("-{:.0}%", fraction(hit.amount) * 100.0),
-        None => format!("{lives}L {:.0}%", fraction(hp) * 100.0),
+    let detail = if row.lost == 0 {
+        "0".to_string()
+    } else {
+        format!("-{}", row.lost)
     };
     let size = 6.5;
+    let heart = 5.0;
+    let hearts_w = f32::from(lives.clamp(3, 5)) * (heart + 1.5);
     let right = x + width - 4.0;
-    let name_right = right - Canvas::text_width(size, &detail) - 6.0;
+    draw_hearts(c, right - hearts_w + 1.5, y + 2.0, lives, heart, 1.5);
+    let detail_right = right - hearts_w - 3.0;
+    let name_right = detail_right - Canvas::text_width(size, &detail) - 6.0;
     c.text(
         name_x,
         y + 1.5,
@@ -1994,7 +2022,7 @@ fn draw_play_row(
     } else {
         style::ink::SECONDARY
     };
-    c.text_right(right, y + 1.5, size, rgba(detail_ink, 0.98), &detail);
+    c.text_right(detail_right, y + 1.5, size, rgba(detail_ink, 0.98), &detail);
     draw_row_bar(
         c,
         event,
@@ -2032,6 +2060,8 @@ fn draw_minimap_strip<'a>(
             let fill_h = (h * cur.clamp(0.08, 1.0)).max(1.5);
             let col = if own {
                 LOCAL_NAME
+            } else if p.danger {
+                RED
             } else if cur < 0.25 {
                 AMBER
             } else {
@@ -2064,7 +2094,7 @@ pub(crate) fn draw_waiting(
     let card_w = (c.width - 48.0).clamp(280.0, 420.0);
     let grace_ms = rules.map_or(0, |rules| rules.grace_ms);
     let cut = (snapshot.cut && !snapshot.duel)
-        .then(|| tr!("Cut: if the map takes fewer lives, the most damaged lose one").to_string());
+        .then(|| tr!("Cut: the table's bottom loses a life · OK -1, miss or hit -2").to_string());
     let extra_lines = usize::from(grace_ms > 0) + usize::from(cut.is_some());
     let card_h = 200.0 + 14.0 * extra_lines as f32;
     let card_x = (c.width - card_w) / 2.0;
@@ -2401,6 +2431,7 @@ pub(crate) fn draw_spectate_standing(
         y + 3.0,
         player.lives,
         4.5,
+        2.0,
     );
     let hp = fraction(player.hp) as f32;
     c.rect(
@@ -3168,7 +3199,14 @@ pub(crate) fn draw_podium(
 
         // Lives hearts row on podium card if alive.
         if row.eliminated.is_none() && ch >= 66.0 {
-            draw_hearts(c, cx + card_w / 2.0 - 15.0, cy + ch - 14.0, row.lives, 8.0);
+            draw_hearts(
+                c,
+                cx + card_w / 2.0 - 15.0,
+                cy + ch - 14.0,
+                row.lives,
+                8.0,
+                2.0,
+            );
         }
     }
     count
@@ -3323,9 +3361,9 @@ pub(crate) fn draw_heart(c: &mut Canvas, center: [f32; 2], size: f32, ink: u32, 
     style::icon(c, &ICON_HEART, center, size, ink, alpha);
 }
 
-fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32) {
+fn draw_hearts(c: &mut Canvas, x: f32, y: f32, lives: u8, size: f32, gap: f32) {
     let total = lives.clamp(3, 5);
-    let step = size + 2.0;
+    let step = size + gap;
     for i in 0..total {
         let alive = i < lives;
         let col = if alive {
@@ -3501,6 +3539,7 @@ fn draw_lobby_row(
             text_y,
             lives,
             6.5,
+            2.0,
         );
     }
     c.text_right(
@@ -3614,12 +3653,12 @@ mod tests {
     }
 
     #[test]
-    fn the_strike_target_is_the_rooms_nearest_above_by_hp_past_the_shielded() {
-        let mk = |id: u32, hp: u16, shielded: bool| Standing {
+    fn the_strike_target_is_the_nearest_above_in_the_table_past_the_shielded() {
+        let mk = |id: u32, lost: u32, shielded: bool| Standing {
             cheers: 0,
             id,
             name: format!("P{id}"),
-            hp,
+            hp: 9_000,
             lives: 3,
             accuracy: 9500,
             eliminated: None,
@@ -3627,29 +3666,25 @@ mod tests {
             struck: false,
             shielded,
             curse: None,
-            damage: 0,
+            lost,
             danger: false,
             cut: None,
         };
-        // Listed out of HP order, as a join order would put them.
+        // Listed out of table order, as a join order would put them.
         let players = vec![
-            mk(1, 4_000, false),
-            mk(2, 9_000, false),
-            mk(3, 6_000, false),
-            mk(4, 6_000, false),
-            mk(5, 7_000, true),
+            mk(1, 12, false),
+            mk(2, 0, false),
+            mk(3, 4, false),
+            mk(4, 4, false),
+            mk(5, 2, true),
         ];
-        // Tied with P3 at 6000: the lower id ranks higher, so P3 is above P4.
-        assert_eq!(strike_target(&alive_by_hp(&players, None), 4), Some(3));
+        let table = alive_in_table(&players);
+        // Tied with P3 on 4 lost: the lower id ranks higher, so P3 is above P4.
+        assert_eq!(strike_target(&table, 4), Some(3));
         // P5 above P3 is shielded: the strike goes on to P2.
-        assert_eq!(strike_target(&alive_by_hp(&players, None), 3), Some(2));
-        // Our own fresher HP counts: at 9500 nobody is above, so the nearest below.
-        assert_eq!(
-            strike_target(&alive_by_hp(&players, Some((1, 9_500))), 1),
-            Some(2)
-        );
+        assert_eq!(strike_target(&table, 3), Some(2));
         // The top player strikes down.
-        assert_eq!(strike_target(&alive_by_hp(&players, None), 2), Some(3));
+        assert_eq!(strike_target(&table, 2), Some(3));
     }
 
     #[test]
