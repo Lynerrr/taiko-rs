@@ -248,6 +248,18 @@ pub(crate) fn session(mapguessr: bool) -> multiplayer::Session {
                 .ok()
         })
         .expect("host a room on this machine");
+    // The room sends its own roster once it has us. Taken in later, it would replace the one set
+    // here at whatever frame it arrives, sooner or later depending on the machine.
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until
+        && !s
+            .client
+            .poll()
+            .iter()
+            .any(|msg| matches!(msg, net::ServerMsg::Room { .. }))
+    {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let e = entry(0, 0, true);
     s.map = Some(net::MapInfo {
         hash: 1,
