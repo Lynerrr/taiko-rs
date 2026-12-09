@@ -163,6 +163,33 @@ impl Screen for Lobby {
             state.scene = MpMenu::scene();
             return;
         };
+        if let Some(event) = &s.last_man {
+            match code {
+                KeyCode::Enter | KeyCode::NumpadEnter if event.snapshot.finished => {
+                    state.scene = super::last_man_results::Ceremony::scene();
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter
+                    if (s.is_host() || state.admin) && !event.snapshot.started =>
+                {
+                    s.client.send(net::ClientMsg::StartMatch);
+                }
+                KeyCode::KeyW if last_man::can_watch(s, event) && s.have_map => {
+                    s.client.send(net::ClientMsg::Spectate(true));
+                }
+                KeyCode::KeyT => state.focus_lobby_chat(),
+                KeyCode::KeyD => {
+                    if let Some((map, None)) = event.lobby_map(s)
+                        && crate::download::map_download(&state.downloads, map).is_none()
+                    {
+                        let map = map.clone();
+                        state.fetch_map(map);
+                    }
+                }
+                KeyCode::Escape => state.leave_room("left the room"),
+                _ => {}
+            }
+            return;
+        }
         if s.mapguessr {
             state.guessr_key(code);
             return;
@@ -465,7 +492,30 @@ impl Screen for Lobby {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
+        if let Some(s) = &mut state.mp
+            && let Some(event) = &mut s.last_man
+        {
+            event.tick_visuals(canvas.dt_ms, s.client.id, None);
+        }
         match &state.mp {
+            Some(s) if s.last_man.is_some() => {
+                let event = s.last_man.as_ref().unwrap();
+                last_man::draw_lobby(
+                    canvas,
+                    s,
+                    event,
+                    state.admin,
+                    frame.lobby_download.is_some()
+                        || event.lobby_map(s).is_some_and(|(map, _)| {
+                            crate::download::map_download(&state.downloads, map).is_some()
+                        }),
+                    state.last_man_ghosts,
+                    state.last_man_cheers,
+                    frame.now,
+                );
+                let width = canvas.width - crate::social::TAB_ROOM - 24.0;
+                state.draw_last_man_map(canvas, [12.0, 46.0, width], None);
+            }
             Some(s) if s.mapguessr => {
                 if let Some(g) = &mut state.guessr {
                     mapguessr::draw_lobby(canvas, s, g, state.cfg.scroll_speed, Instant::now());

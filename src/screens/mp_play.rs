@@ -94,8 +94,40 @@ impl Screen for MpPlay {
         if repeat || state.handle_global_key(code, window) {
             return;
         }
+        if code == KeyCode::Space
+            && state.play.as_deref().is_some_and(|game| game.can_skip())
+            && let Some(room) = state.mp.as_mut().filter(|room| room.last_man.is_some())
+        {
+            room.ask_to_skip();
+            return;
+        }
         let quit_armed = &mut self.quit_armed;
+        let event = state.mp.as_mut().and_then(|s| s.last_man.as_mut());
         if let Some(game) = state.play.as_deref_mut() {
+            if let Some(event) = event {
+                match code {
+                    KeyCode::Escape
+                        if quit_armed
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) =>
+                    {
+                        event.report(game, true, true);
+                        state.stop_audio();
+                        state.clear_pending_play();
+                        state.scene = super::lobby::Lobby::scene();
+                    }
+                    KeyCode::Escape => {
+                        *quit_armed = Some(Instant::now());
+                        state.toast(tr!("press Esc again to forfeit").into());
+                    }
+                    KeyCode::KeyO => state.apply_live_offset(),
+                    KeyCode::Tab => {
+                        let label = event.cycle_overlay();
+                        state.toast(label.into());
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match code {
                 KeyCode::KeyO => state.apply_live_offset(),
                 KeyCode::Tab => {
@@ -216,8 +248,9 @@ impl Screen for MpPlay {
         let game = state.play.as_deref_mut()?;
         let (now, hidden, visual_offset) = (frame.now, frame.hidden, frame.visual_offset);
         let mut next = None;
+        let event_game = game.event_health().is_some();
         let done = game.update(now, sound(&state.audio), state.play_offset);
-        if state.auto || game.mods().has(mods::Mod::Autoplay) {
+        if !event_game && (state.auto || game.mods().has(mods::Mod::Autoplay)) {
             game.set_autoplay_style(state.cfg.autoplay);
             game.autoplay(sound(&state.audio));
         }
@@ -237,6 +270,20 @@ impl Screen for MpPlay {
             game.set_team(team);
         }
         let live = multiplayer::live_from(game);
+        let event_health = game.event_health().map(|health| {
+            let hp = (game.hp() * f64::from(taiko_proto::last_man::FULL_HP)).round() as u16;
+            (hp, health.lives)
+        });
+        let mut life_lost_pulse = 0.0;
+        if let Some(room) = &mut state.mp
+            && let Some(event) = &mut room.last_man
+            && event_health.is_some()
+        {
+            event.tick_visuals(canvas.dt_ms, room.client.id, event_health);
+            if !state.cfg.calm_maps {
+                life_lost_pulse = event.life_lost_pulse(now);
+            }
+        }
         let mp = &state.mp;
         draw_game_area(
             canvas,
@@ -246,11 +293,73 @@ impl Screen for MpPlay {
             &state.hover,
             area_backdrop,
             |c| {
+                last_man::draw_life_loss_pulse(c, life_lost_pulse);
                 game.draw_playfield(c, game.scroll_speed());
             },
         );
         let touch_controls = state.touch_used || mobile::active();
+        game.view.event_hp_flash = mp
+            .as_ref()
+            .and_then(|room| room.last_man.as_ref())
+            .map_or(0.0, |event| event.hp_flash(now));
+        game.view.event_hit_delta = mp
+            .as_ref()
+            .and_then(|room| room.last_man.as_ref())
+            .and_then(|event| event.hit_delta(now));
         game.draw_hud_with_intro(canvas, touch_controls);
+        if event_game {
+            if let Some(room) = mp.as_ref().filter(|s| {
+                game.can_skip() && (!touch_controls || s.skip_asked || s.skip_votes.is_some())
+            }) {
+                multiplayer::draw_skip_votes(canvas, room);
+            }
+            let mut finished = false;
+            if let Some(room) = &mut state.mp
+                && let Some(event) = &mut room.last_man
+                && let Some((_, lives)) = event_health
+            {
+                if !hidden.has(hud::Part::Scoreboard) && event.overlay_visible() {
+                    game.placed_from(canvas, hud::Part::Scoreboard, [12.0, 276.0], |c| {
+                        last_man::draw_play(c, event, room.client.id, event_health, now);
+                    });
+                }
+                if let Some(id) = room.client.id {
+                    let (_, [width, height], _) = game.part_box(canvas, hud::Part::Health);
+                    game.placed_from(canvas, hud::Part::Health, [0.0, 0.0], |c| {
+                        event.draw_cheers(c, id, [width - 4.0, height + 33.0], width, now);
+                    });
+                }
+                finished = done || lives == 0;
+                event.report(game, finished, false);
+                event.flush_report(&room.client, now);
+                if room.last_live.elapsed() >= Duration::from_millis(100) {
+                    room.last_live = now;
+                    if game.inputs().len() > room.inputs_sent {
+                        let inputs = game.inputs()[room.inputs_sent..].to_vec();
+                        room.inputs_sent = game.inputs().len();
+                        room.client.send(net::ClientMsg::Inputs {
+                            inputs,
+                            anti_mash: true,
+                        });
+                    }
+                }
+            }
+            if finished {
+                state.stop_audio();
+                state.clear_pending_play();
+                let round = state
+                    .mp
+                    .as_ref()
+                    .and_then(|room| room.last_man.as_ref())
+                    .and_then(|event| event.playing)
+                    .unwrap_or(0);
+                return Some(super::last_man_results::Finale::scene(
+                    round,
+                    state.play.take(),
+                ));
+            }
+            return None;
+        }
         // The intro is skipped once every player asks: how many have.
         if let Some(s) = mp.as_ref().filter(|s| {
             game.can_skip() && (!touch_controls || s.skip_asked || s.skip_votes.is_some())

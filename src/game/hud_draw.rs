@@ -27,7 +27,11 @@ impl Play {
         let t = self.game.time();
         let w = c.width;
         if let Some(text) = &self.view.banner {
+            // Between the fps counter and the score at the top right, centred when it fits.
+            let (left, right) = (64.0, w - 190.0);
+            let text = &Canvas::fit(9.0, (right - left).max(160.0) - 24.0, text);
             let tw = Canvas::text_width(9.0, text);
+            let bx = (w / 2.0 - tw / 2.0 - 12.0).min(right - tw - 24.0).max(left);
             // Defense has its lives panel up there: the banner goes under it.
             let by = if self.game.defense().is_some() {
                 90.0
@@ -35,14 +39,14 @@ impl Play {
                 14.0
             };
             c.round_rect(
-                [w / 2.0 - tw / 2.0 - 12.0, by],
+                [bx, by],
                 [tw + 24.0, 20.0],
                 10.0,
                 rgba(0x173049, 0.9),
                 rgba(0x4fb4ff, 1.0),
                 1.0,
             );
-            c.text_centered(w / 2.0, by + 5.5, 9.0, rgba(WHITE, 1.0), text);
+            c.text(bx + 12.0, by + 5.5, 9.0, rgba(WHITE, 1.0), text);
         }
 
         self.draw_defense(c, t, w);
@@ -580,7 +584,9 @@ impl Play {
         }
         // HP: has to be at least half full at the end (the mark), like osu!taiko. Defense goes
         // by the team's lives instead (its panel).
-        if self.view.show_hp && shown(Part::Health) && self.game.defense().is_none() {
+        if self.game.event_health().is_some()
+            || (self.view.show_hp && shown(Part::Health) && self.game.defense().is_none())
+        {
             self.in_place(c, Part::Health, |c, [hw, _], _| self.draw_health(c, hw));
         }
         if !self.game.mods().is_empty() && shown(Part::Mods) {
@@ -790,6 +796,109 @@ impl Play {
             if !active {
                 c.rect(hw / 2.0 - 0.75, -2.0, 1.5, 12.0, rgba(WHITE, 0.8));
             }
+        }
+        if let Some(health) = self.game.event_health() {
+            let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);
+            let pip_y = height + 3.0;
+            // Thin golden attack-charge strip showing progress toward the next combo strike.
+            let step = health.combo_step();
+            if step > 0 {
+                let combo = self.game.stats().combo;
+                let frac = if combo > 0 && combo.is_multiple_of(step) {
+                    1.0
+                } else {
+                    (combo % step) as f32 / step as f32
+                };
+                let bar_x = 30.0;
+                let bar_w = (width - bar_x).max(0.0);
+                if bar_w > 12.0 {
+                    c.round_rect(
+                        [bar_x, pip_y + 1.5],
+                        [bar_w, 2.5],
+                        1.25,
+                        rgba(0x15151d, 0.72),
+                        rgba(0x3a3a4e, 0.6),
+                        0.5,
+                    );
+                    if frac > 0.0 {
+                        let col = if frac >= 0.85 { 0xffcf76 } else { 0xe5a94c };
+                        c.round_rect(
+                            [bar_x, pip_y + 1.5],
+                            [bar_w * frac, 2.5],
+                            1.25,
+                            rgba(col, 0.9),
+                            rgba(0, 0.0),
+                            0.0,
+                        );
+                    }
+                }
+            }
+            // Three life pips beneath the left edge of the HP bar.
+            let total_lives = (health.lives + health.losses).clamp(3, 5);
+            for i in 0..total_lives {
+                let px = i as f32 * 8.5 + 1.0;
+                let alive = i < health.lives;
+                let fill = if alive {
+                    if health.lives == 1 {
+                        0xff5575
+                    } else {
+                        0xffcf76
+                    }
+                } else {
+                    0x262634
+                };
+                let edge = if alive { 0xffffff } else { 0x4b4b63 };
+                c.round_rect(
+                    [px, pip_y],
+                    [6.0, 5.5],
+                    2.0,
+                    rgba(fill, if alive { 0.95 } else { 0.7 }),
+                    rgba(edge, if alive { 0.55 } else { 0.45 }),
+                    0.75,
+                );
+            }
+            if self.view.event_hp_flash > 0.0 {
+                c.round_rect(
+                    [-1.0, -1.0],
+                    [width + 2.0, height + 2.0],
+                    3.0,
+                    rgba(0xff5575, self.view.event_hp_flash * 0.22),
+                    rgba(0xff5575, self.view.event_hp_flash * 0.9),
+                    1.25,
+                );
+            }
+            if let Some((pct, progress)) = self.view.event_hit_delta {
+                let alpha = (1.0 - progress).clamp(0.0, 1.0);
+                let dy = -progress * 8.0;
+                let label = format!("-{pct}%");
+                // Left of the bar: the bar ends at the screen's right edge.
+                c.text_right(-5.0, dy, 7.5, rgba(0xff5575, alpha), &label);
+            }
+            let grace_ms = self.game.event_grace_left_ms();
+            if grace_ms > 0.0 {
+                let shield = rgba(0x78daff, 1.0);
+                c.round_rect(
+                    [-1.0, -1.0],
+                    [width + 2.0, height + 2.0],
+                    3.0,
+                    rgba(0, 0.0),
+                    shield,
+                    1.25,
+                );
+                let seconds = (grace_ms / 100.0).ceil() / 10.0;
+                let label = tr!("Invulnerable {seconds:.1}s"; seconds);
+                c.text_right(width, pip_y + 8.0, 7.5, shield, &label);
+            }
+        } else if self.view.event_hp_flash > 0.0 {
+            let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);
+            c.round_rect(
+                [-1.0, -1.0],
+                [width + 2.0, height + 2.0],
+                3.0,
+                rgba(0xff5575, self.view.event_hp_flash * 0.30),
+                rgba(0xff5575, self.view.event_hp_flash),
+                1.5,
+            );
         }
     }
 

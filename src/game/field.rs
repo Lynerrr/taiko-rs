@@ -57,6 +57,8 @@ pub struct View {
     pub(super) visible: Vec<usize>,
     /// Draw the HP bar (not in calibration).
     pub show_hp: bool,
+    pub event_hp_flash: f32,
+    pub event_hit_delta: Option<(u8, f32)>,
     /// Show the live offset suggestion under the hit error meter.
     pub show_offset_hint: bool,
     /// The key that applies it, if it has one.
@@ -133,6 +135,8 @@ impl View {
             note_blocks,
             visible: Vec::new(),
             show_hp: true,
+            event_hp_flash: 0.0,
+            event_hit_delta: None,
             show_offset_hint: false,
             offset_key: None,
             kiai_effects: true,
@@ -3651,7 +3655,7 @@ pub(super) const FOCUS_BURST_MS: f64 = 600.0;
 /// (the same units as ours) from its right edge to the hit target at x = 160; lazer copies that as
 /// a time range, with the aspect ratio clamped to 5:4..16:9. Our hit target is osu!'s too, so this
 /// is 1.0 except outside that aspect range, where the lane is longer or shorter than osu!'s.
-pub(super) fn osu_speed_scale(w: f32) -> f64 {
+pub(crate) fn osu_speed_scale(w: f32) -> f64 {
     let aspect = (w / VIRTUAL_HEIGHT).clamp(5.0 / 4.0, 16.0 / 9.0) as f64;
     (w - HIT_X).max(1.0) as f64 / (aspect * VIRTUAL_HEIGHT as f64 - 160.0)
 }
