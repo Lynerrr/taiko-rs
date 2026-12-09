@@ -6949,6 +6949,63 @@ fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
 }
 
 #[test]
+fn last_man_watch_all_shares_room_chat_and_keeps_spectate_keys_out_of_it() {
+    let songs = Songs::new("last-man-watch-chat", &[maps::basics()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+    start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+
+    let counts = |s: &State| {
+        let room = s.mp.as_ref().unwrap();
+        (room.chat.len(), room.chat_unread)
+    };
+    let say = |text: &str| {
+        room.send(&ServerMsg::Chat {
+            from: "Maeko".into(),
+            text: text.into(),
+        });
+    };
+    say("good luck");
+    assert!(wait_for(&mut s, &mut now, |s| counts(s) == (1, 1)));
+    let closed = frame(&mut s, now);
+    assert!(shows(&closed, "CHAT  1"));
+    assert!(!shows(&closed, "good luck"));
+
+    click_drawn(&mut s, hit::Hit::EventChatToggle);
+    let opened = frame(&mut s, now);
+    assert!(shows(&opened, "good luck"));
+    assert_eq!(counts(&s), (1, 0));
+    let tiles = watch_tiles(&s);
+    assert!(!tiles.is_empty());
+    say("new message");
+    assert!(wait_for(&mut s, &mut now, |s| counts(s).0 == 2));
+    assert_eq!(counts(&s), (2, 0));
+    type_text(&mut s, "watch again", now);
+    press(&mut s, KeyCode::ArrowLeft, now);
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Tab, now);
+    assert_eq!(watch_tiles(&s), tiles);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg, ClientMsg::Chat(text) if text == "watch again"
+    )));
+    assert_eq!(watch_tiles(&s), tiles);
+    assert!(!room.received().iter().any(|line| line.contains("Spectate")));
+
+    press(&mut s, KeyCode::Escape, now);
+    let closed = frame(&mut s, now);
+    assert_eq!(scene_name(&s), "Spectate");
+    assert!(!shows(&closed, "new message"));
+    press(&mut s, KeyCode::KeyT, now);
+    assert!(shows(&frame(&mut s, now), "new message"));
+    click_drawn(&mut s, hit::Hit::EventChatToggle);
+    press(&mut s, KeyCode::ArrowRight, now);
+    frame(&mut s, now);
+    assert!(watch_tiles(&s).is_empty());
+}
+
+#[test]
 fn last_man_spectators_and_ghosts_cheer_from_tiles_and_focus_with_a_cooldown() {
     for ghost in [false, true] {
         let songs = Songs::new("last-man-cheer-watch", &[maps::basics()]);

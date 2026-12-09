@@ -1,6 +1,7 @@
 //! Watching a multiplayer match in progress, `SPECTATE_DELAY` behind it: one game per player,
 //! fed with their presses.
 
+use super::event_chat::EventChat;
 use super::lobby::Lobby;
 use super::mp_results::MpResults;
 use super::play::draw_spectate_lane;
@@ -104,10 +105,10 @@ impl SpectateView {
         let tile_width = width / columns as f32;
         let tile_height = (height / rows as f32).min(154.0);
         let header = tr!("Watch all · Click a player or use ←/→ to focus");
-        let header_width = c.width - 64.0;
+        let header_width = c.width - 96.0;
         let header_size = Canvas::fit_size(9.0, 6.0, header_width, header);
         c.text_centered(
-            c.width / 2.0 + 22.0,
+            c.width / 2.0 + 40.0,
             15.0,
             header_size,
             rgba(last_man::OPEN_COLOUR, 1.0),
@@ -172,11 +173,15 @@ impl SpectateView {
 /// A match being watched.
 pub(crate) struct Spectate {
     pub(crate) view: Box<SpectateView>,
+    pub(crate) chat: EventChat,
 }
 
 impl Spectate {
     pub(crate) fn scene(view: Box<SpectateView>) -> Scene {
-        Scene::Other(Box::new(Spectate { view }))
+        Scene::Other(Box::new(Spectate {
+            view,
+            chat: EventChat::default(),
+        }))
     }
 }
 
@@ -249,6 +254,14 @@ impl Screen for Spectate {
     }
 
     fn key(&mut self, state: &mut State, key: Key) {
+        if state
+            .mp
+            .as_ref()
+            .is_some_and(|room| room.last_man.is_some())
+            && self.chat.key(state, key)
+        {
+            return;
+        }
         let Key {
             code,
             repeat,
@@ -559,6 +572,13 @@ impl Screen for Spectate {
         } else if !v.games.is_empty() {
             let dt = v.watch_dt(frame.now);
             draw_spectate_all(canvas, &mut v.games, &v.players, scroll, &mut v.zones, dt);
+        }
+        if let Some(room) = state.mp.as_mut().filter(|room| room.last_man.is_some()) {
+            self.chat.draw(
+                canvas,
+                room,
+                [6.0, 6.0, (canvas.width - 12.0).min(320.0), 120.0],
+            );
         }
         next
     }

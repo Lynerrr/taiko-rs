@@ -289,4 +289,6 @@ pub enum Hit {
     TextField,
     /// The line to write on under the lobby's chat.
     LobbyChat,
+    EventChatToggle,
+    EventChatPanel,
 }

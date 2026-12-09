@@ -1219,6 +1219,12 @@ impl State {
         self.scene.screen().is_some_and(|s| s.room_lobby())
     }
 
+    fn event_chat_open(&self) -> bool {
+        self.scene
+            .screen_as::<Spectate>()
+            .is_some_and(|watch| watch.chat.open)
+    }
+
     /// Scenes that use the gameplay present mode; everything else is a menu.
     fn in_song(&self) -> bool {
         self.scene.screen().is_some_and(|s| s.in_song())
@@ -8949,8 +8955,7 @@ impl State {
     /// T or a click on the chat line: the keys go to a message until Enter or Esc.
     fn focus_lobby_chat(&mut self) {
         if let Some(s) = self.mp.as_mut().filter(|s| !s.mapguessr) {
-            s.chat_input.get_or_insert_with(String::new);
-            s.chat_caret = s.chat_input.as_ref().map_or(0, |t| t.chars().count());
+            s.focus_chat();
         }
     }
 
@@ -11600,7 +11605,7 @@ impl State {
             .mp
             .as_ref()
             .and_then(|s| s.chat_input.as_ref())
-            .filter(|_| self.in_lobby())
+            .filter(|_| self.in_lobby() || self.event_chat_open())
         {
             return Some(("Chat".into(), typed.clone()));
         }
@@ -13814,14 +13819,14 @@ impl State {
             }
             ServerMsg::Skipped { from, at } => {
                 let at = at.and_then(|at| Some(self.mp.as_ref()?.client.local_instant(at)));
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     v.skipped.insert(from);
                     v.skipped_at = v.skipped_at.max(at);
                     v.follow_skip(self.audio.as_ref(), self.play_offset, Instant::now());
                 }
             }
             ServerMsg::Inputs { from, inputs, .. } => {
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     match v.games.iter_mut().find(|(id, _)| *id == from) {
                         Some((_, g)) => {
                             if let Some((list, _)) = g.replay_mut() {
@@ -13853,7 +13858,7 @@ impl State {
                     if let Some(game) = self.play.as_deref_mut() {
                         game.defense_act(from, act);
                     }
-                } else if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                } else if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     for (_, g) in v.games.iter_mut() {
                         g.defense_act(from, act);
                     }
@@ -13883,7 +13888,7 @@ impl State {
                 if let Some(s) = &mut self.mp {
                     s.results = Some(r);
                 }
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     if v.games.is_empty() {
                         self.stop_audio();
                         self.scene = MpResults::scene();
@@ -13955,6 +13960,7 @@ impl State {
                     self.toast(text.clone());
                 }
                 let viewing = self.in_lobby()
+                    || self.event_chat_open()
                     || (self.social.open
                         && self.social.row(true) == social::Row::Lobby
                         && self.social.in_conversation(true));
@@ -16946,7 +16952,7 @@ impl State {
             self.board_scope_open = false;
         }
         // Any click but the chat line itself puts the chat line away.
-        if hit != Hit::LobbyChat
+        if !matches!(hit, Hit::LobbyChat | Hit::EventChatPanel)
             && let Some(s) = self.mp.as_mut()
         {
             s.chat_input = None;
@@ -16959,6 +16965,14 @@ impl State {
             | hit::Hit::HudColour(_)
             | hit::Hit::HudButton(_) => {}
             Hit::LobbyChat => self.focus_lobby_chat(),
+            Hit::EventChatPanel => {}
+            Hit::EventChatToggle => {
+                if let (Some(watch), Some(room)) =
+                    (self.scene.screen_mut::<Spectate>(), &mut self.mp)
+                {
+                    watch.chat.toggle(room);
+                }
+            }
             Hit::SkipIntro => {
                 self.refresh_play_offset();
                 if let Some(game) = self.play.as_deref_mut().filter(|g| g.show_intro_skip()) {
