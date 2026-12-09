@@ -7087,6 +7087,121 @@ fn last_man_eliminations_flash_in_a_contestants_table() {
 }
 
 #[test]
+fn last_man_watch_all_centres_large_duel_and_solo_tiles_at_every_width() {
+    let songs = Songs::new("last-man-watch-duel", &[maps::stream()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    let mut standings = ghost_snapshot(false);
+    standings.players.retain(|p| p.id <= 3);
+    standings.duel = true;
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    start_last_man_spectate(
+        &mut s,
+        &mut now,
+        &room,
+        vec![(1, "Maeko".into()), (3, "Kitsune".into())],
+    );
+
+    for count in [2, 1] {
+        for width in crate::layout_tests::WIDTHS {
+            let c = frame_on(&mut s, now, width);
+            let tiles: Vec<_> = s
+                .hits
+                .iter()
+                .filter(|hit| matches!(hit.hit, hit::Hit::LastManWatch(_)))
+                .collect();
+            assert_eq!(tiles.len(), count);
+            let mut bounds = [width, 480.0_f32, 0.0_f32, 0.0_f32];
+            for tile in tiles {
+                let [x, y, w, h] = tile.rect;
+                assert!(w >= 300.0 && h >= 170.0, "{width} {count} {:?}", tile.rect);
+                bounds = [
+                    bounds[0].min(x),
+                    bounds[1].min(y),
+                    bounds[2].max(x + w),
+                    bounds[3].max(y + h),
+                ];
+            }
+            assert!((bounds[0] + bounds[2] - width).abs() < 0.01, "{bounds:?}");
+            assert!((bounds[1] + bounds[3] - 460.0).abs() < 0.01, "{bounds:?}");
+            assert!(bounds[1] >= 36.0 && bounds[3] <= 424.01);
+            let problems = reviewed(&c, "lm-watch-duel", width);
+            assert!(problems.is_empty(), "{}", problems.join("\n"));
+        }
+        if count == 2 {
+            standings.players[2].eliminated = Some(6);
+            standings.players[2].lives = 0;
+            room.send(&ServerMsg::LastManState(standings.clone()));
+            assert!(wait_for(&mut s, &mut now, |s| watch_tiles(s) == [1]));
+        }
+    }
+}
+
+#[test]
+fn last_man_watch_tiles_show_more_approaching_notes_at_a_smaller_scale() {
+    let songs = Songs::new("last-man-watch-zoom", &[maps::stream()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    let mut standings = ghost_snapshot(false);
+    standings.players.retain(|p| p.id <= 3);
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+    start_last_man_spectate(
+        &mut s,
+        &mut now,
+        &room,
+        vec![(1, "Maeko".into()), (3, "Kitsune".into())],
+    );
+    let shown = frame(&mut s, now + Duration::from_secs(7));
+    let [x, y, w, h] = s
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::LastManWatch(1))
+        .unwrap()
+        .rect;
+    let lane = [x + 2.0, y + 18.0, w - 4.0, h - 18.0];
+    let [left, top, width, height] = lane;
+    let colours = crate::game::note_colours();
+    let notes = |canvas: &Canvas| {
+        let mut count = 0;
+        let mut radius = 0.0_f32;
+        for note in &canvas.shapes {
+            let [cx, cy] = note.center;
+            if (left..left + width).contains(&cx)
+                && (top..top + height).contains(&cy)
+                && note.params[1] > 0.0
+                && [rgba(colours.don(), 1.0), rgba(colours.kat(), 1.0)].contains(&note.fill)
+            {
+                count += 1;
+                radius = radius.max(note.half[0]);
+            }
+        }
+        (count, radius)
+    };
+    let mut normal = Canvas::default();
+    normal.clear(shown.width);
+    let game = &mut s.scene.screen_mut::<Spectate>().unwrap().view.games[0].1;
+    crate::screens::play::draw_spectate_lane(
+        &mut normal,
+        game,
+        s.cfg.scroll_speed,
+        lane,
+        &mut [f32::NAN; 4],
+        0.0,
+        1.0,
+    );
+    let (zoomed_count, zoomed_radius) = notes(&shown);
+    let (normal_count, normal_radius) = notes(&normal);
+    assert!(
+        normal_count > 0 && zoomed_count > normal_count,
+        "{zoomed_count} vs {normal_count}"
+    );
+    assert!(
+        zoomed_radius < normal_radius * 0.75,
+        "{zoomed_radius} vs {normal_radius}"
+    );
+}
+
+#[test]
 fn last_man_spectators_and_ghosts_cheer_from_tiles_and_focus_with_a_cooldown() {
     for ghost in [false, true] {
         let songs = Songs::new("last-man-cheer-watch", &[maps::basics()]);

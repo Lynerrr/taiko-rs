@@ -19,6 +19,56 @@ enum WatchTile<'a> {
     Knockout(f32),
 }
 
+const WATCH_TILE_ZOOM: f32 = 0.64;
+const WATCH_GRID_TOP: f32 = 36.0;
+const WATCH_GRID_BOTTOM: f32 = 424.0;
+
+struct WatchGrid {
+    columns: usize,
+    rows: usize,
+    tile_width: f32,
+    tile_height: f32,
+}
+
+impl WatchGrid {
+    const GAP: f32 = 4.0;
+    const ASPECT: f32 = 2.2;
+
+    fn fit(count: usize, width: f32, height: f32) -> Self {
+        (1..=count)
+            .map(|columns| {
+                let rows = count.div_ceil(columns);
+                let max_width = (width + Self::GAP) / columns as f32 - Self::GAP;
+                let max_height = (height + Self::GAP) / rows as f32 - Self::GAP;
+                let tile_width = max_width.min(max_height * Self::ASPECT);
+                Self {
+                    columns,
+                    rows,
+                    tile_width,
+                    tile_height: tile_width / Self::ASPECT,
+                }
+            })
+            .max_by(|a, b| a.tile_width.total_cmp(&b.tile_width))
+            .unwrap()
+    }
+
+    fn rect(&self, index: usize, count: usize, screen_width: f32) -> [f32; 4] {
+        let row = index / self.columns;
+        let columns = (count - row * self.columns).min(self.columns);
+        let step_x = self.tile_width + Self::GAP;
+        let step_y = self.tile_height + Self::GAP;
+        let x = (screen_width - (columns as f32 * step_x - Self::GAP)) / 2.0;
+        let y =
+            (WATCH_GRID_TOP + WATCH_GRID_BOTTOM - (self.rows as f32 * step_y - Self::GAP)) / 2.0;
+        [
+            x + (index % self.columns) as f32 * step_x,
+            y + row as f32 * step_y,
+            self.tile_width,
+            self.tile_height,
+        ]
+    }
+}
+
 pub(crate) struct SpectateView {
     pub(crate) rx: Job<Loaded>,
     pub(crate) loaded: Option<(Beatmap, Arc<Track>)>,
@@ -115,13 +165,8 @@ impl SpectateView {
             return;
         }
         tiles.sort_unstable_by_key(|(rank, _)| *rank);
-        let width = c.width - 20.0;
-        let height = 394.0;
-        let columns = ((tiles.len() as f32 * width / (3.0 * height)).sqrt().ceil() as usize)
-            .clamp(1, tiles.len().min((width / 92.0).max(1.0) as usize));
-        let rows = tiles.len().div_ceil(columns);
-        let tile_width = width / columns as f32;
-        let tile_height = (height / rows as f32).min(154.0);
+        let count = tiles.len();
+        let grid = WatchGrid::fit(count, c.width - 20.0, WATCH_GRID_BOTTOM - WATCH_GRID_TOP);
         let header = tr!("Watch all · Click a player or use ←/→ to focus");
         let header_width = c.width - 96.0;
         let header_size = Canvas::fit_size(9.0, 6.0, header_width, header);
@@ -144,10 +189,7 @@ impl SpectateView {
         let dt = self.watch_dt(now);
         self.zones.resize(self.games.len(), [f32::NAN; 4]);
         for (i, ((_, id), tile)) in tiles.into_iter().enumerate() {
-            let x = 10.0 + (i % columns) as f32 * tile_width;
-            let y = 34.0 + (i / columns) as f32 * tile_height;
-            let width = tile_width - 4.0;
-            let height = tile_height - 4.0;
+            let [x, y, width, height] = grid.rect(i, count, c.width);
             let player = match tile {
                 WatchTile::Alive(player) => player,
                 WatchTile::Knockout(progress) => {
@@ -169,6 +211,7 @@ impl SpectateView {
                     [x + 2.0, y + heading, width - 4.0, height - heading],
                     &mut self.zones[index],
                     dt,
+                    WATCH_TILE_ZOOM,
                 );
             }
             if hover {
@@ -604,5 +647,20 @@ impl Screen for Spectate {
             );
         }
         next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_grid_stacks_on_narrow_screens_and_puts_duellists_side_by_side_on_wide_screens() {
+        let narrow = WatchGrid::fit(2, 580.0, 388.0);
+        assert_eq!((narrow.columns, narrow.rows), (1, 2));
+        let wide = WatchGrid::fit(2, 1100.0, 388.0);
+        assert_eq!((wide.columns, wide.rows), (2, 1));
+        let solo = WatchGrid::fit(1, 1100.0, 388.0);
+        assert_eq!(solo.tile_height, 388.0);
     }
 }

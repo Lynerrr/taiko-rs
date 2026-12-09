@@ -185,7 +185,15 @@ pub(crate) fn draw_spectate_all(
     );
     for (i, (id, g)) in games.iter_mut().enumerate() {
         let y = top + i as f32 * strip;
-        draw_spectate_lane(c, g, scroll, [0.0, y, full_w, strip], &mut zones[i], dt);
+        draw_spectate_lane(
+            c,
+            g,
+            scroll,
+            [0.0, y, full_w, strip],
+            &mut zones[i],
+            dt,
+            1.0,
+        );
         let name = players
             .iter()
             .find(|(p, _)| p == id)
@@ -218,18 +226,28 @@ pub(crate) fn draw_spectate_lane(
     [x, y, width, height]: [f32; 4],
     zone: &mut [f32; 4],
     dt: f32,
+    zoom: f32,
 ) {
     let (band_top, band_h) = game::lane_band();
     let full_width = c.width;
     let start = c.shapes.len();
-    c.width = width * band_h / height;
+    let camera_width = width * band_h / height;
+    c.width = camera_width / zoom;
+    // Widening the viewport also speeds up osu! scroll. Keep the original note spacing so
+    // shrinking the lane shows more of the chart ahead.
+    let scroll = scroll * (game::osu_speed_scale(camera_width) / game::osu_speed_scale(c.width));
     game.draw_playfield(c, scroll);
     let plain = [0.0, band_top, c.width, band_h];
     c.width = full_width;
-    let target = game
+    let mut target = game
         .play_zone()
         .filter(|z| z[2] > 1.0 && z[3] > 1.0)
         .unwrap_or(plain);
+    if zoom < 1.0 {
+        let padding = (band_h / zoom - target[3]).max(0.0);
+        target[1] -= padding / 2.0;
+        target[3] += padding;
+    }
     if zone[0].is_nan() {
         *zone = target;
     } else {
