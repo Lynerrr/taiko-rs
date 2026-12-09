@@ -5,6 +5,7 @@ pub(crate) mod calibrate_done;
 pub(crate) mod calibration;
 pub(crate) mod download;
 pub(crate) mod editor_home;
+pub(crate) mod event_chat;
 pub(crate) mod hud_editor;
 pub(crate) mod journey;
 pub(crate) mod last_man_results;

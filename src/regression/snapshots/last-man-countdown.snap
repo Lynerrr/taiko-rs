@@ -1,3 +1,4 @@
+text  574,34   CHAT  [T]
 text  231,61   basics
 text  587,62   3.08
 text  231,78   Regression
@@ -17,5 +18,7 @@ text  489,109  NOTES
 text  235,125  AH
 text  237,190  ROUND 6/10
 text  567,190  5/8 ALIVE
-text  407,266  5
-text  295,348  Every 100 combo strikes the player above you
+text  413,239  5
+text  252,335  Run out of HP and you lose a life
+text  252,350  Strike the player above every 100 combo
+hit   565,28     72x18   EventChatToggle

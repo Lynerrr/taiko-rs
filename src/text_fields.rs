@@ -73,7 +73,7 @@ impl State {
             };
             return Some((Field::Account(id), s.clone()));
         }
-        if self.in_lobby()
+        if (self.in_lobby() || self.event_chat_open())
             && let Some(s) = &self.mp
         {
             if let Some(t) = &s.chat_input {

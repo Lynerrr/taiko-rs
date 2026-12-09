@@ -133,6 +133,11 @@ pub enum LobbyCall {
 }
 
 impl Session {
+    pub(crate) fn focus_chat(&mut self) {
+        let typed = self.chat_input.get_or_insert_with(String::new);
+        self.chat_caret = typed.chars().count();
+    }
+
     fn new(client: Client, server: Option<Server>, label: String) -> Session {
         Session {
             last_man: None,
@@ -3052,7 +3057,6 @@ pub fn draw_lobby(
     }
 }
 
-/// A small chevron centred on (`x`, `y`), `r` from its tip to its arms: pointing down, or up.
 pub(crate) fn draw_room_chat(c: &mut Canvas, s: &Session, [rx, cy, rw, ch]: [f32; 4]) {
     let phone = crate::mobile::active();
     if ch > crate::mobile::pick(44.0, 70.0) {
@@ -3156,6 +3160,7 @@ pub(crate) fn draw_room_chat(c: &mut Canvas, s: &Session, [rx, cy, rw, ch]: [f32
     }
 }
 
+/// A small chevron centred on (`x`, `y`), `r` from its tip to its arms: pointing down, or up.
 fn menu_chevron(c: &mut Canvas, x: f32, y: f32, r: f32, down: bool, color: [f32; 4]) {
     let dy = if down { -r * 0.25 } else { r * 0.25 };
     for side in [-1.0_f32, 1.0] {
@@ -3919,9 +3924,15 @@ pub fn draw_waiting(
 
 /// Live standings drawn over the playfield.
 /// During the intro: how many players have asked to skip it (it's skipped once all of them
-/// have), or that Space asks.
+/// have, in The Last Man once more than half), or that Space asks.
 pub fn draw_skip_votes(c: &mut Canvas, s: &Session) {
     let text = match (s.skip_asked, s.skip_votes) {
+        (_, Some((votes, of))) if s.last_man.is_some() => {
+            tr!("SKIP {votes}/{of}  more than half skips it"; votes, of)
+        }
+        (false, None) if s.last_man.is_some() => {
+            tr!("Space: vote to skip (more than half must)").to_string()
+        }
         (_, Some((votes, of))) => tr!(
             "SKIP {votes}/{of}  waiting for everyone",
             "スキップ {votes}/{of}  全員待ち",
