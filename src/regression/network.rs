@@ -133,6 +133,7 @@ fn client_messages() -> Vec<ClientMsg> {
             great: 97,
             ok: 3,
             miss: 9,
+            miss_damage: 1_350,
             finished: false,
         }),
         ClientMsg::Live(live()),
@@ -5875,6 +5876,9 @@ fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
                     struck: false,
                     shielded: false,
                     curse: None,
+                    damage: 0,
+                    danger: false,
+                    cut: None,
                 },
             )
             .collect(),
@@ -7686,6 +7690,9 @@ fn crowd_snapshot(count: u32, started: bool, finished: bool) -> taiko_proto::las
                     struck: false,
                     shielded: false,
                     curse: None,
+                    damage: 0,
+                    danger: false,
+                    cut: None,
                 }
             })
             .collect(),
@@ -7888,6 +7895,96 @@ fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
         shown.contains("One life, no regeneration: every 50 combo strikes"),
         "{shown}"
     );
+}
+
+#[test]
+fn the_last_man_reports_what_misses_cost_and_reads_the_cut() {
+    let songs = Songs::new("last-man-miss-damage", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManReport(report) if report.miss > 0 && report.miss_damage > 0
+    )));
+
+    let state: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {
+        "round": 6, "rounds": 10, "started": true, "finished": false, "cut": true,
+        "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 2, "eliminated": null,
+            "accuracy": 9000, "done": false, "damage": 4200, "danger": true, "cut": 4}],
+    }}))
+    .unwrap();
+    let ServerMsg::LastManState(snapshot) = state else {
+        panic!("not a Last Man state");
+    };
+    assert!(snapshot.cut);
+    let row = &snapshot.players[0];
+    assert_eq!((row.damage, row.danger, row.cut), (4200, true, Some(4)));
+    let older = serde_json::to_value(last_man_snapshot(false)).unwrap();
+    assert!(older.get("cut").is_none());
+    assert!(older["players"][0].get("danger").is_none());
+}
+
+#[test]
+fn the_last_man_play_panel_marks_the_cut_zone() {
+    let songs = Songs::new("last-man-cut-zone", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
+    let mut standings = last_man_snapshot(false);
+    standings.cut = true;
+    standings.players[4].danger = true;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [4]
+    .danger));
+    now += Duration::from_millis(500);
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("Cut zone"), "{shown}");
+}
+
+#[test]
+fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
+    let songs = Songs::new("last-man-cut-intro", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(8_200), None);
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(!shown.contains("Cut:"), "no cut announced: {shown}");
+
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.cut = true;
+    snapshot.players[1].cut = Some(5);
+    snapshot.players[1].lives = 2;
+    room.send(&ServerMsg::LastManState(snapshot.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.cut));
+    let canvas = frame(&mut s, now);
+    let shown = screen(&canvas, &[]);
+    assert!(
+        shown.contains("Cut: if the map takes fewer lives, the most damaged lose one"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("The cut took one of your lives last round"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Every 100 combo strikes the player above you"),
+        "{shown}"
+    );
+    assert!(crate::debug::layout_problems(&canvas).is_empty(), "{shown}");
+
+    snapshot.duel = true;
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(!shown.contains("Cut:"), "the duel has no cut: {shown}");
 }
 
 #[test]

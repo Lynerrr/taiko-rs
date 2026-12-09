@@ -1567,3 +1567,6 @@
 "Medals earned" = "Полученные медали"
 "SKIP {votes}/{of}  more than half skips it" = "ПРОПУСК {votes}/{of}  нужно больше половины"
 "Space: vote to skip (more than half must)" = "Space: голосовать за пропуск (нужно больше половины)"
+"Cut zone" = "Зона вылета"
+"Cut: if the map takes fewer lives, the most damaged lose one" = "Отсечка: если карта заберёт мало жизней, их потеряют самые побитые"
+"The cut took one of your lives last round" = "Отсечка забрала у вас жизнь в прошлом раунде"

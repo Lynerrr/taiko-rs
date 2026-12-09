@@ -3336,3 +3336,6 @@
 "Medals earned" = "获得的勋章"
 "SKIP {votes}/{of}  more than half skips it" = "跳过 {votes}/{of}  超过半数即跳过"
 "Space: vote to skip (more than half must)" = "Space: 投票跳过 (需要超过半数)"
+"Cut zone" = "淘汰区"
+"Cut: if the map takes fewer lives, the most damaged lose one" = "淘汰：本轮失去生命的人不够时，伤害最多的人失去一条"
+"The cut took one of your lives last round" = "上一轮你因淘汰失去了一条生命"

@@ -5,6 +5,8 @@ pub const FEATURE: &str = "last-man/1";
 pub const GHOSTS_FEATURE: &str = "last-man/2";
 /// Cheers from spectators and ghosts, a respawn grace and shared wins.
 pub const CHEERS_FEATURE: &str = "last-man/3";
+/// The cut: reports carry the HP misses cost, standings who is in the cut zone.
+pub const CUT_FEATURE: &str = "last-man/4";
 pub const FULL_HP: u16 = 10_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -46,6 +48,15 @@ pub struct Standing {
     /// Cheers spectators and ghosts sent this player over the event.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cheers: u32,
+    /// HP lost this round to misses and strikes, before regeneration (`FULL_HP` is all of it).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub damage: u32,
+    /// Would lose a life to the cut if the round ended now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub danger: bool,
+    /// The last round they lost a life to the cut in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<u8>,
 }
 
 /// A twist round's rule for everyone: Hidden (HD), Sprint (+0.25x) or Precision (PR).
@@ -78,6 +89,9 @@ pub struct Snapshot {
     /// nobody won (everyone out, or a solo run).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub winners: Vec<u32>,
+    /// The round ends with a cut: the most damaged lose a life unless the round took enough.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -91,5 +105,8 @@ pub struct Report {
     pub great: u32,
     pub ok: u32,
     pub miss: u32,
+    /// HP the round's misses cost so far, before regeneration (`FULL_HP` is all of it).
+    #[serde(default)]
+    pub miss_damage: u32,
     pub finished: bool,
 }

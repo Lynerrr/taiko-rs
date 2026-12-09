@@ -15,7 +15,7 @@ room protocol 7 | online protocol 1 | pp version 4
 {"LastManStrike":{"round":2,"target":3}}
 {"LastManVote":{"round":3,"twist":"Sprint"}}
 {"LastManCheer":{"target":3}}
-{"LastManReport":{"round":2,"hp":7500,"losses":1,"received":2,"combo":100,"streak_hits":1,"great":97,"ok":3,"miss":9,"finished":false}}
+{"LastManReport":{"round":2,"hp":7500,"losses":1,"received":2,"combo":100,"streak_hits":1,"great":97,"ok":3,"miss":9,"miss_damage":1350,"finished":false}}
 {"Live":{"score":123456,"combo":78,"accuracy":0.975,"miss":2,"progress":0.5,"great":70,"ok":6}}
 {"Finished":{"score":900000,"accuracy":0.99,"max_combo":300,"great":295,"ok":5,"miss":0,"ur":95.5,"quit":false}}
 "RequestMap"
@@ -73,8 +73,8 @@ room protocol 7 | online protocol 1 | pp version 4
 {"protocol":1,"request":{"Logout":{"token":"t"}}}
 {"protocol":1,"request":"ListRooms"}
 {"protocol":1,"request":{"CreateRoom":{"token":"t","title":"room","mapguessr":false,"settings":{"password":"pw","slots":4}}}}
-{"protocol":1,"request":{"CreateLastMan":{"token":"t","feature":"last-man/1","features":["last-man/2","last-man/3"]}}}
-{"protocol":1,"request":{"JoinLastMan":{"token":"t","room":7,"feature":"last-man/1","features":["last-man/2","last-man/3"]}}}
+{"protocol":1,"request":{"CreateLastMan":{"token":"t","feature":"last-man/1","features":["last-man/2","last-man/3","last-man/4"]}}}
+{"protocol":1,"request":{"JoinLastMan":{"token":"t","room":7,"feature":"last-man/1","features":["last-man/2","last-man/3","last-man/4"]}}}
 {"protocol":1,"request":{"JoinRoom":{"token":"t","room":3}}}
 {"protocol":1,"request":{"Connect":{"token":"t","device":"0123456789abcdef0123456789abcdef"}}}
 {"protocol":1,"request":{"SubmitScore":{"token":"t","play":{"map":{"hash":18369548388820582401,"artist":"Artist","title":"Title","version":"Oni","rate":1.5,"from":30000.0,"set_id":123,"mods":["HD","DT"],"multiverse":"mirror","seed":99,"defense":{"lives":25,"bars":8,"tag_ins":2,"shop":true,"maze":true},"stats":{"stars":5.25,"length_ms":120000.0,"bpm":180.0,"od":6.0,"hp":5.0,"creator":"mapper"},"host_mods":true,"freestyle":true},"score":900000,"accuracy":0.99,"max_combo":300,"great":295,"ok":5,"miss":0,"pp":123.4,"date":1700000000,"replay_version":7,"inputs":[[1023.0,1]],"stars":5.25,"play_ms":120000,"scroll_speed":1.0,"md5":"abc","pp_version":4,"timing":null,"rolls":12}}}}

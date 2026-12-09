@@ -558,6 +558,8 @@ pub struct EventHealth {
     pub lives: u8,
     pub losses: u8,
     pub streak_hits: u32,
+    /// What the misses cost, as a fraction of full HP; none during a grace.
+    pub miss_damage: f64,
     /// Map time the grace after the last life lost runs to.
     grace_until: f64,
 }
@@ -1859,6 +1861,7 @@ impl Game {
             lives,
             losses: 0,
             streak_hits: 0,
+            miss_damage: 0.0,
             grace_until: f64::NEG_INFINITY,
         });
     }
@@ -2750,6 +2753,12 @@ impl Game {
                     Judge::Ok => great * 0.4,
                     Judge::Miss => -self.active_drain(),
                 };
+                if let Some(event) = &mut self.event_health
+                    && delta < 0.0
+                    && t >= event.grace_until
+                {
+                    event.miss_damage -= delta;
+                }
                 self.change_active_health(delta, t);
             } else {
                 self.hp = (self.hp

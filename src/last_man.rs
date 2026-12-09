@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use taiko_proto::last_man::{
-    CHEERS_FEATURE, FEATURE, FULL_HP, GHOSTS_FEATURE, Report, RoundRules, Snapshot, Standing, Twist,
+    CHEERS_FEATURE, CUT_FEATURE, FEATURE, FULL_HP, GHOSTS_FEATURE, Report, RoundRules, Snapshot,
+    Standing, Twist,
 };
 
 use crate::hit::{Canvas, Hit};
@@ -594,8 +595,14 @@ pub(crate) fn create_request(token: String) -> crate::online::Request {
     crate::online::Request::CreateLastMan {
         token,
         feature: FEATURE.into(),
-        features: vec![GHOSTS_FEATURE.into(), CHEERS_FEATURE.into()],
+        features: event_features(),
     }
+}
+
+fn event_features() -> Vec<String> {
+    [GHOSTS_FEATURE, CHEERS_FEATURE, CUT_FEATURE]
+        .map(String::from)
+        .to_vec()
 }
 
 pub(crate) fn join_request(token: String, room: u32) -> crate::online::Request {
@@ -603,7 +610,7 @@ pub(crate) fn join_request(token: String, room: u32) -> crate::online::Request {
         token,
         room,
         feature: FEATURE.into(),
-        features: vec![GHOSTS_FEATURE.into(), CHEERS_FEATURE.into()],
+        features: event_features(),
     }
 }
 
@@ -952,6 +959,7 @@ impl Session {
             great: stats.great,
             ok: stats.ok,
             miss: stats.miss,
+            miss_damage: (health.miss_damage * f64::from(FULL_HP)).round() as u32,
             finished: finished || forfeit,
         });
     }
@@ -1830,10 +1838,11 @@ pub(crate) fn draw_play(
         let ry = y + header_h + 2.0 + pos.slot * row_h;
         let own = Some(row.id) == local_id;
         let marker = match (target == Some(row.id), attacker == Some(row.id)) {
-            (true, true) => tr!("Trade strikes"),
-            (true, false) => tr!("You strike"),
-            (false, true) => tr!("Strikes you"),
-            _ => "",
+            (true, true) => (tr!("Trade strikes"), OPEN_COLOUR),
+            (true, false) => (tr!("You strike"), OPEN_COLOUR),
+            (false, true) => (tr!("Strikes you"), OPEN_COLOUR),
+            _ if row.danger => (tr!("Cut zone"), RED),
+            _ => ("", OPEN_COLOUR),
         };
         draw_play_row(
             c,
@@ -1900,7 +1909,7 @@ fn draw_play_row(
     row: &Standing,
     rect: [f32; 4],
     own: bool,
-    marker: &str,
+    (marker, marker_ink): (&str, u32),
     local_health: Option<(u16, u8)>,
     hit: Option<(&RowHit, f32)>,
 ) {
@@ -1917,6 +1926,16 @@ fn draw_play_row(
             0.0,
         );
         c.rect(x, y + 2.0, 2.0, height - 4.0, rgba(LOCAL_NAME, 0.9));
+    }
+    if row.danger {
+        c.round_rect(
+            [x, y],
+            [width, height],
+            3.0,
+            rgba(RED, 0.12),
+            rgba(RED, 0.55),
+            0.75,
+        );
     }
     if let Some((_, fade)) = hit {
         c.round_rect(
@@ -1967,7 +1986,7 @@ fn draw_play_row(
     let marker_width = if marker.is_empty() {
         0.0
     } else {
-        c.text_right(right, y + 9.0, 5.5, rgba(OPEN_COLOUR, 0.95), marker);
+        c.text_right(right, y + 9.0, 5.5, rgba(marker_ink, 0.95), marker);
         Canvas::text_width(5.5, marker) + 4.0
     };
     let detail_ink = if hit.is_some() {
@@ -2044,9 +2063,13 @@ pub(crate) fn draw_waiting(
     let (alive, total) = alive_count(snapshot);
     let card_w = (c.width - 48.0).clamp(280.0, 420.0);
     let grace_ms = rules.map_or(0, |rules| rules.grace_ms);
-    let card_h = if grace_ms == 0 { 200.0 } else { 214.0 };
+    let cut = (snapshot.cut && !snapshot.duel)
+        .then(|| tr!("Cut: if the map takes fewer lives, the most damaged lose one").to_string());
+    let extra_lines = usize::from(grace_ms > 0) + usize::from(cut.is_some());
+    let card_h = 200.0 + 14.0 * extra_lines as f32;
     let card_x = (c.width - card_w) / 2.0;
     let card_y = 50.0 + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
+    let tip_y = card_y + card_h - 13.0 - 11.0 * extra_lines.max(1) as f32;
 
     style::panel(c, card_x, card_y, card_w, card_h);
 
@@ -2145,7 +2168,7 @@ pub(crate) fn draw_waiting(
     if let Some((note, ink)) = round_note(snapshot, room.client.id, event.playing) {
         c.text_centered(
             c.width / 2.0,
-            card_y + card_h - 40.0,
+            tip_y - 16.0,
             7.0,
             rgba(ink, 0.95),
             &Canvas::fit(7.0, card_w - 28.0, &note),
@@ -2157,7 +2180,7 @@ pub(crate) fn draw_waiting(
     if snapshot.duel {
         c.text_centered(
             c.width / 2.0,
-            card_y + card_h - 24.0,
+            tip_y,
             7.0,
             rgba(RED, 0.95),
             &Canvas::fit(
@@ -2172,7 +2195,7 @@ pub(crate) fn draw_waiting(
         let note = tr!("Twist active: {name} ({hint})"; name, hint);
         c.text_centered(
             c.width / 2.0,
-            card_y + card_h - 24.0,
+            tip_y,
             7.5,
             rgba(tcol, 0.92),
             &Canvas::fit(7.5, card_w - 28.0, &note),
@@ -2180,7 +2203,7 @@ pub(crate) fn draw_waiting(
     } else {
         c.text_centered(
             c.width / 2.0,
-            card_y + card_h - 24.0,
+            tip_y,
             7.0,
             rgba(style::ink::CAPTION, 1.0),
             &Canvas::fit(
@@ -2191,6 +2214,7 @@ pub(crate) fn draw_waiting(
         );
     }
 
+    let mut line_y = tip_y + 11.0;
     if grace_ms > 0 {
         let seconds = f64::from(grace_ms) / 1000.0;
         let seconds = if grace_ms.is_multiple_of(1000) {
@@ -2201,10 +2225,20 @@ pub(crate) fn draw_waiting(
         let text = tr!("After you lose a life: {seconds}s without damage"; seconds);
         c.text_centered(
             c.width / 2.0,
-            card_y + card_h - 13.0,
+            line_y,
             7.0,
             rgba(0x78daff, 1.0),
             &Canvas::fit(7.0, card_w - 28.0, &text),
+        );
+        line_y += 11.0;
+    }
+    if let Some(cut) = cut {
+        c.text_centered(
+            c.width / 2.0,
+            line_y,
+            7.0,
+            rgba(RED, 0.95),
+            &Canvas::fit(7.0, card_w - 28.0, &cut),
         );
     }
 
@@ -2244,6 +2278,9 @@ fn round_note(snapshot: &Snapshot, me: Option<u32>, playing: Option<u8>) -> Opti
         return None;
     }
     let round = playing.unwrap_or(snapshot.round);
+    if row.cut.is_some_and(|cut| cut + 1 == round) {
+        return Some((tr!("The cut took one of your lives last round").into(), RED));
+    }
     let cursed = row.curse.is_some_and(|curse| curse == round);
     let most = snapshot
         .players
@@ -2320,6 +2357,16 @@ pub(crate) fn draw_spectate_standing(
     let hearts_width = f32::from(player.lives.clamp(3, 5)) * 6.5;
     let shield_width = if player.shielded { 9.0 } else { 0.0 };
     let right = x + width - 4.0;
+    if player.danger {
+        c.round_rect(
+            [x, y],
+            [width, height],
+            3.0,
+            rgba(RED, 0.14),
+            rgba(RED, 0.6),
+            0.75,
+        );
+    }
     if player.shielded {
         style::icon(
             c,
@@ -3345,6 +3392,8 @@ fn draw_lobby_row(
     };
     let edge = if hover {
         rgba(GHOST, 0.95)
+    } else if row.danger && !out {
+        rgba(RED, 0.7)
     } else if strikeable {
         rgba(GHOST, 0.42)
     } else if own {
@@ -3578,6 +3627,9 @@ mod tests {
             struck: false,
             shielded,
             curse: None,
+            damage: 0,
+            danger: false,
+            cut: None,
         };
         // Listed out of HP order, as a join order would put them.
         let players = vec![
