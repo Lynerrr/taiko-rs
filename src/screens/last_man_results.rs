@@ -153,7 +153,7 @@ impl Screen for Finale {
             tr!("Last life lost: you're out").into()
         } else if !finished {
             tr!("Waiting for round results").into()
-        } else if shared {
+        } else if winner && shared {
             tr!("Shared win").into()
         } else if winner {
             tr!("LAST ONE STANDING").into()
@@ -170,16 +170,16 @@ impl Screen for Finale {
         };
         let w = (c.width - 64.0).min(520.0);
         style::modal_frame(c, [(c.width - w) / 2.0, 170.0, w, 116.0], OPEN_COLOUR);
-        if winner || shared {
+        if winner {
             last_man::draw_crown(c, [c.width / 2.0, 200.0], 36.0);
         }
         let size = Canvas::fit_size(22.0, 12.0, w - 32.0, &title);
         c.text_centered(
             c.width / 2.0,
-            if winner || shared { 231.0 } else { 216.0 },
+            if winner { 231.0 } else { 216.0 },
             size,
             rgba(
-                if winner || shared {
+                if winner {
                     OPEN_COLOUR
                 } else {
                     style::ink::PRIMARY

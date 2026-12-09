@@ -2482,6 +2482,12 @@ impl Client {
                 return;
             }
         };
+        // A dead link never syncs, so what waits for the sync would wait forever.
+        if matches!(msg, ServerMsg::Disconnected(_) | ServerMsg::Rejected(_)) {
+            self.held.clear();
+            self.ready.push_back(msg);
+            return;
+        }
         let timed = matches!(
             msg,
             ServerMsg::Start { .. }
