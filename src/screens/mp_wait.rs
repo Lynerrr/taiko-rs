@@ -207,6 +207,7 @@ impl Screen for MpWait {
         });
         if contestant
             && let Some(seconds) = remaining.map(last_man::round_seconds)
+            && seconds <= last_man::TICKED_SECONDS
             && self.last_tick.is_none_or(|last| seconds < last)
         {
             self.last_tick = Some(seconds);
