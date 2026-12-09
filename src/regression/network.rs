@@ -7074,7 +7074,7 @@ fn a_last_man_contestant_can_receive_hearts_near_hp_and_cannot_send_them() {
 #[test]
 fn the_last_man_ceremony_shows_cheer_counts_and_the_crowd_favourite() {
     let (mut s, mut now, room) = ghost_lobby(true);
-    let mut standings = crowd_snapshot(30, true, true);
+    let mut standings = crowd_snapshot(50, true, true);
     standings.players[23].name = "Favourite".into();
     standings.players[23].cheers = 17;
     standings.players[1].cheers = 4;
@@ -7089,7 +7089,7 @@ fn the_last_man_ceremony_shows_cheer_counts_and_the_crowd_favourite() {
     let cheers = frame(&mut s, now);
     assert!(shows(&cheers, "Cheers received"));
     assert!(shows(&cheers, "Favourite"));
-    for (count, players) in [("0", 28), ("4", 1), ("17", 1)] {
+    for (count, players) in [("0", 48), ("4", 1), ("17", 1)] {
         assert_eq!(
             cheers
                 .texts
@@ -7722,17 +7722,17 @@ fn event_of(s: &State) -> &last_man::Session {
 fn the_last_man_screens_fit_every_width_with_a_full_field() {
     let mut problems = Vec::new();
 
-    // The event lobby before the start, 30 players, the map loaded by some.
+    // The event lobby before the start, 50 players, the map loaded by some.
     let (mut s, mut now, room) = ghost_lobby(true);
     let upcoming = map_info();
     s.auto_fetched = Some(upcoming.hash);
     room.send(&room_msg(Some(upcoming), false));
-    room.send(&ServerMsg::LastManState(crowd_snapshot(30, false, false)));
+    room.send(&ServerMsg::LastManState(crowd_snapshot(50, false, false)));
     assert!(wait_for(&mut s, &mut now, |s| event_of(s)
         .snapshot
         .players
         .len()
-        == 30));
+        == 50));
     for width in crate::layout_tests::WIDTHS {
         problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-lobby", width));
     }
@@ -7745,7 +7745,7 @@ fn the_last_man_screens_fit_every_width_with_a_full_field() {
     }
 
     // The final standings of a full field.
-    room.send(&ServerMsg::LastManState(crowd_snapshot(30, true, true)));
+    room.send(&ServerMsg::LastManState(crowd_snapshot(50, true, true)));
     assert!(wait_for(&mut s, &mut now, |s| event_of(s)
         .snapshot
         .finished));
@@ -7773,7 +7773,7 @@ fn the_last_man_screens_fit_every_width_with_a_full_field() {
     ready(&mut s, &mut now);
     let room = FakeRoom::new();
     start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
-    let mut crowd = crowd_snapshot(30, true, false);
+    let mut crowd = crowd_snapshot(50, true, false);
     crowd.players[0].name = "AnExtremelyLongPlayerName".into();
     room.send(&ServerMsg::LastManState(crowd));
     room.send(&ServerMsg::LastManHit {
@@ -7793,7 +7793,7 @@ fn the_last_man_screens_fit_every_width_with_a_full_field() {
     // The same game watched by a ghost: the spectating banner over it. A spectating view
     // only starts with audio, which tests don't have, so the banner is put on the play.
     s.play.as_mut().unwrap().view.banner =
-        Some("SPECTATING  (1/30)  -  AnExtremelyLongPlayerName".into());
+        Some("SPECTATING  (1/50)  -  AnExtremelyLongPlayerName".into());
     for width in crate::layout_tests::WIDTHS {
         problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-watch", width));
     }

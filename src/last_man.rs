@@ -3188,7 +3188,7 @@ fn draw_player_grid<'a>(
     finished: bool,
     now: Instant,
 ) {
-    let rows = players.len().min(30);
+    let rows = players.len().min(50);
     if rows == 0 {
         return;
     }
