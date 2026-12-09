@@ -48,7 +48,8 @@ pub struct Standing {
     /// Cheers spectators and ghosts sent this player over the event.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cheers: u32,
-    /// HP lost this round to misses and strikes, before regeneration (`FULL_HP` is all of it).
+    /// What the cut ranks by this round: HP misses cost before regeneration, plus each strike
+    /// taken at a full strike's weight (`FULL_HP` is all of the HP).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub damage: u32,
     /// Would lose a life to the cut if the round ended now.
