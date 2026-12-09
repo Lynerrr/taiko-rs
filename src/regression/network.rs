@@ -8171,6 +8171,191 @@ fn a_finished_last_man_is_not_joined_again_when_its_connection_drops() {
     assert!(joins.lock().unwrap().is_empty());
 }
 
+/// An online server that lets every Last Man join in and then closes the link: a lobby that
+/// keeps dropping its players.
+fn flapping_event_server() -> (String, Arc<Mutex<Vec<u32>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let joins = Arc::new(Mutex::new(Vec::new()));
+    let seen = joins.clone();
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut out = stream;
+            let Ok(line) = online::read_line(&mut reader) else {
+                continue;
+            };
+            let Ok(Request::JoinLastMan { room, .. }) =
+                serde_json::from_str::<Envelope>(&line).map(|env| env.request)
+            else {
+                continue;
+            };
+            seen.lock().unwrap().push(room);
+            let joined = Reply::Joined {
+                room,
+                title: "The Last Man".into(),
+                host_token: None,
+            };
+            if online::write_line(&mut out, &joined).is_err() {
+                continue;
+            }
+            let out = Mutex::new(Some(out));
+            send_to(&out, &ServerMsg::Welcome { id: 2 });
+            if let Some(stream) = out.lock().unwrap().take() {
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+            std::thread::spawn(move || {
+                let mut sink = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut reader, &mut sink);
+            });
+        }
+    });
+    (address, joins)
+}
+
+#[test]
+fn a_last_man_lobby_that_keeps_dropping_the_link_is_not_joined_forever() {
+    let songs = Songs::new("last-man-flapping", &[maps::basics()]);
+    let (server, joins) = flapping_event_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server;
+    cfg.online_token = "token".into();
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    s.mp.as_mut().unwrap().online_room = Some(42);
+    room.close();
+    assert!(wait_for(&mut s, &mut now, |_| joins.lock().unwrap().len() >= 2));
+    for _ in 0..60 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let tries = joins.lock().unwrap().len();
+    for _ in 0..20 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        joins.lock().unwrap().len(),
+        tries,
+        "gives up once the first drop's half minute is over"
+    );
+}
+
+#[test]
+fn a_dropped_last_man_link_is_joined_again_without_leaving_the_screen() {
+    let songs = Songs::new("last-man-rejoin-in-place", &[maps::basics()]);
+    let (server, joins) = refusing_event_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server;
+    cfg.online_token = "token".into();
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    s.mp.as_mut().unwrap().online_room = Some(42);
+    s.scene = SongSelect::scene();
+    let before = scene_name(&s);
+    room.close();
+    assert!(wait_for(&mut s, &mut now, |_| !joins
+        .lock()
+        .unwrap()
+        .is_empty()));
+    assert_eq!(scene_name(&s), before);
+}
+
+#[test]
+fn a_room_link_that_drops_before_the_clock_syncs_still_reports_the_drop() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let out = Mutex::new(Some(stream));
+        send_to(&out, &ServerMsg::Welcome { id: 1 });
+        send_to(
+            &out,
+            &ServerMsg::LastManStart {
+                round: 1,
+                at: 10_000.0,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        if let Some(stream) = out.lock().unwrap().take() {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+        // Pings are read and never answered: the clock never syncs.
+        let mut sink = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut reader, &mut sink);
+    });
+    let mut client = net::Client::connect(&addr, "me", None).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut got = Vec::new();
+    while Instant::now() < until
+        && !got
+            .iter()
+            .any(|msg| matches!(msg, ServerMsg::Disconnected(_)))
+    {
+        got.extend(client.poll());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        got.iter()
+            .any(|msg| matches!(msg, ServerMsg::Disconnected(_))),
+        "the drop came out"
+    );
+}
+
+#[test]
+fn joining_a_lobby_known_to_run_the_last_man_asks_for_the_event() {
+    let (server, joins) = refusing_event_server();
+    let mut s = state_with(harness::config(), Vec::new());
+    s.cfg.online_server = server;
+    s.cfg.online_token = "token".into();
+    s.mp_menu.rooms = vec![online::RoomInfo {
+        id: 42,
+        title: "The Last Man".into(),
+        host: "Maeko".into(),
+        players: 3,
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        locked: false,
+        slots: 50,
+        defense: false,
+        last_man: true,
+    }];
+    let mut now = Instant::now();
+    s.join_room(42, "The Last Man".into());
+    assert!(wait_for(&mut s, &mut now, |_| !joins
+        .lock()
+        .unwrap()
+        .is_empty()));
+    assert_eq!(*joins.lock().unwrap(), [42]);
+}
+
+#[test]
+fn a_shared_last_man_win_shows_the_others_their_own_place() {
+    let (mut s, mut now, room) = ghost_lobby(true);
+    let mut standings = last_man_snapshot(true);
+    standings.winners = vec![3, 4];
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    let finale = frame(&mut s, now);
+    assert!(!shows(&finale, "Shared win"));
+    assert!(shows(&finale, "Placed #"));
+    assert!(shows(&finale, "Kitsune, Oniko"));
+}
+
 #[test]
 fn last_man_state_reads_shields_curses_the_duel_and_the_load_clock_and_older_states() {
     let newer: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {

@@ -12648,6 +12648,18 @@ impl State {
     }
 
     /// Joins online lobby `room` (from a friend's row, or an admin's list).
+    /// A lobby known to run The Last Man: the server turns away a plain join there.
+    fn is_last_man_room(&self, room: u32) -> bool {
+        let listed = |rooms: &[online::RoomInfo]| rooms.iter().any(|r| r.id == room && r.last_man);
+        listed(&self.mp_menu.rooms)
+            || self
+                .social
+                .overview
+                .as_ref()
+                .is_some_and(|o| listed(&o.rooms))
+            || self.last_man_open.is_some_and(|(open, _)| open == room)
+    }
+
     fn join_room(&mut self, room: u32, title: String) {
         if self.has_open_editor() {
             self.toast(
@@ -12665,6 +12677,10 @@ impl State {
             return;
         }
         self.social.close();
+        if self.is_last_man_room(room) {
+            self.join_last_man(room);
+            return;
+        }
         self.mp_status = format!("joining {title}...");
         self.scene = MpMenu::scene();
         let request = online::Request::JoinRoom {
@@ -13542,7 +13558,9 @@ impl State {
                 Ok(Ok(session)) => {
                     self.mp = Some(session);
                     self.mp_connecting = None;
-                    self.last_man_rejoin = None;
+                    if let Some(rejoin) = &mut self.last_man_rejoin {
+                        rejoin.joined(now);
+                    }
                     self.mp_status.clear();
                     if self.scene.screen_is::<MpMenu>() {
                         self.scene = Lobby::scene();
