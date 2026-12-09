@@ -2226,6 +2226,10 @@ pub(crate) struct WaitingCard<'a> {
     pub(crate) now: Instant,
 }
 
+/// The countdown ticks its last seconds: the server's ten-second lead, not the bit more a
+/// clock offset adds to it.
+pub(crate) const TICKED_SECONDS: u32 = 10;
+
 pub(crate) fn round_seconds(remaining: Duration) -> u32 {
     remaining.as_secs_f64().ceil() as u32
 }

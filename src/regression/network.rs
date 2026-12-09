@@ -6436,6 +6436,42 @@ fn last_man_spectators_and_ghosts_do_not_hear_the_round_countdown() {
 }
 
 #[test]
+fn the_last_man_countdown_ticks_nothing_before_its_ten_seconds() {
+    let songs = Songs::new("last-man-countdown-offset", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    let audio = audio::Engine::silent_for_tests(48_000);
+    let commands = audio.commands_for_tests();
+    s.audio = Some(audio);
+    let ticks = || {
+        commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, audio::Cmd::Sfx(audio::Sfx::LastManTick, _)))
+            .count()
+    };
+    // A clock offset puts the start a bit over the server's ten-second lead away.
+    let ahead = now.saturating_duration_since(Instant::now());
+    room.send(&ServerMsg::LastManStart {
+        round: 6,
+        at: room.clock() + (ahead.as_secs_f64() + 10.6) * 1000.0,
+    });
+    let start_time = |s: &State| {
+        s.scene
+            .screen_as::<screens::mp_wait::MpWait>()
+            .and_then(|wait| wait.start)
+    };
+    assert!(wait_for(&mut s, &mut now, |s| start_time(s).is_some()));
+    let start = start_time(&s).unwrap();
+    frame(&mut s, start - Duration::from_millis(10_400));
+    assert_eq!(ticks(), 0, "no tick for an eleventh second");
+    frame(&mut s, start - Duration::from_millis(9_750));
+    assert_eq!(ticks(), 1);
+}
+
+#[test]
 fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
     let mut chart = maps::basics();
     chart.name = "long-intro";
@@ -6446,9 +6482,11 @@ fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
     ready(&mut s, &mut now);
     let room = FakeRoom::new();
     prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    // Frames run ahead of the wall clock: the start is a second past the frames' time.
+    let ahead = now.saturating_duration_since(Instant::now());
     room.send(&ServerMsg::LastManStart {
         round: 6,
-        at: room.clock() + 1000.0,
+        at: room.clock() + ahead.as_secs_f64() * 1000.0 + 1000.0,
     });
     let start_time = |s: &State| {
         s.scene
@@ -6459,13 +6497,13 @@ fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
     let start = start_time(&s).unwrap();
     frame(&mut s, start);
     assert_eq!(scene_name(&s), "MpPlay");
-    let mut at = start + Duration::from_millis(500);
+    now = start + Duration::from_millis(500);
     assert!(shows(
-        &frame(&mut s, at),
+        &frame(&mut s, now),
         "Space: vote to skip (more than half must)"
     ));
 
-    press(&mut s, KeyCode::Space, at);
+    press(&mut s, KeyCode::Space, now);
     assert!(pump(&mut s, &mut now, &room, |msg| matches!(
         msg,
         ClientMsg::Skipped
@@ -6475,9 +6513,9 @@ fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
         .mp
         .as_ref()
         .is_some_and(|mp| mp.skip_votes.is_some())));
-    at += Duration::from_millis(100);
+    now += Duration::from_millis(100);
     assert!(shows(
-        &frame(&mut s, at),
+        &frame(&mut s, now),
         "SKIP 1/3  more than half skips it"
     ));
     let time = |s: &State| s.play.as_deref().map_or(0.0, |game| game.time());
