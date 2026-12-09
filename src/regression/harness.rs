@@ -175,6 +175,8 @@ pub fn state_with(cfg: Config, library: Vec<Entry>) -> State {
     s.score_outbox = crate::score_outbox::Outbox::at(None);
     // Pin calendar date outside Dec 15 - Jan 15 so existing goldens never flip with the calendar.
     s.season_date = Some((6, 1));
+    // A Thursday, far from The Last Man's countdown.
+    s.event_clock = Some(0);
     s
 }
 

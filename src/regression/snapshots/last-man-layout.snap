@@ -1,0 +1,270 @@
+playing 600
+text   19,282  R6/10
+text   54,282  5/8
+text   22,300  Maeko
+text  124,307  You strike
+text   23,317  > Rin
+text   22,334  Kitsune
+text  119,341  Strikes you
+text   22,351  Oniko
+text   22,368  Yuki
+text   20,384  No cut this round
+text   48,397  3 out
+playing 640
+text   19,282  R6/10
+text   54,282  5/8
+text   22,300  Maeko
+text  124,307  You strike
+text   23,317  > Rin
+text   22,334  Kitsune
+text  119,341  Strikes you
+text   22,351  Oniko
+text   22,368  Yuki
+text   20,384  No cut this round
+text   48,397  3 out
+playing 768
+text   19,282  R6/10
+text   54,282  5/8
+text   22,300  Maeko
+text  124,307  You strike
+text   23,317  > Rin
+text   22,334  Kitsune
+text  119,341  Strikes you
+text   22,351  Oniko
+text   22,368  Yuki
+text   20,384  No cut this round
+text   48,397  3 out
+playing 853.3
+text   19,282  R6/10
+text   54,282  5/8
+text   22,300  Maeko
+text  124,307  You strike
+text   23,317  > Rin
+text   22,334  Kitsune
+text  119,341  Strikes you
+text   22,351  Oniko
+text   22,368  Yuki
+text   20,384  No cut this round
+text   48,397  3 out
+playing 1120
+text   19,282  R6/10
+text   54,282  5/8
+text   22,300  Maeko
+text  124,307  You strike
+text   23,317  > Rin
+text   22,334  Kitsune
+text  119,341  Strikes you
+text   22,351  Oniko
+text   22,368  Yuki
+text   20,384  No cut this round
+text   48,397  3 out
+standings 600
+text  381,57   CHAT
+text   40,58   Final standings
+text   49,111  > 2. Rin
+text  156,114  1. Maeko
+text  262,117  3. Kitsune
+text   33,126  82% HP · 99.1%
+text  144,129  96% HP · 99.8%
+text  254,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  254,199  1L
+text  278,199  35%
+text  310,199  95.0%
+text  416,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  254,223  1L
+text  278,223  22%
+text  310,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  253,251  R5
+text  278,251  OUT
+text  310,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  253,275  R4
+text  278,275  OUT
+text  310,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  253,299  R3
+text  278,299  OUT
+text  310,299  82.6%
+text  384,365  T
+text  398,365  Write a message...
+text  169,426  View results  (Enter)
+text  349,426  Leave  (Esc)
+hit   375,360   171x16   LobbyChat
+hit   155,420   172x20   Key(Enter)
+hit   335,420   110x20   Key(Escape)
+standings 640
+text  408,57   CHAT
+text   40,58   Final standings
+text   53,111  > 2. Rin
+text  169,114  1. Maeko
+text  284,117  3. Kitsune
+text   38,126  82% HP · 99.1%
+text  157,129  96% HP · 99.8%
+text  276,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  281,199  1L
+text  305,199  35%
+text  337,199  95.0%
+text  449,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  281,223  1L
+text  305,223  22%
+text  337,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  280,251  R5
+text  305,251  OUT
+text  337,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  280,275  R4
+text  305,275  OUT
+text  337,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  280,299  R3
+text  305,299  OUT
+text  337,299  82.6%
+text  411,365  T
+text  425,365  Write a message...
+text  189,426  View results  (Enter)
+text  369,426  Leave  (Esc)
+hit   402,360   184x16   LobbyChat
+hit   175,420   172x20   Key(Enter)
+hit   355,420   110x20   Key(Escape)
+standings 768
+text  494,57   CHAT
+text   40,58   Final standings
+text   67,111  > 2. Rin
+text  212,114  1. Maeko
+text  356,117  3. Kitsune
+text   52,126  82% HP · 99.1%
+text  200,129  96% HP · 99.8%
+text  348,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  367,199  1L
+text  391,199  35%
+text  423,199  95.0%
+text  556,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  367,223  1L
+text  391,223  22%
+text  423,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  366,251  R5
+text  391,251  OUT
+text  423,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  366,275  R4
+text  391,275  OUT
+text  423,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  366,299  R3
+text  391,299  OUT
+text  423,299  82.6%
+text  497,365  T
+text  510,365  Write a message...
+text  253,426  View results  (Enter)
+text  433,426  Leave  (Esc)
+hit   488,360   226x16   LobbyChat
+hit   239,420   172x20   Key(Enter)
+hit   419,420   110x20   Key(Escape)
+standings 853.3
+text  569,57   CHAT
+text   40,58   Final standings
+text   80,111  > 2. Rin
+text  250,114  1. Maeko
+text  419,117  3. Kitsune
+text   65,126  82% HP · 99.1%
+text  238,129  96% HP · 99.8%
+text  411,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  442,199  1L
+text  466,199  35%
+text  498,199  95.0%
+text  636,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  442,223  1L
+text  466,223  22%
+text  498,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  441,251  R5
+text  466,251  OUT
+text  498,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  441,275  R4
+text  466,275  OUT
+text  498,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  441,299  R3
+text  466,299  OUT
+text  498,299  82.6%
+text  572,365  T
+text  586,365  Write a message...
+text  296,426  View results  (Enter)
+text  476,426  Leave  (Esc)
+hit   563,360   236x16   LobbyChat
+hit   282,420   172x20   Key(Enter)
+hit   462,420   110x20   Key(Escape)
+standings 1120
+text  836,57   CHAT
+text   40,58   Final standings
+text  124,111  > 2. Rin
+text  383,114  1. Maeko
+text  641,117  3. Kitsune
+text  109,126  82% HP · 99.1%
+text  371,129  96% HP · 99.8%
+text  633,132  61% HP · 97.2%
+text   32,199  4.
+text   49,199  Oniko
+text  709,199  1L
+text  733,199  35%
+text  765,199  95.0%
+text  903,206  no messages yet
+text   32,223  5.
+text   49,223  Yuki
+text  709,223  1L
+text  733,223  22%
+text  765,223  91.5%
+text   32,251  6.
+text   49,251  Shiro
+text  708,251  R5
+text  733,251  OUT
+text  765,251  92.2%
+text   32,275  7.
+text   49,275  Amane
+text  708,275  R4
+text  733,275  OUT
+text  765,275  89.1%
+text   32,299  8.
+text   49,299  Kuro
+text  708,299  R3
+text  733,299  OUT
+text  765,299  82.6%
+text  839,365  T
+text  853,365  Write a message...
+text  429,426  View results  (Enter)
+text  609,426  Leave  (Esc)
+hit   830,360   236x16   LobbyChat
+hit   415,420   172x20   Key(Enter)
+hit   595,420   110x20   Key(Escape)

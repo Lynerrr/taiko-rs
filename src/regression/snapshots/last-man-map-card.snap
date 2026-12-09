@@ -1,0 +1,28 @@
+text   26,57   The next round
+text  758,58   5.25
+text   26,74   Artist
+text   31,89   Oni
+text   63,89   by
+text   81,91   mapper
+text   65,104  1:20
+text  126,104  270
+text  175,104  9.6
+text  237,104  1.50x
+text   26,105  LENGTH
+text  105,105  BPM
+text  160,105  OD
+text  210,105  RATE
+text   30,121  DT
+text   52,121  HD
+text   26,137  downloading 42%
+text  569,177  CHAT
+text   40,178  The Last Man
+text  438,180  0/0 have the map
+text   24,195  Saturday 15:00 UTC · alone: a solo run, no winner
+text  636,265  no messages yet
+text  572,365  T
+text  586,365  Write a message...
+text  386,426  Leave  (Esc)
+hit   563,360   236x16   LobbyChat
+hit   295,420   145x20   Key(KeyD)
+hit   448,420   110x20   Key(Escape)

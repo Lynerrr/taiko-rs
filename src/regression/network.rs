@@ -109,6 +109,33 @@ fn client_messages() -> Vec<ClientMsg> {
         ClientMsg::Ready(false),
         ClientMsg::StartMatch,
         ClientMsg::Loaded(true),
+        ClientMsg::LastManHave {
+            hash: 12,
+            have: true,
+        },
+        ClientMsg::LastManLoaded { round: 2, ok: true },
+        ClientMsg::LastManStrike {
+            round: 2,
+            target: 3,
+        },
+        ClientMsg::LastManVote {
+            round: 3,
+            twist: taiko_proto::last_man::Twist::Sprint,
+        },
+        ClientMsg::LastManCheer { target: 3 },
+        ClientMsg::LastManReport(taiko_proto::last_man::Report {
+            round: 2,
+            hp: 7500,
+            losses: 1,
+            received: 2,
+            combo: 100,
+            streak_hits: 1,
+            great: 97,
+            ok: 3,
+            miss: 9,
+            miss_damage: 1_350,
+            finished: false,
+        }),
         ClientMsg::Live(live()),
         ClientMsg::Finished(result()),
         ClientMsg::RequestMap,
@@ -165,6 +192,35 @@ fn server_messages() -> Vec<ServerMsg> {
         },
         ServerMsg::Prepare(map_info()),
         ServerMsg::Start { at: 5000.0 },
+        ServerMsg::LastManPrepare {
+            round: 1,
+            map: map_info(),
+            rules: last_man_rules(10_000),
+            next_map: Some(net::MapInfo {
+                hash: 0xfeed_beef_0000_0002,
+                set_id: Some(124),
+                ..map_info()
+            }),
+            twist: Some(taiko_proto::last_man::Twist::Crumble),
+        },
+        ServerMsg::LastManStart {
+            round: 1,
+            at: 6000.0,
+        },
+        ServerMsg::LastManHit {
+            round: 1,
+            from: 2,
+            target: 3,
+            amount: 800,
+            sequence: 1,
+        },
+        ServerMsg::LastManState(last_man_snapshot(false)),
+        ServerMsg::LastManState(ghost_snapshot(false)),
+        ServerMsg::LastManCheer {
+            from: "Rin".into(),
+            target: 3,
+        },
+        ServerMsg::LastManStop { round: 1 },
         ServerMsg::Results(vec![player(1, "host", true)]),
         ServerMsg::MapRequested { from: 2 },
         ServerMsg::MapFile(part()),
@@ -178,7 +234,7 @@ fn server_messages() -> Vec<ServerMsg> {
             inputs: vec![(1000.0, 0)],
             anti_mash: true,
         },
-        ServerMsg::Skipped { from: 1 },
+        ServerMsg::Skipped { from: 1, at: None },
         ServerMsg::SkipVotes { votes: 1, of: 2 },
         ServerMsg::SkipNow,
         ServerMsg::Chat {
@@ -245,6 +301,8 @@ fn requests() -> Vec<Request> {
                 slots: 4,
             },
         },
+        crate::last_man::create_request("t".into()),
+        crate::last_man::join_request("t".into(), 7),
         Request::JoinRoom {
             token: "t".into(),
             room: 3,
@@ -525,6 +583,10 @@ fn downs() -> Vec<Down> {
             mode: mapping::Mode::Collab,
         },
         Down::MappingClosed { session: 9 },
+        Down::LastManOpen {
+            room: 7,
+            title: "The Last Man".into(),
+        },
         Down::Moving,
     ]
 }
@@ -868,6 +930,22 @@ fn a_play_too_long_to_send_with_its_timeline_goes_without_it() {
 
 #[test]
 fn messages_from_older_servers_still_read() {
+    let room: online::RoomInfo = serde_json::from_value(serde_json::json!({
+        "id": 42, "title": "Ordinary lobby", "host": "Rin", "players": 3,
+        "map": null, "in_match": false,
+    }))
+    .unwrap();
+    assert!(!room.last_man);
+
+    let prepare: ServerMsg = serde_json::from_value(serde_json::json!({
+        "LastManPrepare": {"round": 1, "map": map_info(), "rules": last_man_rules(10_000)},
+    }))
+    .unwrap();
+    assert!(matches!(
+        prepare,
+        ServerMsg::LastManPrepare { next_map: None, .. }
+    ));
+
     // A room message from before mapguessr, Defense, passwords and slots.
     let room: ServerMsg = serde_json::from_str(
         r#"{"Room":{"players":[{"id":1,"name":"h","host":true,"ready":false,"has_map":true,"status":"Lobby","live":{"score":0,"combo":0,"accuracy":1.0,"miss":0,"progress":0.0},"result":null}],"map":{"hash":1,"artist":"a","title":"t","version":"v"},"in_match":false}}"#,
@@ -1119,6 +1197,10 @@ pub struct FakeRoom {
 
 impl FakeRoom {
     pub fn new() -> FakeRoom {
+        Self::with_online_event(None)
+    }
+
+    fn with_online_event(event: Option<u32>) -> FakeRoom {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -1126,11 +1208,37 @@ impl FakeRoom {
         let last_ping = Arc::new(Mutex::new(0.0));
         let (g, o, p) = (got.clone(), out.clone(), last_ping.clone());
         std::thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
+            let (reader, out) = loop {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut out = stream.try_clone().unwrap();
+                let mut reader = std::io::BufReader::new(stream);
+                if let Some(room) = event {
+                    let line = online::read_line(&mut reader).unwrap();
+                    let envelope = serde_json::from_str::<Envelope>(&line).unwrap();
+                    if !matches!(envelope.request, Request::JoinLastMan { room: joined, .. } if joined == room)
+                    {
+                        let _ = online::write_line(
+                            &mut out,
+                            &Reply::Error("no account services here".into()),
+                        );
+                        continue;
+                    }
+                    online::write_line(
+                        &mut out,
+                        &Reply::Joined {
+                            room,
+                            title: "The Last Man".into(),
+                            host_token: None,
+                        },
+                    )
+                    .unwrap();
+                }
+                break (reader, out);
             };
-            *o.lock().unwrap() = Some(stream.try_clone().unwrap());
-            let reader = std::io::BufReader::new(stream);
+            drop(listener);
+            *o.lock().unwrap() = Some(out);
             for line in reader.lines() {
                 let Ok(line) = line else { break };
                 let Ok(msg) = serde_json::from_str::<ClientMsg>(&line) else {
@@ -1285,6 +1393,14 @@ fn the_client_says_hello_and_keeps_its_clock_with_the_room() {
         (diff - 1000.0).abs() < 50.0,
         "1 s on the room's clock is 1 s here ({diff} ms)"
     );
+    // A round that started before we connected (rejoining as a ghost) is that far back here
+    // too, not at our connection.
+    let started = client.local_instant(room.clock() - 30_000.0);
+    let ago = now.duration_since(started).as_secs_f64() * 1000.0;
+    assert!(
+        (ago - 30_000.0).abs() < 50.0,
+        "30 s before the connection is 30 s ago ({ago} ms)"
+    );
     // The room going away is reported as a message, not a hang.
     room.close();
     let until = Instant::now() + Duration::from_secs(5);
@@ -1315,7 +1431,10 @@ fn guest(tag: &str, chart: maps::Chart, room: &FakeRoom) -> (State, Songs, Insta
 }
 
 fn lobby_map(s: &State) -> net::MapInfo {
-    let e = &s.library[0];
+    entry_map(&s.library[0])
+}
+
+fn entry_map(e: &Entry) -> net::MapInfo {
     net::MapInfo {
         hash: e.hash(),
         artist: e.meta.artist.clone(),
@@ -5708,4 +5827,2849 @@ fn screenshot_uploads_and_downloads_time_out_when_the_body_stalls() {
     let timed_out = |error: &str| error.contains("timeout") || error.contains("timed out");
     assert!(timed_out(&upload), "upload error: {upload}");
     assert!(timed_out(&download), "download error: {download}");
+}
+
+fn last_man_rules(hp: u16) -> taiko_proto::last_man::RoundRules {
+    taiko_proto::last_man::RoundRules {
+        hp,
+        lives: 3,
+        respawn_hp: 5000,
+        regen_scale: 0.15,
+        miss_scale: 1.0,
+        combo_step: 100,
+        grace_ms: 0,
+    }
+}
+
+fn last_man_snapshot(finished: bool) -> taiko_proto::last_man::Snapshot {
+    use taiko_proto::last_man::{Snapshot, Standing};
+
+    let players = [
+        ("Maeko", 9630, 3, None, 9981),
+        ("Rin", 8200, 3, None, 9912),
+        ("Kitsune", 6120, 2, None, 9720),
+        ("Oniko", 3540, 1, None, 9503),
+        ("Yuki", 2180, 1, None, 9155),
+        ("Shiro", 0, 0, Some(5), 9215),
+        ("Amane", 0, 0, Some(4), 8910),
+        ("Kuro", 0, 0, Some(3), 8257),
+    ];
+    Snapshot {
+        round: 6,
+        rounds: 10,
+        started: true,
+        finished,
+        winners: if finished { vec![1] } else { Vec::new() },
+        players: players
+            .into_iter()
+            .enumerate()
+            .map(
+                |(index, (name, hp, lives, eliminated, accuracy))| Standing {
+                    cheers: 0,
+                    id: index as u32 + 1,
+                    name: name.into(),
+                    hp,
+                    lives,
+                    eliminated,
+                    accuracy,
+                    done: finished,
+                    struck: false,
+                    shielded: false,
+                    curse: None,
+                    lost: 0,
+                    danger: false,
+                    cut: None,
+                },
+            )
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Round 6 with us (Rin, id 2) out: a ghost, with the next round's twists to vote for.
+fn ghost_snapshot(struck: bool) -> taiko_proto::last_man::Snapshot {
+    use taiko_proto::last_man::Twist;
+
+    let mut snapshot = last_man_snapshot(false);
+    for row in &mut snapshot.players {
+        if row.id == 2 {
+            row.hp = 0;
+            row.lives = 0;
+            row.eliminated = Some(5);
+            row.struck = struck;
+        }
+    }
+    snapshot.twist = Some(Twist::Sprint);
+    snapshot.twists = vec![Twist::Crumble, Twist::Sprint, Twist::Precision];
+    snapshot
+}
+
+fn prepare_last_man(
+    s: &mut State,
+    now: &mut Instant,
+    room: &FakeRoom,
+    rules: taiko_proto::last_man::RoundRules,
+    next_map: Option<net::MapInfo>,
+) {
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let mut map = lobby_map(s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    room.send(&room_msg(Some(map.clone()), true));
+    assert!(pump(s, now, room, |msg| matches!(
+        msg,
+        ClientMsg::LastManHave { have: true, .. }
+    )));
+    room.send(&ServerMsg::LastManState(last_man_snapshot(false)));
+    room.send(&ServerMsg::LastManPrepare {
+        round: 6,
+        map,
+        rules,
+        next_map,
+        twist: None,
+    });
+    assert!(pump(s, now, room, |msg| matches!(
+        msg,
+        ClientMsg::LastManLoaded { round: 6, ok: true }
+    )));
+}
+
+#[test]
+fn a_map_downloaded_in_the_last_man_lobby_is_reported_for_the_event() {
+    let room = FakeRoom::new();
+    let songs = Songs::new("mp-last-man-download", &[maps::basics()]);
+    let downloaded = songs.entries().remove(0);
+    let mut s = state_with(harness::config(), Vec::new());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    room.send(&room_msg(Some(entry_map(&downloaded)), false));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManHave { have: false, .. }
+    )));
+
+    let set = download::SetInfo {
+        id: 1,
+        artist: downloaded.meta.artist.clone(),
+        title: downloaded.meta.title.clone(),
+        creator: String::new(),
+        status: String::new(),
+        diffs: Vec::new(),
+        play_count: 0,
+        favourite_count: 0,
+        rating: 0.0,
+        ranked_date: String::new(),
+        genre_id: None,
+        language_id: None,
+        custom: None,
+    };
+    s.add_downloaded(&set, downloaded.path.parent().unwrap());
+    assert!(
+        pump(&mut s, &mut now, &room, |msg| matches!(
+            msg,
+            ClientMsg::LastManHave { have: true, hash } if *hash == downloaded.hash()
+        )),
+        "the event lobby only takes LastManHave"
+    );
+}
+
+fn start_last_man(
+    s: &mut State,
+    now: &mut Instant,
+    room: &FakeRoom,
+    rules: taiko_proto::last_man::RoundRules,
+) {
+    prepare_last_man(s, now, room, rules, None);
+    start_prepared_last_man(s, now, room);
+}
+
+fn start_prepared_last_man(s: &mut State, now: &mut Instant, room: &FakeRoom) {
+    room.send(&ServerMsg::LastManStart {
+        round: 6,
+        at: room.clock() + 150.0,
+    });
+    assert!(wait_for(s, now, |s| scene_name(s) == "MpPlay"));
+}
+
+#[test]
+fn the_last_man_previews_round_one_then_shows_the_next_chart_and_its_download() {
+    let songs = Songs::new("last-man-map-card", &[maps::basics()]);
+    let path = &songs.paths[0];
+    let text = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("[Events]\n", "[Events]\n0,0,\"cover.png\",0,0\n");
+    std::fs::write(path, text).unwrap();
+    image::RgbImage::new(16, 9)
+        .save(path.with_file_name("cover.png"))
+        .unwrap();
+
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let mut first = lobby_map(&s);
+    first.rate = 1.25;
+    first.mods = vec!["HD".into()];
+    room.send(&room_msg(Some(first.clone()), false));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| mp.have_map)
+    }));
+    settle(&mut s, &mut now);
+    let card = frame(&mut s, now);
+    assert!(
+        card.pictures_wanted
+            .contains(&render::path_picture_key(&path.with_file_name("cover.png")))
+    );
+    assert_eq!(s.preview_target(), Some(0));
+    assert_eq!(s.preview_rate().0, 1.25);
+    for text in [
+        &first.title,
+        &first.artist,
+        "NOTES",
+        "OD",
+        "BPM",
+        "LENGTH",
+        "HD",
+        "1.25x",
+    ] {
+        assert!(shows(&card, text), "missing {text}");
+    }
+
+    let problems = reviewed(&card, "lm-map-card", card.width);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    let mut next = map_info();
+    next.title = "The next round".into();
+    room.send(&ServerMsg::LastManPrepare {
+        round: 1,
+        map: first,
+        rules: last_man_rules(10_000),
+        next_map: Some(next.clone()),
+        twist: None,
+    });
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManLoaded { round: 1, ok: true }
+    )));
+    assert!(shows(&frame(&mut s, now), "NOTES"));
+    room.send(&ServerMsg::LastManStop { round: 1 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Lobby"));
+    assert_eq!(s.preview_target(), None);
+    let card = frame(&mut s, now);
+    assert!(shows(&card, "The next round"));
+    assert!(shows(&card, "5.25"));
+    assert!(shows(&card, "Download map"));
+
+    let (_download, rx) = std::sync::mpsc::channel();
+    s.downloads.push(download::Job {
+        set: download::SetInfo {
+            id: next.set_id.unwrap(),
+            title: next.title.clone(),
+            artist: next.artist.clone(),
+            ..Default::default()
+        },
+        done: Arc::new(std::sync::atomic::AtomicU64::new(42)),
+        total: Arc::new(std::sync::atomic::AtomicU64::new(100)),
+        rx,
+        maps: Vec::new(),
+        update: false,
+        cancel: Arc::default(),
+        old_version: Arc::default(),
+    });
+    let downloading = frame(&mut s, now);
+    assert!(shows(&downloading, "downloading 42%"));
+    #[cfg(target_os = "linux")]
+    assert_snapshot("last-man-map-card", &screen(&downloading, &["fps"]));
+
+    room.send(&room_msg(Some(next.clone()), true));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.map.as_ref())
+            .is_some_and(|map| map.hash == next.hash)
+    }));
+    assert!(shows(&frame(&mut s, now), "The next round"));
+}
+
+#[test]
+fn the_last_man_waiting_card_has_falling_notes_behind_it_and_a_moving_disc_in_silence() {
+    let songs = Songs::new("last-man-waiting-visuals", &[maps::basics()]);
+    let mut config = harness::config();
+    config.animations = true;
+    let mut s = state_with(config, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    now += Duration::from_secs(1);
+    let canvas = frame(&mut s, now);
+    let notes = |c: &Canvas| {
+        c.shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| {
+                [rgba(crate::game::DON, 0.13), rgba(crate::game::KAT, 0.13)].contains(&shape.fill)
+            })
+            .map(|(i, shape)| (i, shape.center))
+            .collect::<Vec<_>>()
+    };
+    let falling = notes(&canvas);
+    let card = canvas
+        .shapes
+        .iter()
+        .position(|shape| shape.fill == rgba(style::PANEL, 0.95) && shape.half == [210.0, 100.0])
+        .unwrap();
+    assert!(!falling.is_empty() && falling.iter().all(|(index, _)| *index < card));
+    assert_eq!(falling, notes(&frame(&mut s, now)));
+    let later = frame(&mut s, now + Duration::from_millis(350));
+    let moved = notes(&later);
+    assert_eq!(falling.len(), moved.len());
+    assert!(
+        falling
+            .iter()
+            .zip(moved)
+            .all(|((_, [x, y]), (_, [x2, y2]))| {
+                (*x - x2).abs() < 0.01 && (y2 > *y || *y > 480.0)
+            })
+    );
+    let disc = |c: &Canvas| {
+        c.shapes
+            .iter()
+            .filter(|shape| shape.fill == rgba(0x34344a, 0.86))
+            .map(|shape| shape.center)
+            .collect::<Vec<_>>()
+    };
+    let silent = disc(&canvas);
+    assert!(!silent.is_empty());
+    assert!(
+        silent
+            .iter()
+            .all(|[x, y]| (*x - canvas.width / 2.0).abs() < 22.0 && (234.0..276.0).contains(y))
+    );
+    assert_ne!(silent, disc(&later));
+}
+
+#[test]
+fn last_man_waiting_chat_shares_the_room_and_stays_beside_the_card() {
+    let songs = Songs::new("last-man-wait-chat", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    let mut standings = last_man_snapshot(false);
+    standings.load_left_ms = Some(32_000);
+    room.send(&ServerMsg::LastManState(standings));
+    room.send(&ServerMsg::Chat {
+        from: "Maeko".into(),
+        text: "still downloading".into(),
+    });
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .unwrap()
+        .chat_unread
+        == 1));
+    let closed = frame(&mut s, now);
+    assert!(shows(&closed, "CHAT  1") && !shows(&closed, "still downloading"));
+
+    press(&mut s, KeyCode::KeyT, now);
+    for width in crate::layout_tests::WIDTHS.into_iter().chain([360.0]) {
+        let c = frame_on(&mut s, now, width);
+        assert!(
+            shows(&c, "still") && shows(&c, "downloading") && shows(&c, "left to load the map"),
+            "{width}: {}",
+            screen(&c, &[])
+        );
+        let panel = s
+            .hits
+            .iter()
+            .find(|h| h.hit == hit::Hit::EventChatPanel)
+            .unwrap()
+            .rect;
+        let intro = c
+            .shapes
+            .iter()
+            .find(|shape| {
+                shape.fill == rgba(style::PANEL, 0.95)
+                    && shape.center[1] > 230.0
+                    && shape.half[1] > 80.0
+            })
+            .unwrap();
+        assert!(panel[0] > intro.center[0] + intro.half[0] && panel[0] + panel[2] < width);
+    }
+    assert_eq!(s.mp.as_ref().unwrap().chat_unread, 0);
+    type_text(&mut s, "take your time", now);
+    press(&mut s, KeyCode::Tab, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg, ClientMsg::Chat(text) if text == "take your time"
+    )));
+    assert_eq!(scene_name(&s), "MpWait");
+
+    press(&mut s, KeyCode::Escape, now);
+    assert!(!shows(&frame(&mut s, now), "still downloading"));
+    assert_eq!(scene_name(&s), "MpWait");
+    click_drawn(&mut s, hit::Hit::EventChatToggle);
+    type_text(&mut s, "draft", now);
+    start_prepared_last_man(&mut s, &mut now, &room);
+    assert!(s.mp.as_ref().unwrap().chat_input.is_none());
+}
+
+#[test]
+fn a_last_man_round_plays_at_its_own_rate_and_mods_whatever_song_select_holds() {
+    let songs = Songs::new("last-man-own-settings", &[maps::basics()]);
+    let mut config = harness::config();
+    config.rate = 1.4;
+    config.mods.toggle(mods::Mod::Hidden);
+    config.scroll_speed = 1.7;
+    let mut s = state_with(config, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    start_prepared_last_man(&mut s, &mut now, &room);
+    let game = harness::game(&s).unwrap();
+    assert_eq!(game.rate(), 1.0);
+    assert_eq!(game.mods().list(), ["AH"]);
+    // Scroll speed only changes how far ahead the notes show: it stays the player's own.
+    assert_eq!(game.scroll_speed(), 1.7);
+}
+
+#[test]
+fn between_last_man_rounds_a_player_stays_on_the_card_while_the_next_map_comes() {
+    use screens::mp_wait::MpWait;
+
+    let songs = Songs::new("last-man-between-rounds", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    start_prepared_last_man(&mut s, &mut now, &room);
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "LastManFinale"));
+
+    let mut missing = map_info();
+    missing.set_id = Some(987_654);
+    missing.title = "The next round".into();
+    room.send(&room_msg(Some(missing), true));
+    let mut next_round = last_man_snapshot(false);
+    next_round.round = 7;
+    room.send(&ServerMsg::LastManState(next_round));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .scene
+        .screen_as::<MpWait>()
+        .is_some_and(MpWait::is_fetching)));
+    let card = frame(&mut s, now);
+    assert!(shows(&card, "The next round") && shows(&card, "ROUND 7/10"));
+    press(&mut s, KeyCode::KeyT, now);
+    assert!(s.scene.screen_as::<MpWait>().unwrap().chat.open);
+
+    let mut map = lobby_map(&s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    room.send(&room_msg(Some(map.clone()), true));
+    room.send(&ServerMsg::LastManPrepare {
+        round: 7,
+        map,
+        rules: last_man_rules(10_000),
+        next_map: None,
+        twist: None,
+    });
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManLoaded { round: 7, ok: true }
+    )));
+    let waiting = s.scene.screen_as::<MpWait>().unwrap();
+    assert_eq!(waiting.event_round(), Some(7));
+    assert!(waiting.chat.open, "the card keeps its chat");
+}
+
+#[test]
+fn a_last_man_round_does_not_fetch_the_next_chart_while_it_plays() {
+    let songs = Songs::new("last-man-no-prefetch", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut next = map_info();
+    next.title = "The next round".into();
+    next.set_id = Some(987_654);
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), Some(next));
+    start_prepared_last_man(&mut s, &mut now, &room);
+    assert!(s.downloads.is_empty());
+    assert!(!s.lobby_lookup.is_busy());
+}
+
+#[test]
+fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
+    for lead in [10_u32, 5, 3] {
+        let songs = Songs::new("last-man-countdown", &[maps::basics()]);
+        let mut s = state_with(harness::config(), songs.entries());
+        s.focused = false;
+        s.cfg.lobby_alerts = true;
+        let mut now = Instant::now();
+        ready(&mut s, &mut now);
+        let room = FakeRoom::new();
+        prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+        let audio = audio::Engine::silent_for_tests(48_000);
+        let commands = audio.commands_for_tests();
+        s.audio = Some(audio);
+        let sounds = || {
+            commands
+                .try_iter()
+                .filter_map(|cmd| match cmd {
+                    audio::Cmd::Sfx(sound, _) => Some(sound),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!s.want_attention, "loading is silent");
+        assert!(sounds().is_empty());
+        let ahead = now.saturating_duration_since(Instant::now());
+        let at = room.clock() + (ahead.as_secs_f64() + f64::from(lead)) * 1000.0 - 100.0;
+        room.send(&ServerMsg::LastManStart { round: 5, at });
+        room.send(&ServerMsg::LastManStart { round: 6, at });
+        let start_time = |s: &State| {
+            s.scene
+                .screen_as::<screens::mp_wait::MpWait>()
+                .and_then(|wait| wait.start)
+        };
+        assert!(wait_for(&mut s, &mut now, |s| start_time(s).is_some()));
+        assert!(
+            std::mem::take(&mut s.want_attention),
+            "the match-start alert fired"
+        );
+        let start = start_time(&s).unwrap();
+        room.send(&ServerMsg::LastManStart {
+            round: 6,
+            at: at + 1000.0,
+        });
+        for seconds in (1..=lead).rev() {
+            let tick = start - Duration::from_millis(u64::from(seconds) * 1000 - 250);
+            let countdown = frame(&mut s, tick);
+            assert!(
+                countdown
+                    .texts
+                    .iter()
+                    .any(|(_, text)| text == &seconds.to_string())
+            );
+            assert_eq!(scene_name(&s), "MpWait");
+            assert_eq!(sounds(), [audio::Sfx::LastManTick], "count {seconds}");
+            frame(&mut s, tick + Duration::from_millis(25));
+            assert!(sounds().is_empty(), "count {seconds} repeated");
+            #[cfg(target_os = "linux")]
+            if lead == 5 && seconds == 5 {
+                assert_snapshot("last-man-countdown", &screen(&countdown, &["fps"]));
+            }
+        }
+        assert_eq!(start_time(&s), Some(start));
+        assert!(!s.want_attention, "duplicate start is silent");
+        frame(&mut s, start);
+        assert_eq!(scene_name(&s), "MpPlay");
+        assert_eq!(sounds(), [audio::Sfx::LastManGo]);
+        frame(&mut s, start + Duration::from_millis(50));
+        assert!(sounds().is_empty());
+    }
+}
+
+#[test]
+fn last_man_spectators_and_ghosts_do_not_hear_the_round_countdown() {
+    for spectator in [false, true] {
+        let (mut s, mut now, room) = ghost_lobby(true);
+        let mut lobby = room_msg(None, true);
+        if let ServerMsg::Room { players, .. } = &mut lobby {
+            players[0].status = net::Status::Playing;
+            players[1].spectator = spectator;
+        }
+        room.send(&lobby);
+        let mut standings = ghost_snapshot(false);
+        if spectator {
+            standings.players.retain(|p| p.id != 2);
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+        let audio = audio::Engine::silent_for_tests(48_000);
+        let commands = audio.commands_for_tests();
+        s.audio = Some(audio);
+        room.send(&ServerMsg::LastManStart {
+            round: 6,
+            at: room.clock() + 3000.0,
+        });
+        room.send(&ServerMsg::Chat {
+            from: "host".into(),
+            text: "go".into(),
+        });
+        assert!(wait_for(&mut s, &mut now, |s| !s
+            .mp
+            .as_ref()
+            .unwrap()
+            .chat
+            .is_empty()));
+        for seconds in 0..=4 {
+            frame(&mut s, now + Duration::from_secs(seconds));
+        }
+        assert_eq!(scene_name(&s), "Lobby");
+        assert!(
+            commands
+                .try_iter()
+                .all(|cmd| !matches!(cmd, audio::Cmd::Sfx(..)))
+        );
+    }
+}
+
+#[test]
+fn the_last_man_countdown_ticks_nothing_before_its_ten_seconds() {
+    let songs = Songs::new("last-man-countdown-offset", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    let audio = audio::Engine::silent_for_tests(48_000);
+    let commands = audio.commands_for_tests();
+    s.audio = Some(audio);
+    let ticks = || {
+        commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, audio::Cmd::Sfx(audio::Sfx::LastManTick, _)))
+            .count()
+    };
+    // A clock offset puts the start a bit over the server's ten-second lead away.
+    let ahead = now.saturating_duration_since(Instant::now());
+    room.send(&ServerMsg::LastManStart {
+        round: 6,
+        at: room.clock() + (ahead.as_secs_f64() + 10.6) * 1000.0,
+    });
+    let start_time = |s: &State| {
+        s.scene
+            .screen_as::<screens::mp_wait::MpWait>()
+            .and_then(|wait| wait.start)
+    };
+    assert!(wait_for(&mut s, &mut now, |s| start_time(s).is_some()));
+    let start = start_time(&s).unwrap();
+    frame(&mut s, start - Duration::from_millis(10_400));
+    assert_eq!(ticks(), 0, "no tick for an eleventh second");
+    frame(&mut s, start - Duration::from_millis(9_750));
+    assert_eq!(ticks(), 1);
+}
+
+#[test]
+fn the_last_man_skips_a_long_intro_once_more_than_half_of_the_round_asks() {
+    let mut chart = maps::basics();
+    chart.name = "long-intro";
+    chart.objects = (0..32).map(|k| maps::Obj::Don(8_000 + k * 150)).collect();
+    let songs = Songs::new("last-man-intro-skip", &[chart]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    // Frames run ahead of the wall clock: the start is a second past the frames' time.
+    let ahead = now.saturating_duration_since(Instant::now());
+    room.send(&ServerMsg::LastManStart {
+        round: 6,
+        at: room.clock() + ahead.as_secs_f64() * 1000.0 + 1000.0,
+    });
+    let start_time = |s: &State| {
+        s.scene
+            .screen_as::<screens::mp_wait::MpWait>()
+            .and_then(|wait| wait.start)
+    };
+    assert!(wait_for(&mut s, &mut now, |s| start_time(s).is_some()));
+    let start = start_time(&s).unwrap();
+    frame(&mut s, start);
+    assert_eq!(scene_name(&s), "MpPlay");
+    now = start + Duration::from_millis(500);
+    assert!(shows(
+        &frame(&mut s, now),
+        "Space: vote to skip (more than half must)"
+    ));
+
+    press(&mut s, KeyCode::Space, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Skipped
+    )));
+    room.send(&ServerMsg::SkipVotes { votes: 1, of: 3 });
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .is_some_and(|mp| mp.skip_votes.is_some())));
+    now += Duration::from_millis(100);
+    assert!(shows(
+        &frame(&mut s, now),
+        "SKIP 1/3  more than half skips it"
+    ));
+    let time = |s: &State| s.play.as_deref().map_or(0.0, |game| game.time());
+    assert!(time(&s) < 3_000.0);
+
+    room.send(&ServerMsg::SkipNow);
+    assert!(
+        wait_for(&mut s, &mut now, |s| time(s) > 5_000.0),
+        "skipped to the notes"
+    );
+    assert!(s.mp.as_ref().unwrap().skip_votes.is_none());
+}
+
+#[test]
+fn the_last_man_lobby_says_a_lone_player_plays_a_solo_run_in_each_language() {
+    use crate::lang::Lang;
+
+    let mut s = state_with(harness::config(), Vec::new());
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+
+    for (language, minimum) in [
+        (Lang::En, "alone: a solo run, no winner"),
+        (Lang::Ru, "в одиночку: соло-забег без победителя"),
+        (Lang::Ja, "1人ならソロラン（勝者なし）"),
+        (Lang::ZhCn, "一人则为单人挑战，不设胜者"),
+    ] {
+        s.cfg.language = language;
+        let canvas = frame(&mut s, Instant::now());
+        assert!(
+            screen(&canvas, &[]).contains(minimum),
+            "{}",
+            language.code()
+        );
+    }
+
+    s.cfg.language = Lang::En;
+    let mut forming = last_man_snapshot(false);
+    forming.started = false;
+    forming.finished = false;
+    s.mp.as_mut().unwrap().last_man.as_mut().unwrap().snapshot = forming;
+    let text = screen(&frame(&mut s, Instant::now()), &[]);
+    assert!(text.contains("Saturday 15:00 UTC"), "{text}");
+    assert!(!text.contains("solo run"), "{text}");
+}
+
+#[test]
+fn the_last_man_hit_drains_hp_and_a_miss_spends_a_life_without_restarting() {
+    let songs = Songs::new("last-man-lives", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(1800));
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 800,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| (g.hp() - 0.1).abs() < 1e-8)
+    }));
+    assert!(shows(&frame(&mut s, now), "Hit by Maeko"));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s)
+            .and_then(Game::event_health)
+            .is_some_and(|hp| hp.losses == 1)
+    }));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("Life lost: 2 left"), "{shown}");
+    let g = harness::game(&s).unwrap();
+    assert_eq!(g.hp(), 0.5);
+    assert_eq!(g.event_health().unwrap().lives, 2);
+    assert!(!g.failed());
+    assert!(g.time() > g.map().notes[0].time);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg, ClientMsg::LastManReport(report) if report.received == 1 && report.losses == 1
+    )));
+}
+
+#[test]
+fn the_last_man_life_loss_pulses_twice_and_shows_the_respawn_grace() {
+    let songs = Songs::new("last-man-grace", &[maps::stream()]);
+    let mut cfg = harness::config();
+    cfg.animations = true;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(1_800);
+    rules.grace_ms = 2_400;
+    prepare_last_man(&mut s, &mut now, &room, rules, None);
+    assert!(shows(
+        &frame(&mut s, now),
+        "After losing a life · 2.4s safe"
+    ));
+    start_prepared_last_man(&mut s, &mut now, &room);
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 2_000,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.event_grace_left_ms() > 0.0)
+    }));
+    let pulse = |canvas: &Canvas| {
+        let rgb = rgba(0xff3055, 1.0);
+        canvas.shapes.iter().any(|shape| {
+            shape.fill[..3] == rgb[..3] && shape.fill[3] > 0.04 && shape.half[1] > 200.0
+        })
+    };
+    let lost = now;
+    let at = |ms| lost + Duration::from_millis(ms);
+    let first = frame(&mut s, at(150));
+    assert!(pulse(&first));
+    assert!(shows(&first, "Life lost: 2 left"));
+    assert!(shows(&first, "Invulnerable "));
+    assert!(!pulse(&frame(&mut s, at(320))));
+    assert!(pulse(&frame(&mut s, at(450))));
+    s.cfg.calm_maps = true;
+    let calm = frame(&mut s, at(480));
+    assert!(!pulse(&calm));
+    assert!(shows(&calm, "Invulnerable "));
+    s.cfg.calm_maps = false;
+    assert!(!pulse(&frame(&mut s, at(660))));
+    assert!(!shows(&frame(&mut s, at(2_500)), "Invulnerable "));
+}
+
+#[test]
+fn the_last_life_pulses_before_the_last_man_returns_an_eliminated_player_to_the_lobby() {
+    let songs = Songs::new("last-man-final-life", &[maps::stream()]);
+    let mut cfg = harness::config();
+    cfg.animations = true;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(4_000);
+    rules.lives = 1;
+    start_last_man(&mut s, &mut now, &room, rules);
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 5_000,
+        sequence: 1,
+    });
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).is_eliminated(Some(2))));
+    assert_eq!(scene_name(&s), "LastManFinale");
+    let impact = frame(&mut s, now + Duration::from_millis(150));
+    assert!(shows(&impact, "Last life lost: you're out"));
+    assert!(impact.shapes.iter().any(|shape| {
+        shape.fill[..3] == rgba(0xff3055, 1.0)[..3] && shape.fill[3] > 0.04 && shape.half[1] > 200.0
+    }));
+    frame(&mut s, now + Duration::from_millis(700));
+    assert_eq!(scene_name(&s), "Lobby");
+}
+
+fn finish_last_man_ceremony(s: &mut State, now: &mut Instant) {
+    assert_eq!(scene_name(s), "LastManFinale");
+    frame(s, *now);
+    *now += Duration::from_secs(2);
+    frame(s, *now);
+    assert_eq!(scene_name(s), "LastManResults");
+    settle(s, now);
+}
+
+#[test]
+fn the_last_man_finishes_in_the_room_without_ranked_submission() {
+    let (server, score_seen) = super::flows::score_server(super::flows::FirstPlay::Kept);
+    let songs = Songs::new("last-man-finish", &[maps::basics()]);
+    let (mut s, mut now) = connect_logged_in(&server, songs.entries());
+    let hash = s.library[0].hash();
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    play_mp_notes(&mut s, &mut now, Player::Perfect, None, None);
+    assert!(
+        pump(&mut s, &mut now, &room, |msg| matches!(
+            msg, ClientMsg::LastManReport(report) if report.finished && report.great > 0
+        )),
+        "no completed event report from {}: {:?}",
+        scene_name(&s),
+        room.received().iter().rev().take(4).collect::<Vec<_>>()
+    );
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    room.send(&ServerMsg::LastManState(last_man_snapshot(true)));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .and_then(|mp| mp.last_man.as_ref())
+        .is_some_and(|event| event.snapshot.finished)));
+    finish_last_man_ceremony(&mut s, &mut now);
+    assert!(shows(&frame(&mut s, now), "Final standings"));
+    assert!(s.select.clears.get(hash).is_none());
+    assert!(s.play_mark.is_none());
+    assert!(s.submits.is_empty());
+    let seen = score_seen.lock().unwrap();
+    assert!(seen.marks_given.is_empty());
+    assert!(seen.submits.is_empty());
+    assert!(seen.played.is_empty());
+}
+
+#[test]
+fn the_last_man_freezes_the_chart_and_shows_the_winner_stats_and_medals() {
+    use crate::screens::last_man_results::Finale;
+    let songs = Songs::new("last-man-ceremony", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    for (from, target) in [(1, 2), (2, 3), (2, 3)] {
+        room.send(&ServerMsg::LastManHit {
+            round: 6,
+            from,
+            target,
+            amount: 300,
+            sequence: 1,
+        });
+    }
+    let before = harness::game(&s).unwrap().time();
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "LastManFinale"));
+    let frozen = |s: &State| s.scene.screen_as::<Finale>().and_then(Finale::frozen_time);
+    let chart_time = frozen(&s).unwrap();
+    assert!(chart_time >= before);
+    let mut standings = last_man_snapshot(true);
+    standings.players.swap(0, 1);
+    standings.winners = vec![2];
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    let finale = frame(&mut s, now);
+    assert!(shows(&finale, "LAST ONE STANDING"));
+    now += Duration::from_millis(200);
+    frame(&mut s, now);
+    assert_eq!(frozen(&s), Some(chart_time), "the chart stays frozen");
+
+    let medal = online::MedalNote {
+        id: "v_last_man_winner".into(),
+        name: std::array::from_fn(|_| "A golden crown".into()),
+        tier: 4,
+        ..Default::default()
+    };
+    s.social_down(Down::Medals(vec![medal.clone()]));
+    finish_last_man_ceremony(&mut s, &mut now);
+    s.social_down(Down::Medals(vec![medal]));
+    assert!(!s.unlock.busy());
+    let ceremony = frame(&mut s, now);
+    for key in [KeyCode::Enter, KeyCode::Escape] {
+        assert!(
+            ceremony
+                .hits
+                .iter()
+                .any(|hit| hit.hit == crate::hit::Hit::Key(key))
+        );
+    }
+    for label in [
+        "1. Rin",
+        "Placed #1",
+        "Rounds survived 6/6",
+        "Accuracy 99.12%",
+        "1 dealt · 1 received",
+        "Medals earned",
+        "A golden crown",
+    ] {
+        assert!(shows(&ceremony, label), "missing {label}");
+    }
+    assert_eq!(event_of(&s).medals.len(), 1);
+    #[cfg(target_os = "linux")]
+    assert_snapshot("last-man-ceremony", &screen(&ceremony, &["fps"]));
+
+    s.click(crate::hit::Hit::Key(KeyCode::Enter), None);
+    assert_eq!(scene_name(&s), "Lobby");
+    room.send(&ServerMsg::LastManState(standings));
+    let lobby = frame(&mut s, now);
+    assert!(shows(&lobby, "View results"));
+    s.click(crate::hit::Hit::Key(KeyCode::Enter), None);
+    assert_eq!(scene_name(&s), "LastManResults");
+    frame(&mut s, now);
+    s.click(crate::hit::Hit::Key(KeyCode::Escape), None);
+    assert_eq!(scene_name(&s), "MpMenu");
+    assert!(s.mp.is_none());
+}
+
+#[test]
+fn the_last_man_presents_solo_runs_spectators_and_eliminated_players() {
+    for (count, id, eliminated, finale, summary) in [
+        (1, 1, false, "Solo run complete", "Your run"),
+        (8, 99, false, "Event complete", "Spectator"),
+        (8, 2, true, "ELIMINATED · #4", "Placed #4"),
+    ] {
+        let (mut s, mut now, room) = ghost_lobby(true);
+        room.send(&ServerMsg::Welcome { id });
+        let mut standings = last_man_snapshot(true);
+        standings.players.truncate(count);
+        if count == 1 {
+            standings.winners.clear();
+        }
+        if eliminated {
+            standings.players.swap(1, 3);
+            standings.players[3].eliminated = Some(5);
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+            .snapshot
+            .finished));
+        assert!(shows(&frame(&mut s, now), finale));
+        finish_last_man_ceremony(&mut s, &mut now);
+        let card = frame(&mut s, now);
+        assert!(shows(&card, summary));
+        assert_eq!(event_of(&s).winners().len(), usize::from(count > 1));
+        if eliminated {
+            assert!(shows(&card, "Rounds survived 4/6"));
+        }
+        if id == 99 {
+            assert!(!shows(&card, "Rounds survived"));
+        }
+    }
+}
+
+#[test]
+fn the_last_man_finale_and_ceremony_use_the_declared_shared_winners() {
+    for winners in [vec![3, 2], vec![2, 3, 4, 5], Vec::new()] {
+        let (mut s, mut now, room) = ghost_lobby(true);
+        let mut standings = last_man_snapshot(true);
+        standings.winners.clone_from(&winners);
+        if winners.is_empty() {
+            for player in &mut standings.players {
+                player.lives = 0;
+                player.hp = 0;
+                player.eliminated = Some(6);
+            }
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+            .snapshot
+            .finished));
+        let finale = frame(&mut s, now);
+        assert!(!shows(&finale, "LAST ONE STANDING"));
+        if !winners.is_empty() {
+            assert!(shows(&finale, "Shared win"));
+            assert!(shows(&finale, "Rin, Kitsune"));
+        }
+        finish_last_man_ceremony(&mut s, &mut now);
+        let ceremony = frame(&mut s, now);
+        if winners.is_empty() {
+            assert!(shows(&ceremony, "No winner"));
+            assert!(!shows(&ceremony, "Shared win"));
+        } else {
+            assert!(shows(&ceremony, "Shared win"));
+            assert!(shows(&ceremony, "Placed #1"));
+            assert!(shows(&ceremony, "1. Rin"));
+            assert!(shows(&ceremony, "1. Kitsune"));
+            assert!(!shows(&ceremony, "1. Maeko"));
+            if winners.len() > 3 {
+                assert!(shows(&ceremony, "1. Oniko"));
+                assert!(shows(&ceremony, "1. Yuki"));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_last_man_sidebar_and_final_standings_fit_at_every_lobby_width() {
+    let songs = Songs::new("last-man-layout", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8200));
+    let first = harness::game(&s).unwrap().map().notes[0].time;
+    assert!(run_until(
+        &mut s,
+        &mut now,
+        Duration::from_millis(16),
+        500,
+        |s| { harness::game(s).is_some_and(|g| g.time() >= first - 240.0) }
+    ));
+    let mut audit = String::new();
+    for width in crate::layout_tests::WIDTHS {
+        writeln!(audit, "playing {width}").unwrap();
+        let c = frame_on(&mut s, now, width);
+        let event_text = screen(&c, &[])
+            .lines()
+            .filter(|line| {
+                let y = line.get(10..14).and_then(|y| y.trim().parse::<i32>().ok());
+                y.is_some_and(|y| (265..415).contains(&y))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(event_text.contains("Maeko"));
+        assert!(event_text.contains("> Rin"));
+        assert!(!event_text.contains("Kuro"));
+        assert_eq!(event_text.matches("> ").count(), 1);
+        writeln!(audit, "{event_text}").unwrap();
+    }
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    room.send(&ServerMsg::LastManState(last_man_snapshot(true)));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .and_then(|mp| mp.last_man.as_ref())
+        .is_some_and(|event| event.snapshot.finished)));
+    finish_last_man_ceremony(&mut s, &mut now);
+    press(&mut s, KeyCode::Enter, now);
+    assert_eq!(scene_name(&s), "Lobby");
+    for width in crate::layout_tests::WIDTHS {
+        writeln!(audit, "standings {width}").unwrap();
+        settle_on(&mut s, &mut now, width);
+        let c = frame_on(&mut s, now, width);
+        let standings = screen(&c, &["fps"]);
+        assert!(standings.contains("> 2. Rin"));
+        assert_eq!(standings.matches("> ").count(), 1);
+        write!(audit, "{standings}").unwrap();
+    }
+    assert_snapshot("last-man-layout", &audit);
+}
+
+fn ghost_lobby(ghosts: bool) -> (State, Instant, FakeRoom) {
+    ghost_lobby_with_library(ghosts, Vec::new())
+}
+
+fn ghost_lobby_with_library(ghosts: bool, library: Vec<Entry>) -> (State, Instant, FakeRoom) {
+    let mut s = state_with(harness::config(), library);
+    let now = Instant::now();
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    s.last_man_ghosts = ghosts;
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let mut playing = player(1, "Maeko", false);
+    playing.status = net::Status::Playing;
+    room.send(&ServerMsg::Room {
+        players: vec![playing, player(2, "me", false)],
+        map: None,
+        in_match: true,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 46,
+    });
+    (s, now, room)
+}
+
+fn strike_targets(c: &Canvas) -> Vec<u32> {
+    c.hits
+        .iter()
+        .filter_map(|h| match h.hit {
+            crate::hit::Hit::LastManStrike(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_last_man_ghost_strikes_an_alive_player_and_votes_for_the_next_twist() {
+    use taiko_proto::last_man::Twist;
+
+    let (mut s, mut now, room) = ghost_lobby(true);
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2 && mp.last_man.as_ref().unwrap().snapshot.round == 6
+        })
+    }));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "click a player to strike"));
+    assert!(shows(&c, "The Last Man"));
+    assert!(shows(&c, "R6/10"));
+    assert!(shows(&c, "Sprint"));
+    // Alive players only, never ourselves.
+    assert_eq!(strike_targets(&c), [1, 3, 4, 5]);
+    assert_snapshot("last-man-ghost", &screen(&c, &["fps"]));
+
+    s.click(crate::hit::Hit::LastManStrike(3), None);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManStrike {
+            round: 6,
+            target: 3
+        }
+    )));
+    s.click(crate::hit::Hit::LastManVote(2), None);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManVote {
+            round: 6,
+            twist: Twist::Precision
+        }
+    )));
+
+    // The strike is spent for this round: the board says so and takes no more.
+    room.send(&ServerMsg::LastManState(ghost_snapshot(true)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .unwrap()
+            .last_man
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .players[1]
+            .struck
+    }));
+    let c = frame(&mut s, now);
+    assert!(strike_targets(&c).is_empty());
+    assert!(shows(&c, "you strike once in each round"));
+}
+
+#[test]
+fn the_last_man_play_overlay_cycles_with_tab_and_respects_scoreboard_hud() {
+    let songs = Songs::new("last-man-tab", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8200));
+
+    // Compact mode (default): shows neighbors around Rin, hides distant eliminated Kuro.
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "R6/10"));
+    assert!(shows(&c, "> Rin"));
+    assert!(!shows(&c, "Kuro"));
+
+    // Tab -> Minimal: keeps round/alive pill, drops individual rows.
+    press(&mut s, KeyCode::Tab, now);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "R6/10"));
+    assert!(!shows(&c, "> Rin"));
+
+    // Tab -> Hidden: hides the overlay completely.
+    press(&mut s, KeyCode::Tab, now);
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "R6/10"));
+    assert!(!shows(&c, "> Rin"));
+
+    // Tab -> Compact again.
+    press(&mut s, KeyCode::Tab, now);
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "R6/10"));
+    assert!(shows(&c, "> Rin"));
+
+    // Shift+Tab (interface hidden) hides the overlay via Part::Scoreboard.
+    s.cfg.interface_hidden = true;
+    let c = frame(&mut s, now);
+    assert!(!shows(&c, "R6/10"));
+    assert!(!shows(&c, "> Rin"));
+}
+
+#[test]
+fn the_last_man_play_panel_ranks_the_table_by_points_lost_and_marks_strike_relationships() {
+    let songs = Songs::new("last-man-play-ranks", &[maps::stream()]);
+    let mut cfg = harness::config();
+    cfg.animations = true;
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
+    let mut standings = last_man_snapshot(false);
+    // Points lost order the table whatever the HP: Maeko, Kitsune, Rin, Oniko, Yuki.
+    for (row, lost) in standings.players.iter_mut().zip([2, 6, 4, 8, 10]) {
+        row.lost = lost;
+    }
+    standings.players[2].shielded = true;
+    standings.players.reverse();
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        event_of(s).snapshot.players[0].name == "Kuro"
+    }));
+    let position = |c: &Canvas, name: &str| {
+        c.texts.iter().find_map(|(range, text)| {
+            let shape = c.shapes.get(range.start)?;
+            (text == name && shape.center[1] > 298.0).then_some(shape.center)
+        })
+    };
+    now += Duration::from_millis(500);
+    let before = frame(&mut s, now);
+    assert!(shows(&before, "3 out"));
+    assert!(!shows(&before, "Kuro"));
+    assert!(shows(&before, "You strike") && shows(&before, "Strikes you"));
+    let maeko = position(&before, "Maeko").unwrap()[1];
+    let kitsune = position(&before, "Kitsune").unwrap()[1];
+    assert!(maeko < kitsune);
+    let outgoing = position(&before, "You strike").unwrap()[1];
+    let incoming = position(&before, "Strikes you").unwrap()[1];
+    assert!(
+        (outgoing - maeko - 7.0).abs() < 4.0,
+        "{}",
+        screen(&before, &[])
+    );
+    assert!((incoming - position(&before, "Oniko").unwrap()[1] - 7.0).abs() < 4.0);
+
+    standings
+        .players
+        .iter_mut()
+        .find(|p| p.id == 3)
+        .unwrap()
+        .lost = 0;
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        event_of(s)
+            .snapshot
+            .players
+            .iter()
+            .any(|p| p.id == 3 && p.lost == 0)
+    }));
+    let moving = position(&frame(&mut s, now), "Kitsune").unwrap()[1];
+    assert!((maeko..kitsune).contains(&moving));
+    for _ in 0..30 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let after = frame(&mut s, now);
+    assert!(position(&after, "Kitsune").unwrap()[1] < position(&after, "Maeko").unwrap()[1]);
+
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 4,
+        target: 2,
+        amount: 700,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .observed_strikes()
+        == Some((0, 1))));
+    let hit = frame(&mut s, now);
+    // The header calls the hit out; the rows show no numbers.
+    assert!(shows(&hit, "Hit by Oniko"));
+    assert_eq!(
+        hit.texts
+            .iter()
+            .filter(|(range, text)| {
+                text == "-7%"
+                    && hit
+                        .shapes
+                        .get(range.start)
+                        .is_some_and(|shape| shape.center[0] < 180.0)
+            })
+            .count(),
+        1
+    );
+    assert!(!shows(&hit, "-6") && !shows(&hit, "-2"));
+
+    let eliminated = standings.players.iter_mut().find(|p| p.id == 3).unwrap();
+    eliminated.eliminated = Some(6);
+    eliminated.lives = 0;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).is_eliminated(Some(3))));
+    let departing = frame(&mut s, now);
+    assert!(position(&departing, "Kitsune").unwrap()[0] > position(&after, "Kitsune").unwrap()[0]);
+    for _ in 0..20 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    let collapsed = frame(&mut s, now);
+    assert!(shows(&collapsed, "4 out"));
+    assert!(!shows(&collapsed, "Kitsune"));
+}
+
+#[test]
+fn a_last_man_ghost_can_watch_the_live_round_and_returns_on_stop() {
+    let songs = Songs::new("last-man-watch-ghost", &[maps::basics()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    s.mp.as_mut().unwrap().have_map = true;
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2 && mp.last_man.as_ref().unwrap().snapshot.round == 6
+        })
+    }));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Watch live  (W)"));
+
+    press(&mut s, KeyCode::KeyW, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Spectate(true)
+    )));
+    start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+    assert!(shows(&frame(&mut s, now), "Watch all ·"));
+    assert_eq!(watch_tiles(&s), [1, 3, 4, 5]);
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Lobby"));
+}
+
+#[test]
+fn a_last_man_watch_plays_out_a_stopped_round_before_its_results() {
+    let songs = Songs::new("last-man-watch-linger", &[maps::basics()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    s.mp.as_mut().unwrap().have_map = true;
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .is_some_and(|mp| mp.last_man.as_ref().unwrap().snapshot.round == 6)
+    }));
+    press(&mut s, KeyCode::KeyW, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Spectate(true)
+    )));
+    start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+    let stopped = now;
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    // The players are SPECTATE_DELAY ahead: the stop must not cut the watch off at once.
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .scene
+        .screen_as::<Spectate>()
+        .is_some_and(|watch| watch.view.finale == Some(6))));
+    while now < stopped + Duration::from_secs(3) {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+        assert_eq!(scene_name(&s), "Spectate");
+    }
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "LastManFinale"));
+    assert!(now <= stopped + Duration::from_secs(9));
+}
+
+#[test]
+fn last_man_watch_all_shares_room_chat_and_keeps_spectate_keys_out_of_it() {
+    let songs = Songs::new("last-man-watch-chat", &[maps::basics()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+    start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+
+    let counts = |s: &State| {
+        let room = s.mp.as_ref().unwrap();
+        (room.chat.len(), room.chat_unread)
+    };
+    let say = |text: &str| {
+        room.send(&ServerMsg::Chat {
+            from: "Maeko".into(),
+            text: text.into(),
+        });
+    };
+    say("good luck");
+    assert!(wait_for(&mut s, &mut now, |s| counts(s) == (1, 1)));
+    let closed = frame(&mut s, now);
+    assert!(shows(&closed, "CHAT  1"));
+    assert!(!shows(&closed, "good luck"));
+
+    click_drawn(&mut s, hit::Hit::EventChatToggle);
+    let opened = frame(&mut s, now);
+    assert!(shows(&opened, "good luck"));
+    assert_eq!(counts(&s), (1, 0));
+    let tiles = watch_tiles(&s);
+    assert!(!tiles.is_empty());
+    say("new message");
+    assert!(wait_for(&mut s, &mut now, |s| counts(s).0 == 2));
+    assert_eq!(counts(&s), (2, 0));
+    type_text(&mut s, "watch again", now);
+    press(&mut s, KeyCode::ArrowLeft, now);
+    press(&mut s, KeyCode::ArrowRight, now);
+    press(&mut s, KeyCode::Tab, now);
+    assert_eq!(watch_tiles(&s), tiles);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg, ClientMsg::Chat(text) if text == "watch again"
+    )));
+    assert_eq!(watch_tiles(&s), tiles);
+    assert!(!room.received().iter().any(|line| line.contains("Spectate")));
+
+    press(&mut s, KeyCode::Escape, now);
+    let closed = frame(&mut s, now);
+    assert_eq!(scene_name(&s), "Spectate");
+    assert!(!shows(&closed, "new message"));
+    press(&mut s, KeyCode::KeyT, now);
+    assert!(shows(&frame(&mut s, now), "new message"));
+    click_drawn(&mut s, hit::Hit::EventChatToggle);
+    press(&mut s, KeyCode::ArrowRight, now);
+    frame(&mut s, now);
+    assert!(watch_tiles(&s).is_empty());
+}
+
+#[test]
+fn last_man_eliminations_collapse_in_watch_all_then_release_their_tile() {
+    for animations in [true, false] {
+        let songs = Songs::new("last-man-watch-knockout", &[maps::basics()]);
+        let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+        s.cfg.animations = animations;
+        let mut standings = ghost_snapshot(false);
+        room.send(&ServerMsg::LastManState(standings.clone()));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+        start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+        frame(&mut s, now);
+        let tile = |s: &State, id| {
+            s.hits
+                .iter()
+                .find(|h| h.hit == hit::Hit::LastManWatch(id))
+                .unwrap()
+                .rect
+        };
+        let before = tile(&s, 3);
+        let [x, y, w, h] = tile(&s, 1);
+        let out = standings.players.iter_mut().find(|p| p.id == 1).unwrap();
+        out.eliminated = Some(6);
+        out.lives = 0;
+        room.send(&ServerMsg::LastManState(standings.clone()));
+        assert!(wait_for(&mut s, &mut now, |s| watch_tiles(s) == [3, 4, 5]));
+        let flash = frame(&mut s, now);
+        assert_eq!(shows(&flash, "OUT"), animations);
+        if animations {
+            assert_eq!(tile(&s, 3), before);
+            let crt = |c: &Canvas| {
+                c.shapes
+                    .iter()
+                    .find(|shape| {
+                        shape.center == [x + w / 2.0, y + h / 2.0]
+                            && shape.fill[..3] == rgba(0xffe4ef, 1.0)[..3]
+                    })
+                    .map(|shape| shape.half)
+                    .unwrap()
+            };
+            let open = crt(&flash);
+            let line = crt(&frame(&mut s, now + Duration::from_millis(330)));
+            let dot = crt(&frame(&mut s, now + Duration::from_millis(770)));
+            assert!(open[1] > line[1] * 5.0 && line[0] > dot[0] * 10.0);
+            room.send(&ServerMsg::LastManState(standings));
+        }
+        let settled = frame(&mut s, now + Duration::from_secs(1));
+        assert!(!shows(&settled, "OUT"));
+        assert_ne!(tile(&s, 3), before);
+    }
+}
+
+#[test]
+fn last_man_eliminations_flash_in_a_contestants_table() {
+    for animations in [true, false] {
+        let songs = Songs::new("last-man-play-knockout", &[maps::basics()]);
+        let mut config = harness::config();
+        config.animations = animations;
+        let mut s = state_with(config, songs.entries());
+        let mut now = Instant::now();
+        ready(&mut s, &mut now);
+        let room = FakeRoom::new();
+        start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+        assert!(shows(&frame(&mut s, now), "Maeko"));
+        let mut standings = last_man_snapshot(false);
+        standings.players[0].eliminated = Some(6);
+        standings.players[0].lives = 0;
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+            [0]
+        .eliminated
+        .is_some()));
+        let effect = frame(&mut s, now);
+        assert_eq!(shows(&effect, "OUT"), animations);
+        assert_eq!(shows(&effect, "Maeko"), animations);
+        let still = frame(&mut s, now + Duration::from_millis(320));
+        assert_eq!(shows(&still, "OUT"), animations);
+        assert!(!shows(&still, "Maeko"));
+        assert!(!shows(&frame(&mut s, now + Duration::from_secs(1)), "OUT"));
+    }
+}
+
+#[test]
+fn last_man_watch_all_centres_large_duel_and_solo_tiles_at_every_width() {
+    let songs = Songs::new("last-man-watch-duel", &[maps::stream()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    let mut standings = ghost_snapshot(false);
+    standings.players.retain(|p| p.id <= 3);
+    standings.duel = true;
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    start_last_man_spectate(
+        &mut s,
+        &mut now,
+        &room,
+        vec![(1, "Maeko".into()), (3, "Kitsune".into())],
+    );
+
+    for count in [2, 1] {
+        for width in crate::layout_tests::WIDTHS {
+            let c = frame_on(&mut s, now, width);
+            let tiles: Vec<_> = s
+                .hits
+                .iter()
+                .filter(|hit| matches!(hit.hit, hit::Hit::LastManWatch(_)))
+                .collect();
+            assert_eq!(tiles.len(), count);
+            let mut bounds = [width, 480.0_f32, 0.0_f32, 0.0_f32];
+            for tile in tiles {
+                let [x, y, w, h] = tile.rect;
+                assert!(w >= 300.0 && h >= 170.0, "{width} {count} {:?}", tile.rect);
+                bounds = [
+                    bounds[0].min(x),
+                    bounds[1].min(y),
+                    bounds[2].max(x + w),
+                    bounds[3].max(y + h),
+                ];
+            }
+            assert!((bounds[0] + bounds[2] - width).abs() < 0.01, "{bounds:?}");
+            assert!((bounds[1] + bounds[3] - 460.0).abs() < 0.01, "{bounds:?}");
+            assert!(bounds[1] >= 36.0 && bounds[3] <= 424.01);
+            let problems = reviewed(&c, "lm-watch-duel", width);
+            assert!(problems.is_empty(), "{}", problems.join("\n"));
+        }
+        if count == 2 {
+            standings.players[2].eliminated = Some(6);
+            standings.players[2].lives = 0;
+            room.send(&ServerMsg::LastManState(standings.clone()));
+            assert!(wait_for(&mut s, &mut now, |s| watch_tiles(s) == [1]));
+        }
+    }
+}
+
+#[test]
+fn last_man_watch_tiles_show_more_approaching_notes_at_a_smaller_scale() {
+    let songs = Songs::new("last-man-watch-zoom", &[maps::stream()]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    let mut standings = ghost_snapshot(false);
+    standings.players.retain(|p| p.id <= 3);
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+    start_last_man_spectate(
+        &mut s,
+        &mut now,
+        &room,
+        vec![(1, "Maeko".into()), (3, "Kitsune".into())],
+    );
+    let shown = frame(&mut s, now + Duration::from_secs(7));
+    let [x, y, w, h] = s
+        .hits
+        .iter()
+        .find(|area| area.hit == hit::Hit::LastManWatch(1))
+        .unwrap()
+        .rect;
+    let lane = [x + 2.0, y + 18.0, w - 4.0, h - 18.0];
+    let [left, top, width, height] = lane;
+    let colours = crate::game::note_colours();
+    let notes = |canvas: &Canvas| {
+        let mut count = 0;
+        let mut radius = 0.0_f32;
+        for note in &canvas.shapes {
+            let [cx, cy] = note.center;
+            if (left..left + width).contains(&cx)
+                && (top..top + height).contains(&cy)
+                && note.params[1] > 0.0
+                && [rgba(colours.don(), 1.0), rgba(colours.kat(), 1.0)].contains(&note.fill)
+            {
+                count += 1;
+                radius = radius.max(note.half[0]);
+            }
+        }
+        (count, radius)
+    };
+    let mut normal = Canvas::default();
+    normal.clear(shown.width);
+    let game = &mut s.scene.screen_mut::<Spectate>().unwrap().view.games[0].1;
+    crate::screens::play::draw_spectate_lane(
+        &mut normal,
+        game,
+        s.cfg.scroll_speed,
+        lane,
+        &mut [f32::NAN; 4],
+        0.0,
+        1.0,
+    );
+    let (zoomed_count, zoomed_radius) = notes(&shown);
+    let (normal_count, normal_radius) = notes(&normal);
+    assert!(
+        normal_count > 0 && zoomed_count > normal_count,
+        "{zoomed_count} vs {normal_count}"
+    );
+    assert!(
+        zoomed_radius < normal_radius * 0.75,
+        "{zoomed_radius} vs {normal_radius}"
+    );
+}
+
+#[test]
+fn last_man_spectators_and_ghosts_cheer_from_tiles_and_focus_with_a_cooldown() {
+    for ghost in [false, true] {
+        let songs = Songs::new("last-man-cheer-watch", &[maps::basics()]);
+        let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+        ready(&mut s, &mut now);
+        s.last_man_cheers = true;
+        let mut standings = ghost_snapshot(false);
+        if !ghost {
+            standings.players.retain(|p| p.id != 2);
+            frame(&mut s, now);
+            let mut update = room_msg(Some(lobby_map(&s)), true);
+            if let ServerMsg::Room { players, .. } = &mut update {
+                players[0].status = net::Status::Playing;
+                players[1].spectator = true;
+            }
+            room.send(&update);
+        }
+        room.send(&ServerMsg::LastManState(standings));
+        start_last_man_spectate(
+            &mut s,
+            &mut now,
+            &room,
+            vec![(1, "Maeko".into()), (3, "Kitsune".into())],
+        );
+        let c = frame(&mut s, now);
+        assert!(shows(&c, "Click a heart to cheer"));
+        click_drawn(&mut s, hit::Hit::LastManCheer(1));
+        let sent_at = Instant::now();
+        click_drawn(&mut s, hit::Hit::LastManWatch(3));
+        assert!(shows(&frame(&mut s, now), "Cheer  (C)"));
+        press(&mut s, KeyCode::KeyC, sent_at + Duration::from_millis(75));
+        press(&mut s, KeyCode::KeyC, sent_at + Duration::from_millis(250));
+        assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+            msg,
+            ClientMsg::LastManCheer { target: 3 }
+        )));
+        let sent: Vec<_> = room
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|msg| match msg {
+                ClientMsg::LastManCheer { target } => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [1, 3]);
+
+        press(&mut s, KeyCode::KeyA, now);
+        frame(&mut s, now);
+        let [x, y, w, h] = s
+            .hits
+            .iter()
+            .find(|h| h.hit == hit::Hit::LastManWatch(1))
+            .unwrap()
+            .rect;
+        let floating = |shape: &render::Shape| {
+            let [sx, sy] = shape.center;
+            (x..x + w).contains(&sx)
+                && (y..y + h).contains(&sy)
+                && shape.fill[..3] == rgba(last_man::CHEER_INK, 1.0)[..3]
+                && (0.1..0.85).contains(&shape.fill[3])
+                && shape.half[0] < 1.0
+                && shape.half[1] < 1.0
+        };
+        assert!(!frame(&mut s, now).shapes.iter().any(floating));
+        room.send(&ServerMsg::LastManCheer {
+            from: "Fan".into(),
+            target: 1,
+        });
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).has_recent_cheer(1)));
+        assert!(frame(&mut s, now).shapes.iter().any(floating));
+        now += Duration::from_millis(1050);
+        assert!(!frame(&mut s, now).shapes.iter().any(floating));
+    }
+}
+
+#[test]
+fn a_last_man_contestant_can_receive_hearts_near_hp_and_cannot_send_them() {
+    let songs = Songs::new("last-man-cheer-play", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    s.last_man_cheers = true;
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    s.click(hit::Hit::LastManCheer(1), None);
+    s.mp.as_ref()
+        .unwrap()
+        .client
+        .send(ClientMsg::Spectate(false));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::Spectate(false)
+    )));
+    assert!(
+        !room
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|msg| matches!(msg, ClientMsg::LastManCheer { .. }))
+    );
+
+    room.send(&ServerMsg::LastManCheer {
+        from: "Fan".into(),
+        target: 2,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).has_recent_cheer(2)));
+    let received = frame(&mut s, now);
+    assert!(shows(&received, "Fan"));
+    assert!(received.shapes.iter().any(|shape| {
+        shape.fill[..3] == rgba(last_man::CHEER_INK, 1.0)[..3]
+            && shape.center[0] > received.width / 2.0
+            && shape.center[1] < 140.0
+            && shape.half[0] < 1.0
+    }));
+    room.send(&ServerMsg::LastManCheer {
+        from: "Another fan".into(),
+        target: 2,
+    });
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 300,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .observed_strikes()
+        == Some((0, 1))));
+    let in_quick_succession = frame(&mut s, now);
+    assert!(shows(&in_quick_succession, "Fan"));
+    assert!(!shows(&in_quick_succession, "Another fan"));
+}
+
+#[test]
+fn the_last_man_ceremony_shows_cheer_counts_and_the_crowd_favourite() {
+    let (mut s, mut now, room) = ghost_lobby(true);
+    let mut standings = crowd_snapshot(50, true, true);
+    standings.players[23].name = "Favourite".into();
+    standings.players[23].cheers = 17;
+    standings.players[1].cheers = 4;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    finish_last_man_ceremony(&mut s, &mut now);
+    let ceremony = frame(&mut s, now);
+    assert!(shows(&ceremony, "Crowd favourite · Favourite"));
+    click_drawn(&mut s, hit::Hit::Key(KeyCode::KeyC));
+    let cheers = frame(&mut s, now);
+    assert!(shows(&cheers, "Cheers received"));
+    assert!(shows(&cheers, "Favourite"));
+    for (count, players) in [("0", 48), ("4", 1), ("17", 1)] {
+        assert_eq!(
+            cheers
+                .texts
+                .iter()
+                .filter(|(_, text)| text == count)
+                .count(),
+            players
+        );
+    }
+    press(&mut s, KeyCode::KeyC, now);
+    assert!(shows(&frame(&mut s, now), "Cheers  (C)"));
+}
+
+#[test]
+fn a_late_last_man_spectator_finds_the_players_past_a_skipped_intro() {
+    let mut chart = maps::basics();
+    chart.name = "long-intro-watch";
+    chart.objects = (0..300).map(|k| maps::Obj::Don(30_000 + k * 150)).collect();
+    let songs = Songs::new("last-man-late-skip", &[chart]);
+    let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+    ready(&mut s, &mut now);
+    let mut map = lobby_map(&s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    // The round started 20 s ago; its intro was skipped 5 s in, to 2 s before the first note.
+    let clock = room.clock();
+    room.send(&ServerMsg::Spectate {
+        map,
+        at: clock - 20_000.0,
+        players: vec![(1, "Maeko".into())],
+    });
+    room.send(&ServerMsg::Skipped {
+        from: 1,
+        at: Some(clock - 15_000.0),
+    });
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .scene
+        .screen_as::<Spectate>()
+        .is_some_and(|watch| !watch.view.games.is_empty())));
+    let time = s.scene.screen_as::<Spectate>().unwrap().view.games[0]
+        .1
+        .time();
+    // The harness clock runs ahead of the wall clock: measure the time since the skip on it. A
+    // game without audio still keeps some wall-clock time, hence the loose bound; ignoring the
+    // skip is off by the whole intro (15 s here).
+    let skipped =
+        s.mp.as_ref()
+            .unwrap()
+            .client
+            .local_instant(clock - 15_000.0);
+    let since_skip = now.duration_since(skipped).as_secs_f64() * 1000.0;
+    let delay = screens::spectate::SPECTATE_DELAY.as_secs_f64() * 1000.0;
+    let players_at = 28_000.0 + since_skip - delay;
+    assert!(
+        (time - players_at).abs() < 1000.0,
+        "watching at {time} ms, the players were at {players_at} ms"
+    );
+}
+
+fn start_last_man_spectate(
+    s: &mut State,
+    now: &mut Instant,
+    room: &FakeRoom,
+    players: Vec<(u32, String)>,
+) {
+    let count = players.len();
+    let mut map = lobby_map(s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    room.send(&ServerMsg::Spectate {
+        map,
+        at: room.clock(),
+        players,
+    });
+    assert!(wait_for(s, now, |s| s
+        .scene
+        .screen_as::<Spectate>()
+        .is_some_and(|watch| watch.view.games.len() == count)));
+}
+
+fn watch_tiles(s: &State) -> Vec<u32> {
+    s.hits
+        .iter()
+        .filter_map(|hit| match hit.hit {
+            hit::Hit::LastManWatch(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn click_drawn(s: &mut State, target: hit::Hit) {
+    let [x, y, w, h] = s.hits.iter().find(|hit| hit.hit == target).unwrap().rect;
+    let scale = s.window_h / render::VIRTUAL_HEIGHT;
+    s.mouse_moved(
+        f64::from((x + w / 2.0) * scale),
+        f64::from((y + h / 2.0) * scale),
+    );
+    s.mouse_button(true, None);
+    s.mouse_button(false, None);
+}
+
+#[test]
+fn a_last_man_ghost_on_an_older_server_gets_no_strikes_or_votes() {
+    let (mut s, mut now, room) = ghost_lobby(false);
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2 && mp.last_man.as_ref().unwrap().snapshot.round == 6
+        })
+    }));
+    let c = frame(&mut s, now);
+    assert!(strike_targets(&c).is_empty());
+    assert!(!shows(&c, "twist:"));
+    s.click(crate::hit::Hit::LastManStrike(3), None);
+    s.click(crate::hit::Hit::LastManVote(0), None);
+    s.poll_multiplayer(now);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !room
+            .received()
+            .iter()
+            .any(|line| line.contains("LastManStrike") || line.contains("LastManVote"))
+    );
+}
+
+#[test]
+fn the_last_man_hit_takes_and_shows_the_amount_the_server_sent() {
+    let songs = Songs::new("last-man-amount", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 300,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| (g.hp() - 0.97).abs() < 1e-8)
+    }));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "Hit by Maeko"));
+    assert!(shows(&c, "-3%"));
+}
+
+#[test]
+fn an_opened_last_man_is_a_note_that_joins_it_in_one_click() {
+    let mut s = state_with(harness::config(), Vec::new());
+    s.cfg.online_token = "t".into();
+    s.cfg.online_server = "127.0.0.1:9".into();
+    s.social_down(Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    let note = s
+        .social
+        .notes
+        .iter()
+        .position(|n| n.action == social::NoteAction::JoinLastMan(7))
+        .expect("a notification of the opened event");
+    assert_eq!(s.social.notes[note].title, "The Last Man is open");
+    s.click(crate::hit::Hit::SocialNote(note), None);
+    assert!(s.mp_connecting.is_some(), "joining");
+    assert_eq!(scene_name(&s), "MpMenu");
+    assert_eq!(s.mp_status, "joining The Last Man...");
+}
+
+/// An online server that refuses every request, and the lobbies The Last Man was joined in.
+fn refusing_event_server() -> (String, Arc<Mutex<Vec<u32>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let joins = Arc::new(Mutex::new(Vec::new()));
+    let seen = joins.clone();
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut out = stream;
+            let Ok(line) = online::read_line(&mut reader) else {
+                continue;
+            };
+            if let Ok(Request::JoinLastMan { room, .. }) =
+                serde_json::from_str::<Envelope>(&line).map(|env| env.request)
+            {
+                seen.lock().unwrap().push(room);
+            }
+            let _ = online::write_line(&mut out, &Reply::Error("the lobby is busy".into()));
+        }
+    });
+    (address, joins)
+}
+
+#[test]
+fn multiplayer_features_the_last_man_through_its_weekly_window() {
+    use crate::hit::Hit;
+    let (server, joins) = refusing_event_server();
+    let mut s = state_with(harness::config(), Vec::new());
+    s.cfg.online_server = server;
+    s.cfg.online_token = "token".into();
+    s.mp_menu.account = Some("Rin".into());
+    s.mp_menu.last_refresh = Some(Instant::now());
+    s.scene = MpMenu::scene();
+    let mut now = Instant::now();
+    let saturday = 1_797_087_600;
+    let room = |id, title: &str, last_man| online::RoomInfo {
+        id,
+        title: title.into(),
+        host: "Maeko".into(),
+        players: 3,
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        locked: false,
+        slots: 16,
+        defense: false,
+        last_man,
+    };
+    s.mp_menu.rooms = vec![room(1, "Normal lobby", false)];
+    s.event_clock = Some(saturday - 86_401);
+    assert!(!shows(&frame(&mut s, now), "The Last Man"));
+    s.event_clock = Some(saturday - 86_400);
+    let soon = frame(&mut s, now);
+    assert!(shows(&soon, "Starts in 24h 0m"));
+    assert!(shows(&soon, "Normal lobby"));
+    assert!(!s.mp_menu.rows().contains(&multiplayer::Row::LastMan));
+
+    s.event_clock = Some(saturday - 60);
+    s.social_down(Down::LastManOpen {
+        room: 7,
+        title: "The Last Man".into(),
+    });
+    s.social.notes.clear();
+    assert!(shows(&frame(&mut s, now), "Lobby is open"));
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |_| joins
+        .lock()
+        .unwrap()
+        .as_slice()
+        == [7]));
+    assert!(wait_for(&mut s, &mut now, |s| s.mp_connecting.is_none()));
+
+    s.mp_menu
+        .rooms
+        .push(room(7, "Event room (hidden from lobby rows)", true));
+    let open = frame(&mut s, now);
+    assert!(shows(&open, "Open · 3 players"));
+    assert!(!shows(&open, "Event room (hidden"));
+    #[cfg(target_os = "linux")]
+    assert_snapshot("last-man-featured-open", &screen(&open, &["fps"]));
+
+    let problems = reviewed(&open, "lm-featured-card", open.width);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    s.mp_menu.rooms[1].in_match = true;
+    let live = frame(&mut s, now);
+    assert!(shows(&live, "In progress"));
+    assert!(shows(&live, "Watch"));
+    let card = live.hits.iter().find(|h| h.hit == Hit::MpRow(0)).unwrap();
+    assert!(card.rect[3] >= last_man::FEATURED_HEIGHT);
+    s.click(card.hit, None);
+    assert!(wait_for(&mut s, &mut now, |_| joins
+        .lock()
+        .unwrap()
+        .as_slice()
+        == [7, 7]));
+    assert!(wait_for(&mut s, &mut now, |s| s.mp_connecting.is_none()));
+
+    s.event_clock = Some(saturday + 45 * 60);
+    let running_late = frame(&mut s, now);
+    assert!(shows(&running_late, "In progress"), "listed, it's still on");
+    s.mp_menu.rooms.truncate(1);
+    let gone = frame(&mut s, now);
+    assert!(!shows(&gone, "The Last Man"));
+    assert!(!shows(&gone, "Event room (hidden"));
+    assert!(shows(&gone, "Normal lobby"));
+
+    s.event_clock = Some(saturday - 3 * 86_400);
+    s.mp_menu.rooms.push(room(8, "Weekday event room", true));
+    let weekday = frame(&mut s, now);
+    assert!(
+        shows(&weekday, "Open · 3 players"),
+        "a staff-opened event any day"
+    );
+    assert!(!shows(&weekday, "Weekday event room"));
+}
+
+#[test]
+fn the_live_featured_card_starts_spectating_once_the_map_is_available() {
+    let room = FakeRoom::with_online_event(Some(7));
+    let songs = Songs::new("last-man-watch", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    s.event_clock = Some(1_797_087_600 + 11 * 60);
+    s.cfg.online_server = room.addr.clone();
+    s.cfg.online_token = "token".into();
+    s.mp_menu.session_loaded = true;
+    s.mp_menu.account = Some("Rin".into());
+    s.mp_menu.last_refresh = Some(Instant::now());
+    s.mp_menu.rooms = vec![online::RoomInfo {
+        id: 7,
+        title: "The Last Man".into(),
+        host: "Maeko".into(),
+        players: 1,
+        map: None,
+        in_match: true,
+        mapguessr: false,
+        locked: false,
+        slots: 16,
+        defense: false,
+        last_man: true,
+    }];
+    s.scene = MpMenu::scene();
+    let mut now = Instant::now();
+    assert!(shows(&frame(&mut s, now), "Watch"));
+    press(&mut s, KeyCode::Enter, now);
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Lobby"));
+
+    room.send(&ServerMsg::Welcome { id: 2 });
+    let mut playing = player(1, "Maeko", false);
+    playing.status = net::Status::Playing;
+    let mut spectator = player(2, "Rin", false);
+    spectator.spectator = true;
+    let mut update = room_msg(Some(lobby_map(&s)), true);
+    if let ServerMsg::Room { players, .. } = &mut update {
+        *players = vec![playing, spectator];
+    }
+    room.send(&update);
+    assert!(pump(&mut s, &mut now, &room, |message| matches!(
+        message,
+        ClientMsg::Spectate(true)
+    )));
+    for _ in 0..12 {
+        now += Duration::from_millis(16);
+        frame(&mut s, now);
+    }
+    assert_eq!(
+        room.received()
+            .iter()
+            .filter(|line| line.contains("Spectate"))
+            .count(),
+        1
+    );
+
+    let mut standings = crowd_snapshot(32, true, false);
+    standings.players.retain(|p| p.id != 2);
+    for player in &mut standings.players {
+        if player.id < 32 {
+            player.eliminated = None;
+            player.lives = 3;
+            player.hp = 10_000 - player.id as u16 * 150;
+        }
+        if player.id == 1 {
+            player.name = "Maeko".into();
+        }
+    }
+    let players = standings
+        .players
+        .iter()
+        .filter(|p| p.eliminated.is_none())
+        .rev()
+        .map(|p| (p.id, p.name.clone()))
+        .collect();
+    standings.players.reverse();
+    room.send(&ServerMsg::LastManState(standings.clone()));
+    start_last_man_spectate(&mut s, &mut now, &room, players);
+    let c = frame(&mut s, now);
+    let ids: Vec<_> = (1..32).filter(|&id| id != 2).collect();
+    assert_eq!(watch_tiles(&s), ids);
+    assert!(shows(&c, "Watch all ·"));
+    assert!(shows(&c, "Maeko"));
+    assert_eq!(c.texts.iter().filter(|(_, text)| text == "0x").count(), 30);
+    for width in [360.0, 640.0, 853.0] {
+        let c = frame_on(&mut s, now, width);
+        assert_eq!(watch_tiles(&s), ids);
+        let problems = reviewed(&c, "lm-watch-all", width);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+    click_drawn(&mut s, hit::Hit::LastManWatch(3));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "DrumMasterTheGreat03") && shows(&c, "Watch all  (A)"));
+    assert!(watch_tiles(&s).is_empty());
+    press(&mut s, KeyCode::ArrowRight, now);
+    assert!(shows(&frame(&mut s, now), "DrumMasterTheGreat04"));
+    click_drawn(&mut s, hit::Hit::Key(KeyCode::KeyA));
+    frame(&mut s, now);
+    assert_eq!(watch_tiles(&s), ids);
+    press(&mut s, KeyCode::ArrowRight, now);
+    assert!(shows(&frame(&mut s, now), "Maeko"));
+
+    let player = standings.players.iter_mut().find(|p| p.id == 1).unwrap();
+    player.eliminated = Some(6);
+    player.lives = 0;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| watch_tiles(s) == ids[1..]));
+
+    // A survivor's stream can resume scoring after the misses that would end an ordinary AH run.
+    room.send(&ServerMsg::Inputs {
+        from: 3,
+        inputs: vec![(7000.0, 1)],
+        anti_mash: true,
+    });
+    let combo = |s: &State| {
+        s.scene
+            .screen_as::<Spectate>()
+            .unwrap()
+            .view
+            .games
+            .iter()
+            .find(|(id, _)| *id == 3)
+            .unwrap()
+            .1
+            .stats()
+            .combo
+    };
+    assert!(wait_for(&mut s, &mut now, |s| combo(s) == 1));
+    assert!(
+        frame(&mut s, now)
+            .texts
+            .iter()
+            .any(|(_, text)| text == "1x")
+    );
+}
+
+#[test]
+fn a_dropped_last_man_connection_joins_the_event_again_for_a_while() {
+    let songs = Songs::new("last-man-rejoin", &[maps::basics()]);
+    let (server, joins) = refusing_event_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server;
+    cfg.online_token = "token".into();
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    s.mp.as_mut().unwrap().online_room = Some(42);
+    room.close();
+    assert!(wait_for(&mut s, &mut now, |_| !joins
+        .lock()
+        .unwrap()
+        .is_empty()));
+    assert_eq!(*joins.lock().unwrap(), [42]);
+    assert!(wait_for(&mut s, &mut now, |_| joins.lock().unwrap().len() >= 2));
+    assert_eq!(*joins.lock().unwrap(), [42, 42], "tried again");
+
+    for _ in 0..40 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+    }
+    let tries = joins.lock().unwrap().len();
+    for _ in 0..10 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        joins.lock().unwrap().len(),
+        tries,
+        "gives up once the room no longer keeps the run"
+    );
+}
+
+#[test]
+fn a_finished_last_man_is_not_joined_again_when_its_connection_drops() {
+    let songs = Songs::new("last-man-no-rejoin", &[maps::basics()]);
+    let (server, joins) = refusing_event_server();
+    let mut cfg = harness::config();
+    cfg.online_server = server;
+    cfg.online_token = "token".into();
+    let mut s = state_with(cfg, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    s.mp.as_mut().unwrap().online_room = Some(42);
+    room.send(&ServerMsg::LastManState(last_man_snapshot(true)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.last_man.as_ref())
+            .is_some_and(|event| event.snapshot.finished)
+    }));
+    room.close();
+    assert!(wait_for(&mut s, &mut now, |s| s.mp.is_none()));
+    for _ in 0..5 {
+        now += Duration::from_secs(1);
+        frame(&mut s, now);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(joins.lock().unwrap().is_empty());
+}
+
+#[test]
+fn last_man_state_reads_shields_curses_the_duel_and_the_load_clock_and_older_states() {
+    let newer: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {
+        "round": 5, "rounds": 10, "started": true, "finished": false, "duel": true,
+        "load_left_ms": 42_000,
+        "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 1, "eliminated": null,
+            "accuracy": 9000, "done": false, "shielded": true, "curse": 5}],
+    }}))
+    .unwrap();
+    let ServerMsg::LastManState(snapshot) = newer else {
+        panic!("not a Last Man state");
+    };
+    assert!(snapshot.duel);
+    assert_eq!(snapshot.load_left_ms, Some(42_000));
+    assert!(snapshot.players[0].shielded);
+    assert_eq!(snapshot.players[0].curse, Some(5));
+
+    let ServerMsg::LastManState(older) =
+        serde_json::from_value(serde_json::json!({"LastManState": {
+            "round": 5, "rounds": 10, "started": true, "finished": false,
+            "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 1, "eliminated": null,
+                "accuracy": 9000, "done": false}],
+        }}))
+        .unwrap()
+    else {
+        panic!("not a Last Man state");
+    };
+    assert!(!older.duel && older.load_left_ms.is_none());
+    assert!(!older.players[0].shielded && older.players[0].curse.is_none());
+    let sent = serde_json::to_value(&older).unwrap();
+    assert!(sent.get("duel").is_none() && sent["players"][0].get("curse").is_none());
+}
+
+#[test]
+fn a_contestant_still_without_the_map_sees_the_load_clock_and_a_retry() {
+    let songs = Songs::new("last-man-retry", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let client = net::Client::connect(&room.addr, "me", None).unwrap();
+    let mut session = multiplayer::joined(client, "The Last Man");
+    session.last_man = Some(last_man::Session::default());
+    s.mp = Some(session);
+    s.scene = Lobby::scene();
+    let missing = map_info();
+    s.auto_fetched = Some(missing.hash);
+    room.send(&ServerMsg::Welcome { id: 2 });
+    room.send(&room_msg(Some(missing), true));
+    room.send(&ServerMsg::LastManState(taiko_proto::last_man::Snapshot {
+        load_left_ms: Some(60_000),
+        ..last_man_snapshot(false)
+    }));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.last_man.as_ref())
+            .is_some_and(|event| event.load_left(Instant::now()).is_some())
+    }));
+    let canvas = frame(&mut s, now);
+    let shown = screen(&canvas, &[]);
+    assert!(shown.contains("s left to load the map"), "{shown}");
+    assert!(shown.contains("Retry download  (D)"), "{shown}");
+
+    press(&mut s, KeyCode::KeyD, now);
+    assert!(
+        s.lobby_download_status().is_some() || !s.downloads.is_empty(),
+        "D downloads the map again"
+    );
+
+    room.send(&ServerMsg::LastManState(last_man_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref()
+            .and_then(|mp| mp.last_man.as_ref())
+            .is_some_and(|event| event.load_left(Instant::now()).is_none())
+    }));
+}
+
+/// `count` contestants with long names, Rin (us, id 2) among them.
+fn crowd_snapshot(count: u32, started: bool, finished: bool) -> taiko_proto::last_man::Snapshot {
+    use taiko_proto::last_man::{Snapshot, Standing};
+
+    Snapshot {
+        round: if started { 6 } else { 0 },
+        rounds: 10,
+        started,
+        finished,
+        winners: if finished { vec![1] } else { Vec::new() },
+        players: (1..=count)
+            .map(|id| {
+                let out = started && id > count / 2;
+                Standing {
+                    cheers: 0,
+                    id,
+                    name: if id == 2 {
+                        "Rin".into()
+                    } else {
+                        format!("DrumMasterTheGreat{id:02}")
+                    },
+                    hp: if out { 0 } else { 10_000 - id as u16 * 150 },
+                    lives: if out { 0 } else { 3 - (id % 3) as u8 },
+                    eliminated: out.then_some((id % 5) as u8 + 1),
+                    accuracy: 9_990 - id as u16 * 17,
+                    done: finished,
+                    struck: false,
+                    shielded: false,
+                    curse: None,
+                    lost: 0,
+                    danger: false,
+                    cut: None,
+                }
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Saves `c` as `name`-`width`.png under `TAIKO_LAYOUT_SHOTS` and returns what the layout
+/// audit finds wrong with it.
+fn reviewed(c: &Canvas, name: &str, width: f32) -> Vec<String> {
+    if let Some(dir) = std::env::var_os("TAIKO_LAYOUT_SHOTS") {
+        let (w, h, rgb) = crate::debug::rasterize(c, 2.0);
+        let path = std::path::Path::new(&dir).join(format!("{name}-{width:.0}.png"));
+        crate::debug::write_png(&path, w, h, &rgb).unwrap();
+    }
+    crate::debug::layout_problems(c)
+        .into_iter()
+        .map(|p| format!("[{name} @{width:.0}] {p}"))
+        .collect()
+}
+
+fn event_of(s: &State) -> &last_man::Session {
+    s.mp.as_ref().unwrap().last_man.as_ref().unwrap()
+}
+
+#[test]
+fn the_last_man_screens_fit_every_width_with_a_full_field() {
+    let mut problems = Vec::new();
+
+    // The event lobby before the start, 50 players, the map loaded by some.
+    let (mut s, mut now, room) = ghost_lobby(true);
+    let upcoming = map_info();
+    s.auto_fetched = Some(upcoming.hash);
+    room.send(&room_msg(Some(upcoming), false));
+    room.send(&ServerMsg::LastManState(crowd_snapshot(50, false, false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .players
+        .len()
+        == 50));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-lobby", width));
+    }
+
+    // A ghost's lobby mid-event: strikes and the twist vote.
+    room.send(&ServerMsg::LastManState(ghost_snapshot(false)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-ghost", width));
+    }
+
+    // The final standings of a full field.
+    room.send(&ServerMsg::LastManState(crowd_snapshot(50, true, true)));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s)
+        .snapshot
+        .finished));
+    finish_last_man_ceremony(&mut s, &mut now);
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(
+            &frame_on(&mut s, now, width),
+            "lm-ceremony",
+            width,
+        ));
+    }
+    press(&mut s, KeyCode::Enter, now);
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(
+            &frame_on(&mut s, now, width),
+            "lm-standings",
+            width,
+        ));
+    }
+
+    // Playing, hit by a player with a long name.
+    let songs = Songs::new("last-man-review", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    let mut crowd = crowd_snapshot(50, true, false);
+    crowd.players[0].name = "AnExtremelyLongPlayerName".into();
+    room.send(&ServerMsg::LastManState(crowd));
+    room.send(&ServerMsg::LastManHit {
+        round: 6,
+        from: 1,
+        target: 2,
+        amount: 800,
+        sequence: 1,
+    });
+    assert!(wait_for(&mut s, &mut now, |s| {
+        harness::game(s).is_some_and(|g| g.hp() < 1.0)
+    }));
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-play", width));
+    }
+
+    // The same game watched by a ghost: the spectating banner over it. A spectating view
+    // only starts with audio, which tests don't have, so the banner is put on the play.
+    s.play.as_mut().unwrap().view.banner =
+        Some("SPECTATING  (1/50)  -  AnExtremelyLongPlayerName".into());
+    for width in crate::layout_tests::WIDTHS {
+        problems.extend(reviewed(&frame_on(&mut s, now, width), "lm-watch", width));
+    }
+
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_last_man_lobby_shows_who_has_the_map_before_the_start() {
+    let (mut s, mut now, room) = ghost_lobby(true);
+    let mut maeko = player(1, "Maeko", false);
+    maeko.has_map = true;
+    let mut me = player(2, "me", false);
+    me.has_map = false;
+    room.send(&ServerMsg::Room {
+        players: vec![maeko, me],
+        map: None,
+        in_match: false,
+        mapguessr: false,
+        common: None,
+        team: None,
+        locked: false,
+        slots: 46,
+    });
+    let mut snapshot = crowd_snapshot(2, false, false);
+    snapshot.players[0].name = "Maeko".into();
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| {
+        s.mp.as_ref().is_some_and(|mp| {
+            mp.players.len() == 2
+                && !mp.in_match
+                && mp.last_man.as_ref().unwrap().snapshot.players.len() == 2
+        })
+    }));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("1/2 have the map"), "{shown}");
+    assert_eq!(shown.matches(" MAP\n").count(), 1, "{shown}");
+    assert_eq!(shown.matches(" --\n").count(), 1, "{shown}");
+    assert!(!shown.contains("READY"), "{shown}");
+}
+
+#[test]
+fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
+    let songs = Songs::new("last-man-intro", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(8_200);
+    rules.combo_step = 50;
+    prepare_last_man(&mut s, &mut now, &room, rules, None);
+    assert_eq!(scene_name(&s), "MpWait");
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(
+        shown.contains("Strike the player above every 50 combo"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("Misses hurt"),
+        "level on lives, not cursed: {shown}"
+    );
+
+    // Two lives behind Maeko's three.
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.players[1].lives = 1;
+    room.send(&ServerMsg::LastManState(snapshot.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [1]
+    .lives
+        == 1));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(
+        shown.contains("2 lives behind · Misses hurt less"),
+        "{shown}"
+    );
+
+    // A ghost's curse for this round, level on lives.
+    snapshot.players[1].lives = 3;
+    snapshot.players[1].curse = Some(6);
+    room.send(&ServerMsg::LastManState(snapshot.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [1]
+    .curse
+        == Some(6)));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("Ghost curse · Misses hurt more"), "{shown}");
+
+    // The final duel.
+    snapshot.players[1].curse = None;
+    snapshot.duel = true;
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("FINAL DUEL"), "{shown}");
+    assert!(
+        shown.contains("One life · No HP recovery")
+            && shown.contains("Strike the player above every 50 combo"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_last_man_round_intro_draws_a_localized_icon_for_each_rule() {
+    let songs = Songs::new("last-man-intro-rules", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(8200);
+    rules.grace_ms = 2400;
+    prepare_last_man(&mut s, &mut now, &room, rules, None);
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.cut = true;
+    snapshot.twist = Some(taiko_proto::last_man::Twist::Crumble);
+    snapshot.players[1].curse = Some(6);
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.cut));
+
+    use crate::lang::Lang;
+    for language in [Lang::En, Lang::Ru, Lang::Ja, Lang::ZhCn] {
+        s.cfg.language = language;
+        for width in crate::layout_tests::WIDTHS {
+            let canvas = frame_on(&mut s, now, width);
+            let mut rows = canvas
+                .texts
+                .iter()
+                .filter(|(range, _)| {
+                    canvas
+                        .shapes
+                        .get(range.start)
+                        .is_some_and(|shape| shape.center[1] > 331.0)
+                })
+                .collect::<Vec<_>>();
+            rows.sort_by(|(a, _), (b, _)| {
+                canvas.shapes[a.start].center[1].total_cmp(&canvas.shapes[b.start].center[1])
+            });
+            assert_eq!(
+                rows.len(),
+                6,
+                "{}: {}",
+                language.code(),
+                screen(&canvas, &[])
+            );
+            if language == Lang::En {
+                assert_eq!(
+                    rows.iter()
+                        .map(|(_, text)| text.as_str())
+                        .collect::<Vec<_>>(),
+                    [
+                        "Run out of HP and you lose a life",
+                        "Strike the player above every 100 combo",
+                        "Cut · Bottom players lose a life",
+                        "Crumble · lane breaks",
+                        "After losing a life · 2.4s safe",
+                        "Ghost curse · Misses hurt more",
+                    ]
+                );
+            }
+            for ((range, text), ink) in rows.into_iter().zip([
+                0xff5575,
+                last_man::OPEN_COLOUR,
+                0xff5575,
+                0xf5a95c,
+                0xa3e8ff,
+                0xb59cff,
+            ]) {
+                let [x, y] = canvas.shapes[range.start].center;
+                assert!(
+                    canvas.shapes[..range.start].iter().any(|shape| {
+                        shape.fill == rgba(ink, 0.96)
+                            && (x - 23.0..x - 7.0).contains(&shape.center[0])
+                            && (shape.center[1] - y).abs() < 7.0
+                    }),
+                    "{}: missing icon for {text}",
+                    language.code()
+                );
+                assert!(
+                    text.chars().all(crate::font::drawable),
+                    "{}: {text}",
+                    language.code()
+                );
+            }
+            let problems = reviewed(&canvas, "lm-waiting-rules", width);
+            assert!(
+                problems.is_empty(),
+                "{}: {}",
+                language.code(),
+                problems.join("\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn the_last_man_reports_what_misses_cost_and_reads_the_cut() {
+    let songs = Songs::new("last-man-miss-damage", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManReport(report) if report.miss > 0 && report.miss_damage > 0
+    )));
+
+    let state: ServerMsg = serde_json::from_value(serde_json::json!({"LastManState": {
+        "round": 6, "rounds": 10, "started": true, "finished": false, "cut": true,
+        "players": [{"id": 1, "name": "Rin", "hp": 5000, "lives": 2, "eliminated": null,
+            "accuracy": 9000, "done": false, "lost": 21, "danger": true, "cut": 4}],
+    }}))
+    .unwrap();
+    let ServerMsg::LastManState(snapshot) = state else {
+        panic!("not a Last Man state");
+    };
+    assert!(snapshot.cut);
+    let row = &snapshot.players[0];
+    assert_eq!((row.lost, row.danger, row.cut), (21, true, Some(4)));
+    let older = serde_json::to_value(last_man_snapshot(false)).unwrap();
+    assert!(older.get("cut").is_none());
+    assert!(older["players"][0].get("danger").is_none());
+}
+
+#[test]
+fn the_last_man_play_panel_marks_the_cut_zone() {
+    let songs = Songs::new("last-man-cut-zone", &[maps::stream()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
+    let mut standings = last_man_snapshot(false);
+    standings.cut = true;
+    standings.players[4].danger = true;
+    room.send(&ServerMsg::LastManState(standings));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [4]
+    .danger));
+    now += Duration::from_millis(500);
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(shown.contains("Cut zone"), "{shown}");
+    assert!(shown.contains("3 above the cut"), "{shown}");
+}
+
+#[test]
+fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
+    let songs = Songs::new("last-man-cut-intro", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(8_200), None);
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(!shown.contains("Cut ·"), "no cut announced: {shown}");
+
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.cut = true;
+    snapshot.players[1].cut = Some(5);
+    snapshot.players[1].lives = 2;
+    room.send(&ServerMsg::LastManState(snapshot.clone()));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.cut));
+    let canvas = frame(&mut s, now);
+    let shown = screen(&canvas, &[]);
+    assert!(
+        shown.contains("Cut · Bottom players lose a life"),
+        "{shown}"
+    );
+    assert!(shown.contains("Last cut cost you a life"), "{shown}");
+    assert!(
+        shown.contains("Strike the player above every 100 combo"),
+        "{shown}"
+    );
+    assert!(crate::debug::layout_problems(&canvas).is_empty(), "{shown}");
+
+    snapshot.duel = true;
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    let shown = screen(&frame(&mut s, now), &[]);
+    assert!(!shown.contains("Cut ·"), "the duel has no cut: {shown}");
+}
+
+#[test]
+fn the_last_man_sidebar_shows_the_duel_and_who_is_cursed() {
+    let songs = Songs::new("last-man-curse-sidebar", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    start_last_man(&mut s, &mut now, &room, last_man_rules(8_200));
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.players[0].curse = Some(6);
+    snapshot.duel = true;
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
+    let c = frame(&mut s, now);
+    assert!(shows(&c, "FINAL DUEL"));
+    assert!(!shows(&c, "R6/10"));
+    // The cursed row (Maeko) gets a ghost mark before its stats.
+    let curse_marks = c.shapes.len();
+    let mut uncursed = last_man_snapshot(false);
+    uncursed.duel = true;
+    room.send(&ServerMsg::LastManState(uncursed));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+        [0]
+    .curse
+    .is_none()));
+    assert!(
+        frame(&mut s, now).shapes.len() < curse_marks,
+        "the curse mark is drawn"
+    );
 }

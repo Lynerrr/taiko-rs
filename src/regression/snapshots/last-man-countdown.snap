@@ -1,0 +1,24 @@
+text  574,34   CHAT  [T]
+text  231,61   basics
+text  587,62   3.08
+text  231,78   Regression
+text  236,93   basics
+text  287,93   by
+text  305,93   tests
+text  268,108  0:09
+text  330,108  200
+text  380,108  5.0
+text  442,108  1.00x
+text  521,108  64
+text  231,109  LENGTH
+text  310,109  BPM
+text  365,109  OD
+text  415,109  RATE
+text  489,109  NOTES
+text  235,125  AH
+text  237,190  ROUND 6/10
+text  567,190  5/8 ALIVE
+text  413,239  5
+text  252,335  Run out of HP and you lose a life
+text  252,350  Strike the player above every 100 combo
+hit   565,28     72x18   EventChatToggle
