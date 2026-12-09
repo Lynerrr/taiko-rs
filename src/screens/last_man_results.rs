@@ -1,6 +1,12 @@
 use super::lobby::Lobby;
+use super::mp_wait::MpWait;
 use super::screen::{Frame, Key, Screen};
-use crate::{hit::Hit, last_man::OPEN_COLOUR, style, *};
+use crate::{
+    hit::Hit,
+    last_man::{CHEER_INK, OPEN_COLOUR},
+    style, *,
+};
+use taiko_proto::last_man::Standing;
 
 const STOP_GRACE: Duration = Duration::from_millis(350);
 const FINALE_TIME: Duration = Duration::from_millis(1800);
@@ -70,22 +76,40 @@ impl Screen for Finale {
             .as_ref()
             .and_then(|r| r.last_man.as_ref().map(|e| (r, e)))?;
         let local_id = room.client.id;
-        let winner = event
-            .winner()
-            .is_some_and(|winner| Some(winner.id) == local_id);
+        let winners = event.winners();
+        let winner = local_id.is_some_and(|id| winners.contains(&id));
+        let shared = winners.len() > 1;
         let finished = event.snapshot.finished;
+        let lost_last_life = self
+            .frozen
+            .as_ref()
+            .and_then(|play| play.event_health())
+            .is_some_and(|health| health.lives == 0)
+            && event.life_loss_impact(frame.now);
         let elapsed = if finished {
             let since = *self.finished_at.get_or_insert(frame.now);
             frame.now.saturating_duration_since(since)
         } else {
-            if event.snapshot.round > self.round || event.is_eliminated(local_id) {
+            let eliminated = event.is_eliminated(local_id);
+            // Who plays on waits for the next round on its card, not in the lobby.
+            let between_rounds = || {
+                if eliminated || room.me().is_none_or(|p| p.spectator) {
+                    Lobby::scene()
+                } else {
+                    MpWait::fetching(event.snapshot.round.max(self.round + 1))
+                }
+            };
+            if eliminated && !lost_last_life {
                 return Some(Lobby::scene());
             }
+            if event.snapshot.round > self.round {
+                return Some(between_rounds());
+            }
             // The stop can precede the final standings by a broadcast interval.
-            if event.playing != Some(self.round) {
+            if event.playing != Some(self.round) && !lost_last_life {
                 let since = *self.stopped_at.get_or_insert(frame.now);
                 if frame.now.saturating_duration_since(since) >= STOP_GRACE {
-                    return Some(Lobby::scene());
+                    return Some(between_rounds());
                 }
             }
             Duration::ZERO
@@ -104,6 +128,9 @@ impl Screen for Finale {
                 &state.hover,
                 backdrop,
                 |c| {
+                    if !state.cfg.calm_maps {
+                        last_man::draw_life_loss_pulse(c, event.life_lost_pulse(frame.now));
+                    }
                     play.draw_playfield(c, scroll_speed);
                 },
             );
@@ -122,8 +149,12 @@ impl Screen for Finale {
             c.height,
             rgba(style::GROUND, 0.4 + 0.48 * progress),
         );
-        let title = if !finished {
+        let title = if !finished && lost_last_life {
+            tr!("Last life lost: you're out").into()
+        } else if !finished {
             tr!("Waiting for round results").into()
+        } else if shared {
+            tr!("Shared win").into()
         } else if winner {
             tr!("LAST ONE STANDING").into()
         } else if event.snapshot.players.len() == 1 {
@@ -139,16 +170,16 @@ impl Screen for Finale {
         };
         let w = (c.width - 64.0).min(520.0);
         style::modal_frame(c, [(c.width - w) / 2.0, 170.0, w, 116.0], OPEN_COLOUR);
-        if winner {
+        if winner || shared {
             last_man::draw_crown(c, [c.width / 2.0, 200.0], 36.0);
         }
         let size = Canvas::fit_size(22.0, 12.0, w - 32.0, &title);
         c.text_centered(
             c.width / 2.0,
-            if winner { 231.0 } else { 216.0 },
+            if winner || shared { 231.0 } else { 216.0 },
             size,
             rgba(
-                if winner {
+                if winner || shared {
                     OPEN_COLOUR
                 } else {
                     style::ink::PRIMARY
@@ -157,17 +188,38 @@ impl Screen for Finale {
             ),
             &Canvas::fit(size, w - 32.0, &title),
         );
+        if shared {
+            let names = event
+                .snapshot
+                .players
+                .iter()
+                .filter(|p| winners.contains(&p.id))
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            c.text_centered(
+                c.width / 2.0,
+                260.0,
+                9.0,
+                rgba(OPEN_COLOUR, 1.0),
+                &Canvas::fit(9.0, w - 32.0, &names),
+            );
+        }
         None
     }
 }
 
 pub(crate) struct Ceremony {
     since: Option<Instant>,
+    show_cheers: bool,
 }
 
 impl Ceremony {
     pub(crate) fn scene() -> Scene {
-        Scene::Other(Box::new(Self { since: None }))
+        Scene::Other(Box::new(Self {
+            since: None,
+            show_cheers: false,
+        }))
     }
 }
 
@@ -196,6 +248,7 @@ impl Screen for Ceremony {
         match key.code {
             KeyCode::Enter | KeyCode::NumpadEnter => state.scene = Lobby::scene(),
             KeyCode::Escape => state.leave_room(tr!("Left The Last Man")),
+            KeyCode::KeyC => self.show_cheers = !self.show_cheers,
             _ => {}
         }
     }
@@ -213,18 +266,66 @@ impl Screen for Ceremony {
         let elapsed = frame
             .now
             .saturating_duration_since(*self.since.get_or_insert(frame.now));
-        if event.winner().is_some() && render::animations() {
+        let winners = event.winners();
+        if !winners.is_empty() && render::animations() {
             draw_celebration(c, elapsed);
         }
 
         let title = match roster.len() {
             0 => tr!("Event complete"),
             1 => tr!("Solo run complete"),
+            _ if winners.len() > 1 => tr!("Shared win"),
+            _ if winners.is_empty() => tr!("No winner"),
             _ => tr!("Final standings"),
         };
         c.text_centered(cx, 55.0, 9.0, rgba(OPEN_COLOUR, 1.0), tr!("The Last Man"));
         c.text_centered(cx, 76.0, 19.0, rgba(style::ink::PRIMARY, 1.0), title);
-        last_man::draw_podium(c, roster, local_id, [x, 116.0, w, 102.0]);
+        let most_cheers = roster.iter().map(|player| player.cheers).max().unwrap_or(0);
+        if most_cheers > 0 {
+            let names = roster
+                .iter()
+                .filter(|player| player.cheers == most_cheers)
+                .map(|player| player.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = tr!("Crowd favourite · {names}"; names);
+            c.text_centered(
+                cx,
+                100.0,
+                8.0,
+                rgba(CHEER_INK, 1.0),
+                &Canvas::fit(8.0, w, &label),
+            );
+        }
+        let sections = [
+            (
+                if self.show_cheers {
+                    tr!("Standings  (C)")
+                } else {
+                    tr!("Cheers  (C)")
+                },
+                Hit::Key(KeyCode::KeyC),
+                false,
+            ),
+            (
+                tr!("Stay in lobby  (Enter)"),
+                Hit::Key(KeyCode::Enter),
+                true,
+            ),
+            (tr!("Leave  (Esc)"), Hit::Key(KeyCode::Escape), false),
+        ];
+        if self.show_cheers && !roster.is_empty() {
+            draw_cheer_roster(c, roster, most_cheers, [x, 116.0, w, 304.0]);
+            c.button_row(434.0, &sections);
+            return None;
+        }
+        last_man::draw_podium(
+            c,
+            &event.final_roster(),
+            winners,
+            local_id,
+            [x, 116.0, w, 102.0],
+        );
 
         style::panel(c, x, 234.0, w, 72.0);
         let heading = match event.placement(local_id) {
@@ -263,16 +364,53 @@ impl Screen for Ceremony {
         draw_medals(c, [x, 318.0, w], &event.medals);
         c.button_row(
             434.0,
-            &[
-                (
-                    tr!("Stay in lobby  (Enter)"),
-                    Hit::Key(KeyCode::Enter),
-                    true,
-                ),
-                (tr!("Leave  (Esc)"), Hit::Key(KeyCode::Escape), false),
-            ],
+            if roster.is_empty() {
+                &sections[1..]
+            } else {
+                &sections
+            },
         );
         None
+    }
+}
+
+fn draw_cheer_roster(c: &mut Canvas, roster: &[Standing], most: u32, [x, y, w, h]: [f32; 4]) {
+    style::panel(c, x, y, w, h);
+    c.text_centered(
+        x + w / 2.0,
+        y + 10.0,
+        9.0,
+        rgba(style::ink::PRIMARY, 1.0),
+        tr!("Cheers received"),
+    );
+    let columns = roster.len().div_ceil(14);
+    let rows = roster.len().div_ceil(columns);
+    let width = (w - 16.0) / columns as f32;
+    let height = ((h - 32.0) / rows as f32).min(23.0);
+    for (index, player) in roster.iter().enumerate() {
+        let left = x + 8.0 + (index / rows) as f32 * width;
+        let top = y + 26.0 + (index % rows) as f32 * height;
+        let favourite = most > 0 && player.cheers == most;
+        let ink = if favourite {
+            CHEER_INK
+        } else {
+            style::ink::SECONDARY
+        };
+        let count = player.cheers.to_string();
+        let right = left + width - 7.0;
+        let heart_x = right - Canvas::text_width(8.0, &count) - 7.0;
+        let mid = top + height / 2.0;
+        let name = Canvas::fit(8.0, (heart_x - left - 14.0).max(0.0), &player.name);
+        c.text(
+            left + 5.0,
+            mid - 4.0,
+            8.0,
+            rgba(style::ink::PRIMARY, 1.0),
+            &name,
+        );
+        last_man::draw_heart(c, [heart_x, mid], 7.0, ink, 0.95);
+        c.text_right(right, mid - 4.0, 8.0, rgba(ink, 1.0), &count);
+        style::rule(c, left + 5.0, top + height - 1.0, width - 12.0);
     }
 }
 

@@ -647,6 +647,7 @@ struct State {
     play_marks: bool,
     /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
     last_man_ghosts: bool,
+    last_man_cheers: bool,
     /// The Last Man lobby the server said was open, and when (unix seconds).
     last_man_open: Option<(u32, u64)>,
     /// The Last Man lobby to join again after its connection dropped mid-event.
@@ -1216,6 +1217,16 @@ impl State {
     /// The room's lobby is up.
     fn in_lobby(&self) -> bool {
         self.scene.screen().is_some_and(|s| s.room_lobby())
+    }
+
+    fn event_chat_open(&self) -> bool {
+        self.scene
+            .screen_as::<Spectate>()
+            .is_some_and(|watch| watch.chat.open)
+            || self
+                .scene
+                .screen_as::<MpWait>()
+                .is_some_and(|wait| wait.chat.open)
     }
 
     /// Scenes that use the gameplay present mode; everything else is a menu.
@@ -8946,8 +8957,7 @@ impl State {
     /// T or a click on the chat line: the keys go to a message until Enter or Esc.
     fn focus_lobby_chat(&mut self) {
         if let Some(s) = self.mp.as_mut().filter(|s| !s.mapguessr) {
-            s.chat_input.get_or_insert_with(String::new);
-            s.chat_caret = s.chat_input.as_ref().map_or(0, |t| t.chars().count());
+            s.focus_chat();
         }
     }
 
@@ -11597,7 +11607,7 @@ impl State {
             .mp
             .as_ref()
             .and_then(|s| s.chat_input.as_ref())
-            .filter(|_| self.in_lobby())
+            .filter(|_| self.in_lobby() || self.event_chat_open())
         {
             return Some(("Chat".into(), typed.clone()));
         }
@@ -13008,6 +13018,12 @@ impl State {
                     if self.last_man_ghosts {
                         declared.push(taiko_proto::last_man::GHOSTS_FEATURE.into());
                     }
+                    self.last_man_cheers = features
+                        .iter()
+                        .any(|f| f == taiko_proto::last_man::CHEERS_FEATURE);
+                    if self.last_man_cheers {
+                        declared.push(taiko_proto::last_man::CHEERS_FEATURE.into());
+                    }
                     if !declared.is_empty()
                         && let Some(c) = &self.social.conn
                     {
@@ -13608,7 +13624,14 @@ impl State {
                         .plus(self.cfg.mods.free())
                 };
                 let rx = self.load_with(i, map.rate, mods);
-                self.scene = MpWait::scene(rx, i, map.from, map.defense.is_some(), event);
+                let mut waiting = MpWait::scene(rx, i, map.from, map.defense.is_some(), event);
+                if let (Some(card), Some(old)) = (
+                    waiting.screen_mut::<MpWait>(),
+                    self.scene.screen_mut::<MpWait>(),
+                ) {
+                    card.carry_over(old);
+                }
+                self.scene = waiting;
             }
             None => screens::mp_wait::report_loaded(s, event.map(|(round, _)| round), false),
         }
@@ -13721,7 +13744,15 @@ impl State {
                 twist,
             } => self.last_man_prepare(round, map, rules, next_map, twist),
             ServerMsg::LastManStart { round, at } => self.last_man_start(round, at),
-            ServerMsg::LastManStop { round } => self.last_man_stop(round),
+            ServerMsg::LastManCheer { from, target } => self.last_man_received_cheer(from, target),
+            ServerMsg::LastManStop { round } => {
+                if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut())
+                    && round >= event.snapshot.round
+                {
+                    event.stopped_round = Some(round);
+                }
+                self.last_man_stop(round);
+            }
             ServerMsg::LastManState(snapshot) => self.last_man_state(snapshot),
             ServerMsg::LastManHit {
                 round,
@@ -13760,6 +13791,11 @@ impl State {
                 match find_map(&self.library, &map) {
                     Some(i) => {
                         let start = s.client.local_instant(at);
+                        let focus = if s.last_man.is_some() {
+                            None
+                        } else {
+                            players.first().map(|player| player.0)
+                        };
                         self.stop_audio();
                         self.preview.show_background_for(&self.library[i]);
                         let mods = Mods::from_list(&map.mods);
@@ -13774,13 +13810,15 @@ impl State {
                             map: map.clone(),
                             players,
                             games: Vec::new(),
-                            focus: Some(0),
+                            focus,
                             pending: std::collections::HashMap::new(),
                             skipped: std::collections::HashSet::new(),
                             skip_done: false,
+                            skipped_at: None,
                             zones: Vec::new(),
                             zones_at: None,
                             ended: None,
+                            finale: None,
                         }));
                     }
                     None => {
@@ -13789,14 +13827,16 @@ impl State {
                     }
                 }
             }
-            ServerMsg::Skipped { from } => {
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+            ServerMsg::Skipped { from, at } => {
+                let at = at.and_then(|at| Some(self.mp.as_ref()?.client.local_instant(at)));
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     v.skipped.insert(from);
-                    v.follow_skip(self.audio.as_ref(), self.play_offset);
+                    v.skipped_at = v.skipped_at.max(at);
+                    v.follow_skip(self.audio.as_ref(), self.play_offset, Instant::now());
                 }
             }
             ServerMsg::Inputs { from, inputs, .. } => {
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     match v.games.iter_mut().find(|(id, _)| *id == from) {
                         Some((_, g)) => {
                             if let Some((list, _)) = g.replay_mut() {
@@ -13828,7 +13868,7 @@ impl State {
                     if let Some(game) = self.play.as_deref_mut() {
                         game.defense_act(from, act);
                     }
-                } else if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                } else if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     for (_, g) in v.games.iter_mut() {
                         g.defense_act(from, act);
                     }
@@ -13848,8 +13888,9 @@ impl State {
                     .screen()
                     .is_some_and(|s| s.in_match() && s.holds_game())
                     && let Some(game) = self.play.as_deref_mut()
+                    && game.skip(sound(&self.audio), self.play_offset)
                 {
-                    game.skip(sound(&self.audio), self.play_offset);
+                    self.sfx(audio::Sfx::MatchStart);
                 }
             }
             ServerMsg::MapFile(part) => self.receive_map_part(part),
@@ -13857,7 +13898,7 @@ impl State {
                 if let Some(s) = &mut self.mp {
                     s.results = Some(r);
                 }
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     if v.games.is_empty() {
                         self.stop_audio();
                         self.scene = MpResults::scene();
@@ -13929,6 +13970,7 @@ impl State {
                     self.toast(text.clone());
                 }
                 let viewing = self.in_lobby()
+                    || self.event_chat_open()
                     || (self.social.open
                         && self.social.row(true) == social::Row::Lobby
                         && self.social.in_conversation(true));
@@ -16913,7 +16955,7 @@ impl State {
             return;
         }
         // Any click but the chat line itself puts the chat line away.
-        if hit != Hit::LobbyChat
+        if !matches!(hit, Hit::LobbyChat | Hit::EventChatPanel)
             && let Some(s) = self.mp.as_mut()
         {
             s.chat_input = None;
@@ -16926,6 +16968,22 @@ impl State {
             | hit::Hit::HudColour(_)
             | hit::Hit::HudButton(_) => {}
             Hit::LobbyChat => self.focus_lobby_chat(),
+            Hit::EventChatPanel => {}
+            Hit::EventChatToggle => {
+                let chat = if self.scene.screen_is::<Spectate>() {
+                    self.scene
+                        .screen_mut::<Spectate>()
+                        .map(|watch| &mut watch.chat)
+                } else {
+                    self.scene
+                        .screen_mut::<MpWait>()
+                        .filter(|wait| wait.is_event())
+                        .map(|wait| &mut wait.chat)
+                };
+                if let (Some(chat), Some(room)) = (chat, &mut self.mp) {
+                    chat.toggle(room);
+                }
+            }
             Hit::SkipIntro => {
                 self.refresh_play_offset();
                 if let Some(game) = self.play.as_deref_mut().filter(|g| g.show_intro_skip()) {
@@ -17186,6 +17244,12 @@ impl State {
             }
             Hit::LastManStrike(target) => self.last_man_strike(target),
             Hit::LastManVote(choice) => self.last_man_vote(choice),
+            Hit::LastManCheer(target) => self.last_man_cheer(target, render::frame_now()),
+            Hit::LastManWatch(target) => {
+                if let Some(watch) = self.scene.screen_mut::<Spectate>() {
+                    watch.view.focus = Some(target);
+                }
+            }
             Hit::LastManBanner => {
                 let clock = self.event_clock.unwrap_or_else(discord::unix_now);
                 match self.open_last_man_lobby(clock) {

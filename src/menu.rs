@@ -1457,6 +1457,12 @@ impl Menu {
     }
 }
 
+pub(crate) fn draw_drum_note(c: &mut Canvas, kat: bool, [x, y]: [f32; 2], r: f32, alpha: f32) {
+    static NOTES: std::sync::OnceLock<[Art; 2]> = std::sync::OnceLock::new();
+    let notes = NOTES.get_or_init(|| [Item::Play.art(), Item::Multiplayer.art()]);
+    draw_note(c, &notes[usize::from(kat)], x, y, r, alpha);
+}
+
 /// A note `r` units in radius, its pixels a whole number of screen pixels: it grows in steps,
 /// staying sharp.
 fn draw_note(c: &mut Canvas, art: &Art, x: f32, y: f32, r: f32, alpha: f32) {

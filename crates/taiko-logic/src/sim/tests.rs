@@ -319,6 +319,7 @@ fn event_health_scales_ranked_deltas_and_counts_combo_milestones() {
             regen_scale: 0.15,
             miss_scale: 1.4,
             combo_step: 100,
+            grace_ms: 0.0,
         },
     );
     event.take_event_hit(0.08);
@@ -340,6 +341,49 @@ fn event_health_scales_ranked_deltas_and_counts_combo_milestones() {
     assert_eq!(event.event_health().unwrap().lives, 2);
     assert!(!event.failed());
     assert_eq!(event.stats.miss, 1);
+}
+
+#[test]
+fn a_life_lost_buys_a_grace_in_real_time_before_misses_and_strikes_cost_again() {
+    let mut g = modded("AH");
+    g.speed = Speed::constant(1.5);
+    g.set_event_health(
+        0.1,
+        3,
+        EventHealthRules {
+            respawn_hp: 0.5,
+            regen_scale: 0.15,
+            miss_scale: 1.0,
+            combo_step: 100,
+            grace_ms: 2000.0,
+        },
+    );
+    let rate = g.speed.rate_at(0.0);
+    assert!(rate > 1.0);
+    g.put_at(1000.0);
+    g.take_event_hit(1.0);
+    assert_eq!((g.hp, g.event_health().unwrap().lives), (0.5, 2));
+    assert!((g.event_grace_left_ms() - 2000.0).abs() < 1e-9);
+
+    g.take_event_hit(1.0);
+    g.apply(0, Judge::Miss, 1000.0 + 1900.0 * rate, None);
+    assert_eq!(
+        (g.hp, g.event_health().unwrap().lives),
+        (0.5, 2),
+        "a strike and a miss in it"
+    );
+    g.apply(1, Judge::Great, 1000.0 + 1950.0 * rate, None);
+    assert!(g.hp > 0.5, "hits still heal");
+
+    let before = g.hp;
+    g.apply(2, Judge::Miss, 1000.0 + 2000.0 * rate, None);
+    assert!(g.hp < before, "a miss once the grace is over");
+    g.put_at(1000.0 + 2500.0 * rate);
+    assert_eq!(g.event_grace_left_ms(), 0.0);
+    let before = g.hp;
+    g.take_event_hit(0.02);
+    assert!((g.hp - (before - 0.02)).abs() < 1e-9);
+    assert_eq!(g.event_health().unwrap().lives, 2);
 }
 
 #[test]
