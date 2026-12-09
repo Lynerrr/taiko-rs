@@ -2249,13 +2249,9 @@ pub(crate) fn draw_waiting(
     } = card;
     let snapshot = &event.snapshot;
     let (alive, total) = alive_count(snapshot);
-    let grace_ms = rules.map_or(0, |rules| rules.grace_ms);
-    let cut = (snapshot.cut && !snapshot.duel)
-        .then(|| tr!("Cut: the table's bottom loses a life · play clean to climb").to_string());
-    let extra_lines = usize::from(grace_ms > 0) + usize::from(cut.is_some());
-    let card_h = 200.0 + 14.0 * extra_lines as f32;
+    let hints = waiting_hints(snapshot, room.client.id, event.playing, rules);
+    let card_h = (164.0 + 15.0 * hints.len() as f32).max(200.0);
     let card_y = map_y + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
-    let tip_y = card_y + card_h - 13.0 - 11.0 * extra_lines.max(1) as f32;
     let center = card_x + card_w / 2.0;
 
     if let Some(visual) = visual {
@@ -2263,8 +2259,7 @@ pub(crate) fn draw_waiting(
     }
     style::panel(c, card_x, card_y, card_w, card_h);
 
-    // Top badges row: round, rate, twist, alive count.
-    let mut px = card_x + 14.0;
+    let px = card_x + 14.0;
     let py = card_y + 14.0;
     let round_num = event.playing.unwrap_or(snapshot.round).max(1);
     let round_label = if snapshot.rounds > 0 {
@@ -2273,21 +2268,9 @@ pub(crate) fn draw_waiting(
     } else {
         tr!("ROUND {round_num}"; round_num)
     };
-    px += draw_status_pill(c, px, py, &round_label, OPEN_COLOUR, None) + 6.0;
+    let next_x = px + draw_status_pill(c, px, py, &round_label, OPEN_COLOUR, None) + 6.0;
     if snapshot.duel {
-        px += draw_status_pill(c, px, py, tr!("FINAL DUEL"), RED, None) + 6.0;
-    }
-
-    if let Some(m) = &room.map
-        && (m.rate - 1.0).abs() > 0.005
-    {
-        let rate = format!("{:.2}x", m.rate);
-        px += draw_status_pill(c, px, py, &rate, LOCAL_NAME, None) + 6.0;
-    }
-
-    if let Some(twist) = snapshot.twist {
-        let (icon, col, _) = twist_meta(twist);
-        draw_status_pill(c, px, py, twist_name(twist), col, Some(icon));
+        draw_status_pill(c, next_x, py, tr!("FINAL DUEL"), RED, None);
     }
 
     if total > 0 {
@@ -2363,81 +2346,25 @@ pub(crate) fn draw_waiting(
         );
     }
 
-    // What this round does to the local player's own misses.
-    if let Some((note, ink)) = round_note(snapshot, room.client.id, event.playing) {
-        c.text_centered(
-            center,
-            tip_y - 16.0,
-            7.0,
-            rgba(ink, 0.95),
-            &Canvas::fit(7.0, card_w - 28.0, &note),
+    style::rule(c, card_x + 14.0, card_y + 154.0, card_w - 28.0);
+    for (index, hint) in hints.iter().enumerate() {
+        let row_y = card_y + 159.0 + index as f32 * 15.0;
+        let text_width = card_w - 53.0;
+        let size = Canvas::fit_size(8.0, 6.5, text_width, &hint.text);
+        style::icon(
+            c,
+            hint.icon,
+            [card_x + 22.0, row_y + 7.5],
+            11.0,
+            hint.ink,
+            0.96,
         );
-    }
-
-    // Subtitle / tip at the bottom of the card.
-    let step = rules.map_or(100, |rules| rules.combo_step);
-    if snapshot.duel {
-        c.text_centered(
-            center,
-            tip_y,
-            7.0,
-            rgba(RED, 0.95),
-            &Canvas::fit(
-                7.0,
-                card_w - 28.0,
-                &tr!("One life, no regeneration: every {step} combo strikes"; step),
-            ),
-        );
-    } else if let Some(twist) = snapshot.twist {
-        let (_, tcol, hint) = twist_meta(twist);
-        let name = twist_name(twist);
-        let note = tr!("Twist active: {name} ({hint})"; name, hint);
-        c.text_centered(
-            center,
-            tip_y,
-            7.5,
-            rgba(tcol, 0.92),
-            &Canvas::fit(7.5, card_w - 28.0, &note),
-        );
-    } else {
-        c.text_centered(
-            center,
-            tip_y,
-            7.0,
-            rgba(style::ink::CAPTION, 1.0),
-            &Canvas::fit(
-                7.0,
-                card_w - 28.0,
-                &tr!("Every {step} combo strikes the player above you"; step),
-            ),
-        );
-    }
-
-    let mut line_y = tip_y + 11.0;
-    if grace_ms > 0 {
-        let seconds = f64::from(grace_ms) / 1000.0;
-        let seconds = if grace_ms.is_multiple_of(1000) {
-            format!("{seconds:.0}")
-        } else {
-            format!("{seconds:.3}").trim_end_matches('0').to_owned()
-        };
-        let text = tr!("After you lose a life: {seconds}s without damage"; seconds);
-        c.text_centered(
-            center,
-            line_y,
-            7.0,
-            rgba(0x78daff, 1.0),
-            &Canvas::fit(7.0, card_w - 28.0, &text),
-        );
-        line_y += 11.0;
-    }
-    if let Some(cut) = cut {
-        c.text_centered(
-            center,
-            line_y,
-            7.0,
-            rgba(RED, 0.95),
-            &Canvas::fit(7.0, card_w - 28.0, &cut),
+        c.text(
+            card_x + 35.0,
+            row_y + (15.0 - size) / 2.0,
+            size,
+            rgba(style::ink::PRIMARY, 1.0),
+            &Canvas::fit(size, text_width, &hint.text),
         );
     }
 
@@ -2469,39 +2396,113 @@ fn load_time_text(left: Duration) -> String {
     tr!("{seconds}s left to load the map"; seconds)
 }
 
-/// The round intro's line about the local player's misses this round: a ghost's curse makes
-/// them cost more, being behind the leader on lives makes them cost less.
-fn round_note(snapshot: &Snapshot, me: Option<u32>, playing: Option<u8>) -> Option<(String, u32)> {
-    let row = snapshot.players.iter().find(|p| Some(p.id) == me)?;
-    if row.eliminated.is_some() || row.lives == 0 {
-        return None;
+struct RoundHint {
+    icon: &'static Icon,
+    ink: u32,
+    text: String,
+}
+
+impl RoundHint {
+    fn new(icon: &'static Icon, ink: u32, text: impl Into<String>) -> Self {
+        Self {
+            icon,
+            ink,
+            text: text.into(),
+        }
     }
+}
+
+fn waiting_hints(
+    snapshot: &Snapshot,
+    me: Option<u32>,
+    playing: Option<u8>,
+    rules: Option<&RoundRules>,
+) -> Vec<RoundHint> {
+    let survival = if snapshot.duel {
+        tr!("One life · No HP recovery")
+    } else {
+        tr!("0 HP costs a life")
+    };
+    let step = rules.map_or(100, |rules| rules.combo_step);
+    let mut hints = vec![
+        RoundHint::new(&ICON_HEART, RED, survival),
+        RoundHint::new(
+            &ICON_TARGET,
+            OPEN_COLOUR,
+            tr!("Strike the player above every {step} combo"; step),
+        ),
+    ];
+    if snapshot.cut && !snapshot.duel {
+        hints.push(RoundHint::new(
+            &ICON_CRUMBLE,
+            RED,
+            tr!("Cut · Bottom players lose a life"),
+        ));
+    }
+    if let Some(twist) = snapshot.twist {
+        let (icon, ink, hint) = twist_meta(twist);
+        let name = twist_name(twist);
+        let hint = if twist == Twist::Precision {
+            tr!("stricter timing")
+        } else {
+            hint
+        };
+        hints.push(RoundHint::new(
+            icon,
+            ink,
+            tr!("{name} · {hint}"; name, hint),
+        ));
+    }
+    if let Some(rules) = rules.filter(|rules| rules.grace_ms > 0) {
+        let seconds = format!("{:.3}", f64::from(rules.grace_ms) / 1000.0);
+        let seconds = seconds.trim_end_matches('0').trim_end_matches('.');
+        hints.push(RoundHint::new(
+            &ICON_SHIELD,
+            LOCAL_NAME,
+            tr!("After losing a life · {seconds}s safe"; seconds),
+        ));
+    }
+    hints.extend(round_note(snapshot, me, playing));
+    hints
+}
+
+fn round_note(snapshot: &Snapshot, me: Option<u32>, playing: Option<u8>) -> Option<RoundHint> {
+    let player = snapshot
+        .players
+        .iter()
+        .find(|p| Some(p.id) == me && is_alive(p))?;
     let round = playing.unwrap_or(snapshot.round);
-    if row.cut.is_some_and(|cut| cut + 1 == round) {
-        return Some((tr!("The cut took one of your lives last round").into(), RED));
+    if player.cut.and_then(|cut| cut.checked_add(1)) == Some(round) {
+        return Some(RoundHint::new(
+            &ICON_CRUMBLE,
+            RED,
+            tr!("Last cut cost you a life"),
+        ));
     }
-    let cursed = row.curse.is_some_and(|curse| curse == round);
+    let cursed = player.curse == Some(round);
     let most = snapshot
         .players
         .iter()
-        .filter(|p| p.eliminated.is_none())
+        .filter(|p| is_alive(p))
         .map(|p| p.lives)
-        .max()
-        .unwrap_or(0);
-    let behind = most.saturating_sub(row.lives);
+        .max()?;
+    let behind = most.saturating_sub(player.lives);
     match (cursed, behind) {
-        (true, 0) => Some((
-            tr!("A ghost cursed you: your misses cost more this round").into(),
+        (true, 0) => Some(RoundHint::new(
+            &ICON_GHOST,
             GHOST,
+            tr!("Ghost curse · Misses hurt more"),
         )),
-        (true, _) => Some((
-            tr!("Cursed, but behind on lives: misses cost more, then less").into(),
+        (true, _) => Some(RoundHint::new(
+            &ICON_GHOST,
             GHOST,
+            tr!("Curse raises miss damage · Catch-up lowers it"),
         )),
         (false, 0) => None,
-        (false, behind) => Some((
-            tr!("{behind} lives behind the leader: your misses cost less this round"; behind),
+        (false, behind) => Some(RoundHint::new(
+            &ICON_SHIELD,
             GREEN,
+            tr!("{behind} lives behind · Misses hurt less"; behind),
         )),
     }
 }

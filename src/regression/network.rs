@@ -6472,7 +6472,7 @@ fn the_last_man_life_loss_pulses_twice_and_shows_the_respawn_grace() {
     prepare_last_man(&mut s, &mut now, &room, rules, None);
     assert!(shows(
         &frame(&mut s, now),
-        "After you lose a life: 2.4s without damage"
+        "After losing a life · 2.4s safe"
     ));
     start_prepared_last_man(&mut s, &mut now, &room);
     room.send(&ServerMsg::LastManHit {
@@ -8240,11 +8240,11 @@ fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
     assert_eq!(scene_name(&s), "MpWait");
     let shown = screen(&frame(&mut s, now), &[]);
     assert!(
-        shown.contains("Every 50 combo strikes the player above you"),
+        shown.contains("Strike the player above every 50 combo"),
         "{shown}"
     );
     assert!(
-        !shown.contains("cost"),
+        !shown.contains("Misses hurt"),
         "level on lives, not cursed: {shown}"
     );
 
@@ -8258,7 +8258,7 @@ fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
         == 1));
     let shown = screen(&frame(&mut s, now), &[]);
     assert!(
-        shown.contains("2 lives behind the leader: your misses cost less this round"),
+        shown.contains("2 lives behind · Misses hurt less"),
         "{shown}"
     );
 
@@ -8271,10 +8271,7 @@ fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
     .curse
         == Some(6)));
     let shown = screen(&frame(&mut s, now), &[]);
-    assert!(
-        shown.contains("A ghost cursed you: your misses cost more this round"),
-        "{shown}"
-    );
+    assert!(shown.contains("Ghost curse · Misses hurt more"), "{shown}");
 
     // The final duel.
     snapshot.players[1].curse = None;
@@ -8284,9 +8281,102 @@ fn the_last_man_round_intro_calls_out_the_duel_the_catch_up_and_a_curse() {
     let shown = screen(&frame(&mut s, now), &[]);
     assert!(shown.contains("FINAL DUEL"), "{shown}");
     assert!(
-        shown.contains("One life, no regeneration: every 50 combo strikes"),
+        shown.contains("One life · No HP recovery")
+            && shown.contains("Strike the player above every 50 combo"),
         "{shown}"
     );
+}
+
+#[test]
+fn the_last_man_round_intro_draws_a_localized_icon_for_each_rule() {
+    let songs = Songs::new("last-man-intro-rules", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    let mut rules = last_man_rules(8200);
+    rules.grace_ms = 2400;
+    prepare_last_man(&mut s, &mut now, &room, rules, None);
+    let mut snapshot = last_man_snapshot(false);
+    snapshot.cut = true;
+    snapshot.twist = Some(taiko_proto::last_man::Twist::Crumble);
+    snapshot.players[1].curse = Some(6);
+    room.send(&ServerMsg::LastManState(snapshot));
+    assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.cut));
+
+    use crate::lang::Lang;
+    for language in [Lang::En, Lang::Ru, Lang::Ja, Lang::ZhCn] {
+        s.cfg.language = language;
+        for width in crate::layout_tests::WIDTHS {
+            let canvas = frame_on(&mut s, now, width);
+            let mut rows = canvas
+                .texts
+                .iter()
+                .filter(|(range, _)| {
+                    canvas
+                        .shapes
+                        .get(range.start)
+                        .is_some_and(|shape| shape.center[1] > 331.0)
+                })
+                .collect::<Vec<_>>();
+            rows.sort_by(|(a, _), (b, _)| {
+                canvas.shapes[a.start].center[1].total_cmp(&canvas.shapes[b.start].center[1])
+            });
+            assert_eq!(
+                rows.len(),
+                6,
+                "{}: {}",
+                language.code(),
+                screen(&canvas, &[])
+            );
+            if language == Lang::En {
+                assert_eq!(
+                    rows.iter()
+                        .map(|(_, text)| text.as_str())
+                        .collect::<Vec<_>>(),
+                    [
+                        "0 HP costs a life",
+                        "Strike the player above every 100 combo",
+                        "Cut · Bottom players lose a life",
+                        "Crumble · lane breaks",
+                        "After losing a life · 2.4s safe",
+                        "Ghost curse · Misses hurt more",
+                    ]
+                );
+            }
+            for ((range, text), ink) in rows.into_iter().zip([
+                0xff5575,
+                last_man::OPEN_COLOUR,
+                0xff5575,
+                0xf5a95c,
+                0xa3e8ff,
+                0xb59cff,
+            ]) {
+                let [x, y] = canvas.shapes[range.start].center;
+                assert!(
+                    canvas.shapes[..range.start].iter().any(|shape| {
+                        shape.fill == rgba(ink, 0.96)
+                            && (x - 23.0..x - 7.0).contains(&shape.center[0])
+                            && (shape.center[1] - y).abs() < 7.0
+                    }),
+                    "{}: missing icon for {text}",
+                    language.code()
+                );
+                assert!(
+                    text.chars().all(crate::font::drawable),
+                    "{}: {text}",
+                    language.code()
+                );
+            }
+            let problems = reviewed(&canvas, "lm-waiting-rules", width);
+            assert!(
+                problems.is_empty(),
+                "{}: {}",
+                language.code(),
+                problems.join("\n")
+            );
+        }
+    }
 }
 
 #[test]
@@ -8349,7 +8439,7 @@ fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
     let room = FakeRoom::new();
     prepare_last_man(&mut s, &mut now, &room, last_man_rules(8_200), None);
     let shown = screen(&frame(&mut s, now), &[]);
-    assert!(!shown.contains("Cut:"), "no cut announced: {shown}");
+    assert!(!shown.contains("Cut ·"), "no cut announced: {shown}");
 
     let mut snapshot = last_man_snapshot(false);
     snapshot.cut = true;
@@ -8360,15 +8450,12 @@ fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
     let canvas = frame(&mut s, now);
     let shown = screen(&canvas, &[]);
     assert!(
-        shown.contains("Cut: the table's bottom loses a life · play clean to climb"),
+        shown.contains("Cut · Bottom players lose a life"),
         "{shown}"
     );
+    assert!(shown.contains("Last cut cost you a life"), "{shown}");
     assert!(
-        shown.contains("The cut took one of your lives last round"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("Every 100 combo strikes the player above you"),
+        shown.contains("Strike the player above every 100 combo"),
         "{shown}"
     );
     assert!(crate::debug::layout_problems(&canvas).is_empty(), "{shown}");
@@ -8377,7 +8464,7 @@ fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
     room.send(&ServerMsg::LastManState(snapshot));
     assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.duel));
     let shown = screen(&frame(&mut s, now), &[]);
-    assert!(!shown.contains("Cut:"), "the duel has no cut: {shown}");
+    assert!(!shown.contains("Cut ·"), "the duel has no cut: {shown}");
 }
 
 #[test]
