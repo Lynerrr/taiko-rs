@@ -133,18 +133,27 @@ fn gameplay_playfield_is_untouched_by_seasonal_theme() {
     assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "Play"));
     s.toast = None;
 
-    // Warm up one frame so the play screen is settled, then compare Off vs On at identical time.
+    // Off, On and Off again at the same time: the play screen still finishes loading on its own
+    // threads (slow runners), so a comparison counts only when both Off frames agree.
     let at = now + Duration::from_millis(16);
-    frame(&mut s, at);
-    s.cfg.seasonal_theme = SeasonalTheme::Off;
-    let off = frame(&mut s, at);
-    s.cfg.seasonal_theme = SeasonalTheme::On;
-    let on = frame(&mut s, at);
-    assert_eq!(
-        on.shapes.len(),
-        off.shapes.len(),
-        "seasonal theme must not draw shapes on the gameplay screen"
-    );
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        s.cfg.seasonal_theme = SeasonalTheme::Off;
+        let off = frame(&mut s, at).shapes.len();
+        s.cfg.seasonal_theme = SeasonalTheme::On;
+        let on = frame(&mut s, at).shapes.len();
+        s.cfg.seasonal_theme = SeasonalTheme::Off;
+        let off_again = frame(&mut s, at).shapes.len();
+        if off == off_again {
+            assert_eq!(
+                on, off,
+                "seasonal theme must not draw shapes on the gameplay screen"
+            );
+            break;
+        }
+        assert!(Instant::now() < until, "the play screen never settled");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

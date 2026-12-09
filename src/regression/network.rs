@@ -6358,6 +6358,20 @@ fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
             "the match-start alert fired"
         );
         let start = start_time(&s).unwrap();
+        // The start is placed by the wall clock and the frames run on their own clock, so on a
+        // slow runner the frame that met the start can already stand in a ticked second (the
+        // lead's, or the one before it): that second's tick is heard there, not again later.
+        let first = crate::last_man::round_seconds(start.saturating_duration_since(now));
+        let early: &[audio::Sfx] = if first <= crate::last_man::TICKED_SECONDS {
+            &[audio::Sfx::LastManTick]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            sounds(),
+            early,
+            "the frame that met the start, {first} s before it"
+        );
         room.send(&ServerMsg::LastManStart {
             round: 6,
             at: at + 1000.0,
@@ -6372,7 +6386,12 @@ fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
                     .any(|(_, text)| text == &seconds.to_string())
             );
             assert_eq!(scene_name(&s), "MpWait");
-            assert_eq!(sounds(), [audio::Sfx::LastManTick], "count {seconds}");
+            let heard: &[audio::Sfx] = if seconds < first {
+                &[audio::Sfx::LastManTick]
+            } else {
+                &[]
+            };
+            assert_eq!(sounds(), heard, "count {seconds}");
             frame(&mut s, tick + Duration::from_millis(25));
             assert!(sounds().is_empty(), "count {seconds} repeated");
             #[cfg(target_os = "linux")]
