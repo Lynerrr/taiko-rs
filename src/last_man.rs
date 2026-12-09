@@ -1992,18 +1992,12 @@ fn draw_play_row(
     } else {
         row.name.clone()
     };
-    let detail = if row.lost == 0 {
-        "0".to_string()
-    } else {
-        format!("-{}", row.lost)
-    };
     let size = 6.5;
     let heart = 5.0;
     let hearts_w = f32::from(lives.clamp(3, 5)) * (heart + 1.5);
     let right = x + width - 4.0;
     draw_hearts(c, right - hearts_w + 1.5, y + 2.0, lives, heart, 1.5);
-    let detail_right = right - hearts_w - 3.0;
-    let name_right = detail_right - Canvas::text_width(size, &detail) - 6.0;
+    let name_right = right - hearts_w - 3.0;
     c.text(
         name_x,
         y + 1.5,
@@ -2017,12 +2011,6 @@ fn draw_play_row(
         c.text_right(right, y + 9.0, 5.5, rgba(marker_ink, 0.95), marker);
         Canvas::text_width(5.5, marker) + 4.0
     };
-    let detail_ink = if hit.is_some() {
-        hit_ink
-    } else {
-        style::ink::SECONDARY
-    };
-    c.text_right(detail_right, y + 1.5, size, rgba(detail_ink, 0.98), &detail);
     draw_row_bar(
         c,
         event,
@@ -2094,7 +2082,7 @@ pub(crate) fn draw_waiting(
     let card_w = (c.width - 48.0).clamp(280.0, 420.0);
     let grace_ms = rules.map_or(0, |rules| rules.grace_ms);
     let cut = (snapshot.cut && !snapshot.duel)
-        .then(|| tr!("Cut: the table's bottom loses a life · OK -1, miss or hit -2").to_string());
+        .then(|| tr!("Cut: the table's bottom loses a life · play clean to climb").to_string());
     let extra_lines = usize::from(grace_ms > 0) + usize::from(cut.is_some());
     let card_h = 200.0 + 14.0 * extra_lines as f32;
     let card_x = (c.width - card_w) / 2.0;

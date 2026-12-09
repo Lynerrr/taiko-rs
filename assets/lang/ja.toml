@@ -1567,7 +1567,7 @@
 "SKIP {votes}/{of}  more than half skips it" = "スキップ {votes}/{of}  過半数でスキップ"
 "Space: vote to skip (more than half must)" = "Space: スキップに投票 (過半数が必要)"
 "Cut zone" = "脱落圏"
-"Cut: the table's bottom loses a life · OK -1, miss or hit -2" = "カット：表の最下位がライフを1つ失う · 可 -1、不可か被弾 -2"
+"Cut: the table's bottom loses a life · play clean to climb" = "カット：表の最下位がライフを1つ失う"
 "No cut this round" = "このラウンドはカットなし"
 "You're in the cut zone" = "脱落圏にいます"
 "{places} above the cut" = "脱落圏まで{places}"

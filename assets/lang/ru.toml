@@ -1567,7 +1567,7 @@
 "SKIP {votes}/{of}  more than half skips it" = "ПРОПУСК {votes}/{of}  нужно больше половины"
 "Space: vote to skip (more than half must)" = "Space: голосовать за пропуск (нужно больше половины)"
 "Cut zone" = "Зона вылета"
-"Cut: the table's bottom loses a life · OK -1, miss or hit -2" = "Отсечка: низ таблицы теряет жизнь · OK -1, промах или удар -2"
+"Cut: the table's bottom loses a life · play clean to climb" = "Отсечка: низ таблицы теряет жизнь · играй чище, чтобы подняться"
 "No cut this round" = "В этом раунде нет отсечки"
 "You're in the cut zone" = "Вы в зоне вылета"
 "{places} above the cut" = "До зоны вылета: {places}"

@@ -6889,7 +6889,7 @@ fn the_last_man_play_panel_ranks_the_table_by_points_lost_and_marks_strike_relat
         .observed_strikes()
         == Some((0, 1))));
     let hit = frame(&mut s, now);
-    // The header calls the hit out; the rows keep their points lost, not a flashing percent.
+    // The header calls the hit out; the rows show no numbers.
     assert!(shows(&hit, "Hit by Oniko"));
     assert_eq!(
         hit.texts
@@ -6904,7 +6904,7 @@ fn the_last_man_play_panel_ranks_the_table_by_points_lost_and_marks_strike_relat
             .count(),
         1
     );
-    assert!(shows(&hit, "-6") && shows(&hit, "-2"));
+    assert!(!shows(&hit, "-6") && !shows(&hit, "-2"));
 
     let eliminated = standings.players.iter_mut().find(|p| p.id == 3).unwrap();
     eliminated.eliminated = Some(6);
@@ -7982,7 +7982,7 @@ fn the_last_man_round_intro_explains_the_cut_and_who_it_took() {
     let canvas = frame(&mut s, now);
     let shown = screen(&canvas, &[]);
     assert!(
-        shown.contains("Cut: the table's bottom loses a life · OK -1, miss or hit -2"),
+        shown.contains("Cut: the table's bottom loses a life · play clean to climb"),
         "{shown}"
     );
     assert!(

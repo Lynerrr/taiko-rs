@@ -3336,7 +3336,7 @@
 "SKIP {votes}/{of}  more than half skips it" = "跳过 {votes}/{of}  超过半数即跳过"
 "Space: vote to skip (more than half must)" = "Space: 投票跳过 (需要超过半数)"
 "Cut zone" = "淘汰区"
-"Cut: the table's bottom loses a life · OK -1, miss or hit -2" = "淘汰：排名末尾失去一条生命 · 可 -1，不可或被击中 -2"
+"Cut: the table's bottom loses a life · play clean to climb" = "淘汰：排名末尾失去一条生命"
 "No cut this round" = "本轮不淘汰"
 "You're in the cut zone" = "你在淘汰区"
 "{places} above the cut" = "距淘汰区 {places} 名"
