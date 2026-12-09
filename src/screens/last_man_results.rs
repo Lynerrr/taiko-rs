@@ -1,4 +1,5 @@
 use super::lobby::Lobby;
+use super::mp_wait::MpWait;
 use super::screen::{Frame, Key, Screen};
 use crate::{
     hit::Hit,
@@ -89,16 +90,26 @@ impl Screen for Finale {
             let since = *self.finished_at.get_or_insert(frame.now);
             frame.now.saturating_duration_since(since)
         } else {
-            if event.snapshot.round > self.round
-                || (event.is_eliminated(local_id) && !lost_last_life)
-            {
+            let eliminated = event.is_eliminated(local_id);
+            // Who plays on waits for the next round on its card, not in the lobby.
+            let between_rounds = || {
+                if eliminated || room.me().is_none_or(|p| p.spectator) {
+                    Lobby::scene()
+                } else {
+                    MpWait::fetching(event.snapshot.round.max(self.round + 1))
+                }
+            };
+            if eliminated && !lost_last_life {
                 return Some(Lobby::scene());
+            }
+            if event.snapshot.round > self.round {
+                return Some(between_rounds());
             }
             // The stop can precede the final standings by a broadcast interval.
             if event.playing != Some(self.round) && !lost_last_life {
                 let since = *self.stopped_at.get_or_insert(frame.now);
                 if frame.now.saturating_duration_since(since) >= STOP_GRACE {
-                    return Some(Lobby::scene());
+                    return Some(between_rounds());
                 }
             }
             Duration::ZERO

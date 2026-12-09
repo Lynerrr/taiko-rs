@@ -6253,6 +6253,56 @@ fn a_last_man_round_plays_at_its_own_rate_and_mods_whatever_song_select_holds() 
 }
 
 #[test]
+fn between_last_man_rounds_a_player_stays_on_the_card_while_the_next_map_comes() {
+    use screens::mp_wait::MpWait;
+
+    let songs = Songs::new("last-man-between-rounds", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    start_prepared_last_man(&mut s, &mut now, &room);
+    room.send(&ServerMsg::LastManStop { round: 6 });
+    assert!(wait_for(&mut s, &mut now, |s| scene_name(s) == "LastManFinale"));
+
+    let mut missing = map_info();
+    missing.set_id = Some(987_654);
+    missing.title = "The next round".into();
+    room.send(&room_msg(Some(missing), true));
+    let mut next_round = last_man_snapshot(false);
+    next_round.round = 7;
+    room.send(&ServerMsg::LastManState(next_round));
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .scene
+        .screen_as::<MpWait>()
+        .is_some_and(MpWait::is_fetching)));
+    let card = frame(&mut s, now);
+    assert!(shows(&card, "The next round") && shows(&card, "ROUND 7/10"));
+    press(&mut s, KeyCode::KeyT, now);
+    assert!(s.scene.screen_as::<MpWait>().unwrap().chat.open);
+
+    let mut map = lobby_map(&s);
+    map.mods = vec!["AH".into()];
+    map.host_mods = true;
+    room.send(&room_msg(Some(map.clone()), true));
+    room.send(&ServerMsg::LastManPrepare {
+        round: 7,
+        map,
+        rules: last_man_rules(10_000),
+        next_map: None,
+        twist: None,
+    });
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg,
+        ClientMsg::LastManLoaded { round: 7, ok: true }
+    )));
+    let waiting = s.scene.screen_as::<MpWait>().unwrap();
+    assert_eq!(waiting.event_round(), Some(7));
+    assert!(waiting.chat.open, "the card keeps its chat");
+}
+
+#[test]
 fn a_last_man_round_does_not_fetch_the_next_chart_while_it_plays() {
     let songs = Songs::new("last-man-no-prefetch", &[maps::basics()]);
     let mut s = state_with(harness::config(), songs.entries());

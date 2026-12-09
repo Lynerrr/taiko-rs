@@ -13626,7 +13626,14 @@ impl State {
                         .plus(self.cfg.mods.free())
                 };
                 let rx = self.load_with(i, map.rate, mods);
-                self.scene = MpWait::scene(rx, i, map.from, map.defense.is_some(), event);
+                let mut waiting = MpWait::scene(rx, i, map.from, map.defense.is_some(), event);
+                if let (Some(card), Some(old)) = (
+                    waiting.screen_mut::<MpWait>(),
+                    self.scene.screen_mut::<MpWait>(),
+                ) {
+                    card.carry_over(old);
+                }
+                self.scene = waiting;
             }
             None => screens::mp_wait::report_loaded(s, event.map(|(round, _)| round), false),
         }
@@ -16979,7 +16986,7 @@ impl State {
                 } else {
                     self.scene
                         .screen_mut::<MpWait>()
-                        .filter(|wait| wait.event_round().is_some())
+                        .filter(|wait| wait.is_event())
                         .map(|wait| &mut wait.chat)
                 };
                 if let (Some(chat), Some(room)) = (chat, &mut self.mp) {

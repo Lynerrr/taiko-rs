@@ -21,6 +21,9 @@ pub(crate) struct MpWait {
     /// Defense co-op match (never ranked or saved).
     defense: bool,
     event: Option<(u8, taiko_proto::last_man::RoundRules)>,
+    /// The Last Man round whose map is still on its way here: the card waits on it, without a
+    /// map to load, until the server prepares the round (`MpWait::scene` takes over).
+    fetching: Option<u8>,
     waiting_visuals: Option<last_man::WaitingVisuals>,
     pub(crate) chat: EventChat,
 }
@@ -44,13 +47,48 @@ impl MpWait {
             from,
             defense,
             event,
+            fetching: None,
             waiting_visuals: event.map(|_| last_man::WaitingVisuals::default()),
+            chat: EventChat::default(),
+        }))
+    }
+
+    /// The Last Man's card between rounds, before round `round` is prepared for us.
+    pub(crate) fn fetching(round: u8) -> Scene {
+        Scene::Other(Box::new(MpWait {
+            rx: Job::default(),
+            loaded: None,
+            start: None,
+            last_tick: None,
+            entry: 0,
+            gone: true,
+            from: None,
+            defense: false,
+            event: None,
+            fetching: Some(round),
+            waiting_visuals: Some(last_man::WaitingVisuals::default()),
             chat: EventChat::default(),
         }))
     }
 
     pub(crate) fn event_round(&self) -> Option<u8> {
         self.event.map(|(round, _)| round)
+    }
+
+    pub(crate) fn is_fetching(&self) -> bool {
+        self.fetching.is_some()
+    }
+
+    pub(crate) fn is_event(&self) -> bool {
+        self.event.is_some() || self.fetching.is_some()
+    }
+
+    /// Hands the card's chat and backdrop on to the screen that waits for the prepared round.
+    pub(crate) fn carry_over(&mut self, from: &mut MpWait) {
+        self.chat = std::mem::take(&mut from.chat);
+        if let Some(visuals) = from.waiting_visuals.take() {
+            self.waiting_visuals = Some(visuals);
+        }
     }
 }
 
@@ -102,7 +140,7 @@ impl Screen for MpWait {
     }
 
     fn key(&mut self, state: &mut State, key: Key) {
-        if self.event.is_some() && self.chat.key(state, key) {
+        if self.is_event() && self.chat.key(state, key) {
             return;
         }
         let Key {
@@ -115,7 +153,9 @@ impl Screen for MpWait {
             return;
         }
         if code == KeyCode::Escape && (self.event.is_none() || self.loaded.is_none()) {
-            if let Some(s) = &state.mp {
+            if let Some(s) = &state.mp
+                && self.fetching.is_none()
+            {
                 report_loaded(s, self.event_round(), false);
                 if self.event.is_none() {
                     s.client.send(net::ClientMsg::Finished(net::Final {
@@ -131,7 +171,7 @@ impl Screen for MpWait {
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, frame: &Frame) -> Option<Scene> {
         let mut next = None;
-        match self.rx.poll_ended() {
+        match self.rx.poll_ended().filter(|_| self.fetching.is_none()) {
             Some(Some(Ok(l))) => {
                 self.loaded = Some(Box::new(l));
                 if let Some(s) = &state.mp {
@@ -307,6 +347,10 @@ impl Screen for MpWait {
                         rules: self.event.as_ref().map(|(_, rules)| rules),
                         remaining,
                         loaded: self.loaded.is_some(),
+                        download: self
+                            .fetching
+                            .and_then(|_| state.lobby_download_status())
+                            .map(|(text, _)| text),
                         now: frame.now,
                     },
                 );
@@ -315,7 +359,7 @@ impl Screen for MpWait {
             }
         }
 
-        if self.event.is_some() {
+        if self.is_event() {
             state.draw_last_man_map(canvas, map_area, Some(self));
             if let Some(room) = &mut state.mp {
                 if next.is_some() {

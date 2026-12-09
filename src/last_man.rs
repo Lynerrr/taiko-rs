@@ -1169,7 +1169,10 @@ impl State {
     pub(crate) fn last_man_preview_map(&self) -> Option<(&net::MapInfo, Option<usize>)> {
         let room = self.mp.as_ref()?;
         let event = room.last_man.as_ref()?;
-        if let Some(wait) = self.scene.screen_as::<MpWait>()
+        if let Some(wait) = self
+            .scene
+            .screen_as::<MpWait>()
+            .filter(|wait| !wait.is_fetching())
             && let Some(map) = event.round_map.as_ref()
         {
             return Some((map, (!wait.gone).then_some(wait.entry)));
@@ -1187,7 +1190,7 @@ impl State {
         let Some(event) = room.last_man.as_ref() else {
             return;
         };
-        let selected = if let Some(wait) = waiting {
+        let selected = if let Some(wait) = waiting.filter(|wait| !wait.is_fetching()) {
             event
                 .round_map
                 .as_ref()
@@ -2218,6 +2221,8 @@ pub(crate) struct WaitingCard<'a> {
     pub(crate) rules: Option<&'a RoundRules>,
     pub(crate) remaining: Option<Duration>,
     pub(crate) loaded: bool,
+    /// How the round's map download goes, while it isn't here yet.
+    pub(crate) download: Option<String>,
     pub(crate) now: Instant,
 }
 
@@ -2237,6 +2242,7 @@ pub(crate) fn draw_waiting(
         rules,
         remaining,
         loaded,
+        download,
         now,
     } = card;
     let snapshot = &event.snapshot;
@@ -2304,7 +2310,7 @@ pub(crate) fn draw_waiting(
             0.0,
         ),
         None => (
-            tr!("loading the map...").into(),
+            download.unwrap_or_else(|| tr!("loading the map...").into()),
             12.0,
             style::ink::SECONDARY,
             0.0,
