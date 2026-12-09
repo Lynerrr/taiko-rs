@@ -3289,7 +3289,7 @@
 "{alive}/{total} ALIVE" = "{alive}/{total} 存活"
 "{alive} ALIVE" = "{alive} 存活"
 "One life · No HP recovery" = "一条命 · HP 不回复"
-"0 HP costs a life" = "HP 为 0 时失去一条命"
+"Run out of HP and you lose a life" = "HP 为 0 时失去一条命"
 "{name} · {hint}" = "{name} · {hint}"
 "stricter timing" = "判定更严格"
 "Strike the player above every {step} combo" = "每 {step} 连击攻击上一位玩家"

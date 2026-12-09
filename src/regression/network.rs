@@ -8400,7 +8400,7 @@ fn the_last_man_round_intro_draws_a_localized_icon_for_each_rule() {
                         .map(|(_, text)| text.as_str())
                         .collect::<Vec<_>>(),
                     [
-                        "0 HP costs a life",
+                        "Run out of HP and you lose a life",
                         "Strike the player above every 100 combo",
                         "Cut · Bottom players lose a life",
                         "Crumble · lane breaks",

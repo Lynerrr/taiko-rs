@@ -2423,7 +2423,7 @@ fn waiting_hints(
     let survival = if snapshot.duel {
         tr!("One life · No HP recovery")
     } else {
-        tr!("0 HP costs a life")
+        tr!("Run out of HP and you lose a life")
     };
     let step = rules.map_or(100, |rules| rules.combo_step);
     let mut hints = vec![

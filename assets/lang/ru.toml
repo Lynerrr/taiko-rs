@@ -1517,7 +1517,7 @@
 "{alive}/{total} ALIVE" = "{alive}/{total} В ИГРЕ"
 "{alive} ALIVE" = "{alive} В ИГРЕ"
 "One life · No HP recovery" = "Одна жизнь · HP не восстанавливается"
-"0 HP costs a life" = "При 0 HP теряешь жизнь"
+"Run out of HP and you lose a life" = "Кончилось HP — минус жизнь"
 "{name} · {hint}" = "{name} · {hint}"
 "stricter timing" = "строже тайминг"
 "Strike the player above every {step} combo" = "Каждые {step} комбо бей игрока выше"

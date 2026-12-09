@@ -1517,7 +1517,7 @@
 "{alive}/{total} ALIVE" = "{alive}/{total} 生存"
 "{alive} ALIVE" = "{alive} 生存"
 "One life · No HP recovery" = "ライフ1・HP回復なし"
-"0 HP costs a life" = "HPが0になるとライフを1つ失う"
+"Run out of HP and you lose a life" = "HPが0になるとライフを1つ失う"
 "{name} · {hint}" = "{name}・{hint}"
 "stricter timing" = "判定が厳しい"
 "Strike the player above every {step} combo" = "{step} コンボごとに上位の相手を攻撃"
