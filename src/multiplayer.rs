@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::KeyCode;
 
 pub struct Session {
+    pub last_man: Option<crate::last_man::Session>,
     pub client: Client,
     /// Present when we host the room.
     pub server: Option<Server>,
@@ -132,8 +133,14 @@ pub enum LobbyCall {
 }
 
 impl Session {
+    pub(crate) fn focus_chat(&mut self) {
+        let typed = self.chat_input.get_or_insert_with(String::new);
+        self.chat_caret = typed.chars().count();
+    }
+
     fn new(client: Client, server: Option<Server>, label: String) -> Session {
         Session {
+            last_man: None,
             client,
             server,
             players: Vec::new(),
@@ -168,6 +175,19 @@ impl Session {
         }
     }
 
+    pub fn report_map(&self, hash: Option<u64>) {
+        if self.last_man.is_some() {
+            if let Some(hash) = hash {
+                self.client.send(net::ClientMsg::LastManHave {
+                    hash,
+                    have: self.have_map,
+                });
+            }
+        } else {
+            self.client.send(net::ClientMsg::HasMap(self.have_map));
+        }
+    }
+
     pub fn me(&self) -> Option<&PlayerInfo> {
         let id = self.client.id?;
         self.players.iter().find(|p| p.id == id)
@@ -182,7 +202,7 @@ impl Session {
 
     /// What the lobby calls us for now, if anything (not during a match, nor in mapguessr).
     pub fn lobby_call(&self) -> Option<LobbyCall> {
-        if self.in_match || self.mapguessr {
+        if self.in_match || self.mapguessr || self.last_man.is_some() {
             return None;
         }
         let me = self.me()?;
@@ -356,6 +376,7 @@ pub enum Row {
     NewMode,
     NewPassword,
     NewSlots,
+    LastMan,
     Lobby(usize),
     LogOut,
     /// Joining a locked lobby: its password, then join or not.
@@ -417,6 +438,7 @@ pub struct Menu {
     /// The form shown in place of the login (or the lobbies).
     pub form: Form,
     pub rooms: Vec<online::RoomInfo>,
+    pub featured_last_man: bool,
     /// Whether the server answered the last request (None: not asked yet).
     pub online: Option<Result<(), String>>,
     pub account_request: Option<Receiver<Result<online::Reply, String>>>,
@@ -427,6 +449,8 @@ pub struct Menu {
     /// The lobby to open: mapguessr (or a match), its password, and how many players it takes
     /// (0: the most).
     pub new_guessr: bool,
+    pub new_last_man: bool,
+    pub can_host_last_man: bool,
     pub new_password: String,
     pub new_slots: u32,
     /// A locked lobby being joined, and the password typed for it.
@@ -435,6 +459,18 @@ pub struct Menu {
 }
 
 impl Menu {
+    pub fn step_mode(&mut self, direction: i32) {
+        let modes = if self.can_host_last_man { 3 } else { 2 };
+        let current = if self.new_last_man {
+            2
+        } else {
+            i32::from(self.new_guessr)
+        };
+        let next = (current + direction).rem_euclid(modes);
+        self.new_guessr = next == 1;
+        self.new_last_man = next == 2;
+    }
+
     /// The new lobby's player limit.
     pub fn slots(&self) -> u32 {
         if self.new_slots == 0 {
@@ -497,13 +533,21 @@ impl Menu {
                 rows.extend([Row::JoinPassword, Row::JoinLocked, Row::CancelJoin])
             }
             (true, _) => {
-                rows.extend((0..self.rooms.len()).map(Row::Lobby));
-                rows.extend([
-                    Row::NewMode,
-                    Row::NewPassword,
-                    Row::NewSlots,
-                    Row::HostOnline,
-                ]);
+                if self.featured_last_man {
+                    rows.push(Row::LastMan);
+                }
+                rows.extend(
+                    self.rooms
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, room)| !room.last_man)
+                        .map(|(i, _)| Row::Lobby(i)),
+                );
+                rows.push(Row::NewMode);
+                if !self.new_last_man {
+                    rows.extend([Row::NewPassword, Row::NewSlots]);
+                }
+                rows.push(Row::HostOnline);
                 if self.has_email == Some(false) {
                     rows.push(Row::LinkEmail);
                 }
@@ -707,8 +751,22 @@ pub fn start_online(
     name: String,
     password: Option<String>,
 ) -> Connecting {
+    start_online_with_watch(server, request, name, password, false)
+}
+
+pub(crate) fn start_online_with_watch(
+    server: String,
+    request: online::Request,
+    name: String,
+    password: Option<String>,
+    watch: bool,
+) -> Connecting {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        let last_man = matches!(
+            request,
+            online::Request::CreateLastMan { .. } | online::Request::JoinLastMan { .. }
+        );
         let result = (|| match online::exchange(&server, request)? {
             (
                 online::Reply::Joined {
@@ -721,6 +779,7 @@ pub fn start_online(
                 let client = Client::over(reader, &name, host_token, password)?;
                 let mut s = Session::new(client, None, format!("online: {title}"));
                 s.online_room = Some(room);
+                s.last_man = last_man.then(|| crate::last_man::Session::joining(watch));
                 Ok(s)
             }
             (online::Reply::Error(e), _) => Err(e),
@@ -1005,7 +1064,14 @@ fn padlock(c: &mut Canvas, x: f32, y: f32, size: f32, colour: u32) {
 /// with a password, how full they are) and the account and a new lobby's settings on the
 /// right; joining a locked lobby asks for its password first. The header says whether the
 /// server answers; its address shows only under the pointer.
-pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: bool) {
+pub fn draw_menu(
+    c: &mut Canvas,
+    menu: &Menu,
+    server: &str,
+    status: &str,
+    busy: bool,
+    event: Option<crate::last_man::Featured>,
+) {
     let w = c.width;
     let (state, light) = match &menu.online {
         Some(Ok(())) => (tr!("Online", "オンライン", "Онлайн"), 0x86E05A),
@@ -1036,8 +1102,14 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
     let in_lobbies = menu.account.is_some() && menu.form == Form::Main;
     match (in_lobbies, &menu.joining) {
         (true, Some(room)) => draw_join_prompt(c, menu, room, &rows, cursor),
-        (true, None) => draw_lobbies(c, menu, &rows, cursor),
-        (false, _) => draw_account(c, menu, &rows, cursor),
+        (true, None) => draw_lobbies(c, menu, &rows, cursor, event),
+        (false, _) => draw_account(
+            c,
+            menu,
+            &rows,
+            cursor,
+            event.filter(|_| menu.form == Form::Main),
+        ),
     }
 
     edge_scrims(c, false);
@@ -1088,11 +1160,21 @@ pub fn draw_menu(c: &mut Canvas, menu: &Menu, server: &str, status: &str, busy: 
 }
 
 /// Logged out (or in one of the account's forms): its card, in the middle.
-fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
+fn draw_account(
+    c: &mut Canvas,
+    menu: &Menu,
+    rows: &[Row],
+    cursor: usize,
+    event: Option<crate::last_man::Featured>,
+) {
     let w = c.width;
     let col = (w - 48.0).min(crate::mobile::pick(420.0, 640.0));
     let x = (w - col) / 2.0;
-    let (top, bottom) = (crate::mobile::pick(52.0, 54.0), 432.0);
+    let (mut top, bottom) = (crate::mobile::pick(52.0, 54.0), 432.0);
+    if let Some(event) = event {
+        crate::last_man::draw_featured(c, [x - 14.0, top, col + 28.0], event, None);
+        top += crate::last_man::FEATURED_HEIGHT + 8.0;
+    }
     let (rh, step) = (
         crate::mobile::pick(30.0, 46.0),
         crate::mobile::pick(38.0, 52.0),
@@ -1310,7 +1392,13 @@ fn draw_account(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
 }
 
 /// Logged in: the lobbies (left), the account and a new lobby (right).
-fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
+fn draw_lobbies(
+    c: &mut Canvas,
+    menu: &Menu,
+    rows: &[Row],
+    cursor: usize,
+    event: Option<crate::last_man::Featured>,
+) {
     let w = c.width;
     let phone = crate::mobile::active();
     let (top, bottom) = if phone { (54.0, 454.0) } else { (52.0, 428.0) };
@@ -1326,7 +1414,7 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
     // The lobbies.
     card(c, lx, top, lw, bottom - top);
     card_heading(c, lx + 14.0, top + 12.0, tr!("LOBBIES", "ロビー", "ЛОББИ"));
-    let count = menu.rooms.len();
+    let count = menu.rooms.iter().filter(|room| !room.last_man).count();
     let chip = refresh_chip(c, lx + lw - 14.0, top + crate::mobile::pick(9.0, 6.0));
     c.text_right(
         lx + lw - 14.0 - chip - 8.0,
@@ -1347,7 +1435,15 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         })
         .collect();
     let row_h = crate::mobile::pick(40.0, 62.0);
-    let list_top = top + 32.0;
+    let mut list_top = top + 32.0;
+    if let Some(event) = event {
+        let selection = rows
+            .iter()
+            .position(|&row| row == Row::LastMan)
+            .map(|index| (index, index == cursor));
+        crate::last_man::draw_featured(c, [lx + 8.0, list_top, lw - 16.0], event, selection);
+        list_top += crate::last_man::FEATURED_HEIGHT + 8.0;
+    }
     let shown = ((bottom - list_top - 6.0) / row_h).floor().max(1.0) as usize;
     let first = lobby_rows
         .iter()
@@ -1596,7 +1692,12 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
     let (button_h, button_gap) = (crate::mobile::pick(32.0, 46.0), 7.0);
     let (note_gap, note_h) = (8.0, 7.0);
     let ny = top + account_h + 12.0;
-    let mut new_h = 32.0 + 2.0 * row_step + last_step + button_gap + button_h + pad;
+    let settings_h = if menu.new_last_man {
+        row_step
+    } else {
+        2.0 * row_step + last_step
+    };
+    let mut new_h = 32.0 + settings_h + button_gap + button_h + pad;
     if !phone {
         new_h += note_gap + note_h;
     }
@@ -1613,7 +1714,9 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
         let sel = i == cursor;
         match *r {
             Row::NewMode => {
-                let mode = if menu.new_guessr {
+                let mode = if menu.new_last_man {
+                    "The Last Man"
+                } else if menu.new_guessr {
                     "Mapguessr"
                 } else {
                     tr!("Match", "対戦", "Матч")
@@ -1676,7 +1779,11 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
                     y,
                     fw,
                     button_h,
-                    tr!("OPEN LOBBY", "ロビーを開く", "ОТКРЫТЬ ЛОББИ"),
+                    if menu.new_last_man {
+                        "OPEN EVENT LOBBY"
+                    } else {
+                        tr!("OPEN LOBBY", "ロビーを開く", "ОТКРЫТЬ ЛОББИ")
+                    },
                     RowLook::Primary,
                 );
                 y += button_h + note_gap;
@@ -1684,7 +1791,9 @@ fn draw_lobbies(c: &mut Canvas, menu: &Menu, rows: &[Row], cursor: usize) {
             _ => {}
         }
     }
-    let note = if menu.new_guessr {
+    let note = if menu.new_last_man {
+        "Weekly live event · Saturday 15:00 UTC"
+    } else if menu.new_guessr {
         tr!(
             "Mapguessr: guess the song from a few seconds of it.",
             "マップ当て: 数秒で曲を当てよう。",
@@ -2073,38 +2182,29 @@ const NOT_READY_RED: u32 = 0xE5484D;
 /// How tall the map's picture is across the top of its panel (not on a phone).
 const BANNER_H: f32 = 74.0;
 
-/// `download`: what's happening with the lobby map while it's fetched, and how far along it is.
-pub fn draw_lobby(
+pub(crate) const EVENT_MAP_CARD_HEIGHT: f32 = 112.0;
+
+pub(crate) enum MapCard {
+    Lobby { have_map: bool },
+    Event { notes: Option<u32> },
+}
+
+pub(crate) fn draw_map_card(
     c: &mut Canvas,
     s: &Session,
-    have_map: bool,
-    download: Option<(String, Option<f32>)>,
+    [lx, top, lw, map_h]: [f32; 4],
+    card: MapCard,
+    m: Option<&net::MapInfo>,
+    download: Option<&(String, Option<f32>)>,
     shown: Option<LobbyPreview>,
 ) {
-    let w = c.width;
-    // The map's picture further back, darker still along the top and the bottom edges, so the
-    // header and the buttons don't sit straight on it.
-    let screen_h = c.height;
-    c.rect(0.0, 0.0, w, screen_h, rgba(0x07080d, 0.3));
-    edge_scrims(c, true);
-    let right = format!("{}   ping {:.0} ms", s.label, s.client.rtt_ms);
-    crate::settings::tab_bar(c, 2, &right);
     let phone = crate::mobile::active();
-    let (top, bottom) = if phone { (54.0, 428.0) } else { (52.0, 418.0) };
-    let lx = crate::mobile::pick(24.0, 0.0);
-    let lw = if phone {
-        (w * 0.56).round()
-    } else {
-        ((w - 64.0) * 0.6).max(300.0)
+    let compact = matches!(card, MapCard::Event { .. });
+    let (have_map, notes) = match card {
+        MapCard::Event { notes } => (shown.is_some(), notes),
+        MapCard::Lobby { have_map } => (have_map, None),
     };
-    let rx = lx + lw + crate::mobile::pick(16.0, 10.0);
-    // On a phone the friends' tab keeps its strip of the right edge.
-    let rw = w - crate::mobile::pick(24.0, crate::social::TAB_ROOM) - rx;
-    let host = s.is_host() && !s.in_match;
-
-    // The map.
-    let map_h = if phone { 102.0 } else { 184.0 };
-    let can_preview = s.map.is_some() && have_map;
+    let can_preview = !compact && m.is_some() && have_map;
     let hover = can_preview && s.difficulty_menu.is_none() && c.hovered(lx, top, lw, map_h);
     c.round_rect(
         [lx, top],
@@ -2120,7 +2220,7 @@ pub fn draw_lobby(
     let (ix, iw) = (lx + 14.0, lw - 28.0);
     let picture = shown
         .as_ref()
-        .filter(|_| !phone)
+        .filter(|_| !phone || compact)
         .and_then(|p| crate::preview::background_path(p.entry));
     if let Some(path) = &picture {
         let rect = [lx + 1.0, top + 1.0, lw - 2.0, BANNER_H + 24.0];
@@ -2134,21 +2234,19 @@ pub fn draw_lobby(
         c.shade_eased_fade_down(at, size, 7.0, deep(0.6), deep(0.0), 0.45);
     }
     // On a desktop the title sits on the bottom of the picture.
-    let t0 = if phone { top } else { top + BANNER_H - 50.0 };
-    let freestyle_choices = s
-        .map
-        .as_ref()
-        .filter(|m| m.freestyle)
-        .and(shown.as_ref())
-        .map(|p| p.difficulties.clone())
-        .unwrap_or_default();
-    let freestyle_playing = shown.as_ref().map(|p| p.playing);
-    match &s.map {
+    let t0 = if phone || compact {
+        top
+    } else {
+        top + BANNER_H - 50.0
+    };
+    match m {
         Some(m) => {
-            let own = shown.as_ref().and_then(|p| p.own.clone());
-            let choices = &freestyle_choices;
-            let playing = freestyle_playing;
-            let stats = match &own {
+            let own = shown.as_ref().and_then(|p| p.own.as_ref());
+            let choices = shown
+                .as_ref()
+                .map_or(&[][..], |p| p.difficulties.as_slice());
+            let playing = shown.as_ref().map(|p| p.playing);
+            let stats = match own {
                 Some((_, st)) => st.as_deref(),
                 None => m.stats.as_deref(),
             };
@@ -2205,23 +2303,35 @@ pub fn draw_lobby(
             }
             // At the match rate.
             let rate = m.rate.max(0.01) as f32;
+            let [length, bpm, od, speed] = if compact {
+                [tr!("LENGTH"), tr!("BPM"), tr!("OD"), tr!("RATE")]
+            } else {
+                ["LENGTH", "BPM", "OD", "RATE"]
+            };
             let mut line: Vec<(&str, String)> = Vec::new();
             if let Some(st) = stats {
                 if st.length_ms >= 0.0 {
                     let secs = (st.length_ms / rate / 1000.0).round() as u32;
-                    line.push(("LENGTH", format!("{}:{:02}", secs / 60, secs % 60)));
+                    line.push((length, format!("{}:{:02}", secs / 60, secs % 60)));
                 }
                 if st.bpm > 0.0 {
-                    line.push(("BPM", format!("{:.0}", st.bpm * rate)));
+                    line.push((bpm, format!("{:.0}", st.bpm * rate)));
                 }
-                line.push((
-                    "OD",
-                    format!("{:.1}", crate::beatmap::od_at_rate(st.od as f64, m.rate)),
-                ));
-                line.push(("HP", format!("{:.1}", st.hp)));
+                if !compact || st.od >= 0.0 {
+                    line.push((
+                        od,
+                        format!("{:.1}", crate::beatmap::od_at_rate(st.od as f64, m.rate)),
+                    ));
+                }
+                if !compact {
+                    line.push(("HP", format!("{:.1}", st.hp)));
+                }
             }
-            if (m.rate - 1.0).abs() > 1e-6 {
-                line.push(("RATE", format!("{:.2}x", m.rate)));
+            if compact || (m.rate - 1.0).abs() > 1e-6 {
+                line.push((speed, format!("{:.2}x", m.rate)));
+            }
+            if compact && let Some(notes) = notes {
+                line.push((tr!("NOTES"), notes.to_string()));
             }
             let mut sx = ix;
             for (name, value) in &line {
@@ -2237,10 +2347,22 @@ pub fn draw_lobby(
             // The match's mods and where it starts, after the numbers (who picks the mods is in
             // the room's settings).
             let played = Mods::from_list(&m.mods);
-            if played.iter().next().is_some() && sx < ix + iw {
+            if compact {
+                if played.iter().next().is_some() {
+                    mod_badges(c, ix, t0 + 73.0, played, iw);
+                } else {
+                    c.text(
+                        ix,
+                        t0 + 75.0,
+                        6.5,
+                        rgba(crate::style::ink::SECONDARY, 1.0),
+                        tr!("No mods"),
+                    );
+                }
+            } else if played.iter().next().is_some() && sx < ix + iw {
                 sx += mod_badges(c, sx, t0 + 56.5, played, ix + iw - sx) + 10.0;
             }
-            if let Some(t) = m.from {
+            if !compact && let Some(t) = m.from {
                 let (min, sec) = ((t / 1000.0) as u64 / 60, (t / 1000.0) as u64 % 60);
                 let from = tr!("from {min}:{sec:02}", "{min}:{sec:02}から", "с {min}:{sec:02}"; [] [min, sec]);
                 c.text(
@@ -2252,8 +2374,12 @@ pub fn draw_lobby(
                 );
             }
             // How it is for us: being fetched, about to change, missing, or there to preview.
-            let (note, colour) = match (&download, have_map) {
+            let (note, colour) = match (download, have_map) {
                 (Some((d, _)), _) => (d.clone(), 0xFFD34D),
+                (None, false) if s.last_man.is_some() => {
+                    (tr!("Download map  (D)").into(), 0xFF4B4B)
+                }
+                (None, true) if s.last_man.is_some() => (String::new(), 0x6f6f86),
                 _ if s.host_picking() && !s.is_host() => (
                     tr!(
                         "the host is picking another map...",
@@ -2282,16 +2408,16 @@ pub fn draw_lobby(
                     0x6f6f86,
                 ),
             };
-            if phone {
+            if phone || compact {
                 c.text(
                     ix,
-                    top + 87.0,
+                    top + if compact { 91.0 } else { 87.0 },
                     7.0,
                     rgba(colour, 1.0),
                     &Canvas::fit(7.0, iw, &note),
                 );
-                if let Some((_, done)) = &download {
-                    draw_fetch_bar(c, ix, top + 95.0, iw, *done);
+                if let Some((_, done)) = download {
+                    draw_fetch_bar(c, ix, top + if compact { 103.0 } else { 95.0 }, iw, *done);
                 }
             } else {
                 // The timeline writes its time and peak under the graph: room is left for them.
@@ -2322,7 +2448,7 @@ pub fn draw_lobby(
                         rgba(colour, 1.0),
                         &Canvas::fit(7.0, iw - 16.0, &note),
                     );
-                    if let Some((_, done)) = &download {
+                    if let Some((_, done)) = download {
                         draw_fetch_bar(c, ix + 8.0, lane[1] + 26.0, iw - 16.0, *done);
                     }
                 }
@@ -2365,6 +2491,54 @@ pub fn draw_lobby(
             );
         }
     }
+}
+
+/// `download`: what's happening with the lobby map while it's fetched, and how far along it is.
+pub fn draw_lobby(
+    c: &mut Canvas,
+    s: &Session,
+    have_map: bool,
+    download: Option<(String, Option<f32>)>,
+    shown: Option<LobbyPreview>,
+) {
+    let w = c.width;
+    // The map's picture further back, darker still along the top and the bottom edges, so the
+    // header and the buttons don't sit straight on it.
+    let screen_h = c.height;
+    c.rect(0.0, 0.0, w, screen_h, rgba(0x07080d, 0.3));
+    edge_scrims(c, true);
+    let right = format!("{}   ping {:.0} ms", s.label, s.client.rtt_ms);
+    crate::settings::tab_bar(c, 2, &right);
+    let phone = crate::mobile::active();
+    let (top, bottom) = if phone { (54.0, 428.0) } else { (52.0, 418.0) };
+    let lx = crate::mobile::pick(24.0, 0.0);
+    let lw = if phone {
+        (w * 0.56).round()
+    } else {
+        ((w - 64.0) * 0.6).max(300.0)
+    };
+    let rx = lx + lw + crate::mobile::pick(16.0, 10.0);
+    // On a phone the friends' tab keeps its strip of the right edge.
+    let rw = w - crate::mobile::pick(24.0, crate::social::TAB_ROOM) - rx;
+    let host = s.is_host() && !s.in_match;
+
+    // The map.
+    let map_h = if phone { 102.0 } else { 184.0 };
+    let (ix, iw) = (lx + 14.0, lw - 28.0);
+    let difficulty_menu = s
+        .difficulty_menu
+        .zip(shown.as_ref())
+        .filter(|(_, preview)| preview.difficulties.len() > 1)
+        .map(|(menu, preview)| (menu, preview.difficulties.clone(), preview.playing));
+    draw_map_card(
+        c,
+        s,
+        [lx, top, lw, map_h],
+        MapCard::Lobby { have_map },
+        s.map.as_ref(),
+        download.as_ref(),
+        shown,
+    );
 
     // The players, in two columns.
     let py = top + map_h + 8.0;
@@ -2696,108 +2870,8 @@ pub fn draw_lobby(
         }
     }
 
-    // The chat.
     let cy = top + room_h + 8.0;
-    let ch = bottom - cy;
-    if ch > crate::mobile::pick(44.0, 70.0) {
-        c.round_rect(
-            [rx, cy],
-            [rw, ch],
-            8.0,
-            rgba(PANEL_FILL, PANEL_ALPHA),
-            PANEL_EDGE,
-            1.0,
-        );
-        c.text(
-            rx + 14.0,
-            cy + 11.0,
-            HEADER_SIZE,
-            HEADER_INK,
-            tr!("CHAT", "チャット", "ЧАТ"),
-        );
-        // The line to write on, along the bottom of the box.
-        let (ix, iw, ih) = (rx + 8.0, rw - 16.0, crate::mobile::pick(16.0, 36.0));
-        let text_y = (ih - 7.0) / 2.0;
-        let iy = cy + ch - ih - 6.0;
-        let focused = s.chat_input.is_some();
-        let hover = c.hovered(ix, iy, iw, ih);
-        let edge = if focused {
-            rgba(crate::render::accent(), 1.0)
-        } else if hover {
-            rgba(0x6a6a88, 1.0)
-        } else {
-            [1.0, 1.0, 1.0, 0.08]
-        };
-        c.round_rect([ix, iy], [iw, ih], 4.0, [1.0, 1.0, 1.0, 0.05], edge, 1.0);
-        match &s.chat_input {
-            Some(typed) => {
-                c.input(
-                    crate::text_input::Field::LobbyChat,
-                    [ix + 8.0, iy + text_y, iw - 16.0, 9.0],
-                    7.0,
-                    typed,
-                    "",
-                    rgba(0xffffff, 1.0),
-                    false,
-                    true,
-                );
-            }
-            None if phone => {
-                let tap = tr!("Tap to write", "タップで書く", "Написать");
-                c.text(ix + 8.0, iy + text_y, 7.0, rgba(0x6f6f86, 1.0), tap);
-            }
-            None => {
-                let kw = keycap(c, ix + 6.0, iy + ih / 2.0, "T", false);
-                c.text(
-                    ix + 12.0 + kw,
-                    iy + text_y,
-                    7.0,
-                    rgba(0x6f6f86, 1.0),
-                    tr!(
-                        "Write a message...",
-                        "メッセージを書く...",
-                        "Написать сообщение..."
-                    ),
-                );
-            }
-        }
-        c.hit(ix, iy, iw, ih, Hit::LobbyChat);
-        let line_h = crate::mobile::pick(11.0, 18.0);
-        let lines = ((ch - 30.0 - ih - 6.0) / line_h).max(0.0) as usize;
-        let (x0, room, colour) = (rx + 14.0, rw - 28.0, rgba(0xdedeea, 1.0));
-        if s.chat.is_empty() && lines > 0 {
-            c.text_centered(
-                rx + rw / 2.0,
-                cy + 26.0 + (lines as f32 * line_h) / 2.0 - 4.0,
-                7.0,
-                rgba(0x55556a, 1.0),
-                tr!(
-                    "no messages yet",
-                    "まだメッセージはありません",
-                    "сообщений пока нет"
-                ),
-            );
-        }
-        let rows = chat_rows(&s.chat, lines, room, |name| {
-            crate::social::styled_name_width(name, CHAT_SIZE).min(room * 0.6)
-        });
-        for (k, row) in rows.iter().enumerate() {
-            let ly = cy + 26.0 + k as f32 * line_h;
-            match row {
-                // The name as chat shows it everywhere (tags and shimmer), then what they said.
-                ChatRow::First { from, said } => {
-                    let from = &s.chat[*from].0;
-                    let name = rgba(0x8fc8ff, 1.0);
-                    let nw =
-                        crate::social::styled_name(c, x0, ly, CHAT_SIZE, from, name, room * 0.6);
-                    c.text(x0 + nw, ly, CHAT_SIZE, colour, said);
-                }
-                ChatRow::More(said) => {
-                    c.text(x0 + CHAT_INDENT, ly, CHAT_SIZE, colour, said);
-                }
-            }
-        }
-    }
+    draw_room_chat(c, s, [rx, cy, rw, bottom - cy]);
 
     // What can be done, under it all.
     let ready = s.players.iter().filter(|p| p.ready && p.has_map).count();
@@ -2969,18 +3043,120 @@ pub fn draw_lobby(
             );
         }
     }
-    if let Some(menu) = s.difficulty_menu
-        && freestyle_choices.len() > 1
-    {
+    if let Some((menu, choices, playing)) = difficulty_menu {
+        let t0 = if phone { top } else { top + BANNER_H - 50.0 };
         draw_difficulty_menu(
             c,
             [ix, t0 + 39.5, iw],
             bottom,
             phone,
-            &freestyle_choices,
-            freestyle_playing,
+            &choices,
+            Some(playing),
             menu,
         );
+    }
+}
+
+pub(crate) fn draw_room_chat(c: &mut Canvas, s: &Session, [rx, cy, rw, ch]: [f32; 4]) {
+    let phone = crate::mobile::active();
+    if ch > crate::mobile::pick(44.0, 70.0) {
+        c.round_rect(
+            [rx, cy],
+            [rw, ch],
+            8.0,
+            rgba(PANEL_FILL, PANEL_ALPHA),
+            PANEL_EDGE,
+            1.0,
+        );
+        c.text(
+            rx + 14.0,
+            cy + 11.0,
+            HEADER_SIZE,
+            HEADER_INK,
+            tr!("CHAT", "チャット", "ЧАТ"),
+        );
+        // The line to write on, along the bottom of the box.
+        let (ix, iw, ih) = (rx + 8.0, rw - 16.0, crate::mobile::pick(16.0, 36.0));
+        let text_y = (ih - 7.0) / 2.0;
+        let iy = cy + ch - ih - 6.0;
+        let focused = s.chat_input.is_some();
+        let hover = c.hovered(ix, iy, iw, ih);
+        let edge = if focused {
+            rgba(crate::render::accent(), 1.0)
+        } else if hover {
+            rgba(0x6a6a88, 1.0)
+        } else {
+            [1.0, 1.0, 1.0, 0.08]
+        };
+        c.round_rect([ix, iy], [iw, ih], 4.0, [1.0, 1.0, 1.0, 0.05], edge, 1.0);
+        match &s.chat_input {
+            Some(typed) => {
+                c.input(
+                    crate::text_input::Field::LobbyChat,
+                    [ix + 8.0, iy + text_y, iw - 16.0, 9.0],
+                    7.0,
+                    typed,
+                    "",
+                    rgba(0xffffff, 1.0),
+                    false,
+                    true,
+                );
+            }
+            None if phone => {
+                let tap = tr!("Tap to write", "タップで書く", "Написать");
+                c.text(ix + 8.0, iy + text_y, 7.0, rgba(0x6f6f86, 1.0), tap);
+            }
+            None => {
+                let kw = keycap(c, ix + 6.0, iy + ih / 2.0, "T", false);
+                c.text(
+                    ix + 12.0 + kw,
+                    iy + text_y,
+                    7.0,
+                    rgba(0x6f6f86, 1.0),
+                    tr!(
+                        "Write a message...",
+                        "メッセージを書く...",
+                        "Написать сообщение..."
+                    ),
+                );
+            }
+        }
+        c.hit(ix, iy, iw, ih, Hit::LobbyChat);
+        let line_h = crate::mobile::pick(11.0, 18.0);
+        let lines = ((ch - 30.0 - ih - 6.0) / line_h).max(0.0) as usize;
+        let (x0, room, colour) = (rx + 14.0, rw - 28.0, rgba(0xdedeea, 1.0));
+        if s.chat.is_empty() && lines > 0 {
+            c.text_centered(
+                rx + rw / 2.0,
+                cy + 26.0 + (lines as f32 * line_h) / 2.0 - 4.0,
+                7.0,
+                rgba(0x55556a, 1.0),
+                tr!(
+                    "no messages yet",
+                    "まだメッセージはありません",
+                    "сообщений пока нет"
+                ),
+            );
+        }
+        let rows = chat_rows(&s.chat, lines, room, |name| {
+            crate::social::styled_name_width(name, CHAT_SIZE).min(room * 0.6)
+        });
+        for (k, row) in rows.iter().enumerate() {
+            let ly = cy + 26.0 + k as f32 * line_h;
+            match row {
+                // The name as chat shows it everywhere (tags and shimmer), then what they said.
+                ChatRow::First { from, said } => {
+                    let from = &s.chat[*from].0;
+                    let name = rgba(0x8fc8ff, 1.0);
+                    let nw =
+                        crate::social::styled_name(c, x0, ly, CHAT_SIZE, from, name, room * 0.6);
+                    c.text(x0 + nw, ly, CHAT_SIZE, colour, said);
+                }
+                ChatRow::More(said) => {
+                    c.text(x0 + CHAT_INDENT, ly, CHAT_SIZE, colour, said);
+                }
+            }
+        }
     }
 }
 
@@ -3725,6 +3901,9 @@ pub fn draw_waiting(
     };
     let size = if start.is_some() { 48.0 } else { 16.0 };
     c.text_centered(w / 2.0, 180.0, size, rgba(0xffffff, 1.0), &big);
+    if s.last_man.is_some() {
+        return;
+    }
     for (i, p) in s
         .players
         .iter()
@@ -3745,9 +3924,15 @@ pub fn draw_waiting(
 
 /// Live standings drawn over the playfield.
 /// During the intro: how many players have asked to skip it (it's skipped once all of them
-/// have), or that Space asks.
+/// have, in The Last Man once more than half), or that Space asks.
 pub fn draw_skip_votes(c: &mut Canvas, s: &Session) {
     let text = match (s.skip_asked, s.skip_votes) {
+        (_, Some((votes, of))) if s.last_man.is_some() => {
+            tr!("SKIP {votes}/{of}  more than half skips it"; votes, of)
+        }
+        (false, None) if s.last_man.is_some() => {
+            tr!("Space: vote to skip (more than half must)").to_string()
+        }
         (_, Some((votes, of))) => tr!(
             "SKIP {votes}/{of}  waiting for everyone",
             "スキップ {votes}/{of}  全員待ち",

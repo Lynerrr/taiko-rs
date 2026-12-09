@@ -62,6 +62,8 @@ pub enum Sfx {
     LobbyCall,
     /// The lobby's match is starting.
     MatchStart,
+    LastManTick,
+    LastManGo,
 }
 
 impl Sfx {
@@ -92,7 +94,7 @@ impl From<crate::game::Sound> for Sfx {
 }
 
 /// One sound per `Sfx`.
-pub type Sounds = [Arc<[f32]>; 14];
+pub type Sounds = [Arc<[f32]>; Sfx::LastManGo as usize + 1];
 
 pub(crate) enum Cmd {
     /// `base`: the song frame the track's first sample belongs at (a partial decode).
@@ -2711,6 +2713,8 @@ pub fn hitsound_set(rate: u32, custom: Custom) -> Sounds {
             ura,
             bells(rate, &LOBBY_CALL, 0.7),
             bells(rate, &MATCH_START, 0.9),
+            countdown_tick(rate),
+            bells(rate, &[(0.0, 1568.0), (0.0, 2349.0)], 0.58),
         ]
         .map(Arc::from);
         let value = Arc::new(Builtin {
@@ -2784,6 +2788,16 @@ fn chime(rate: u32) -> Vec<f32> {
 const LOBBY_CALL: [(f32, f32); 3] = [(0.0, 1046.5), (0.08, 1318.5), (0.16, 1568.0)];
 /// A match starting: a low G, then the C an octave and a half up.
 const MATCH_START: [(f32, f32); 2] = [(0.0, 784.0), (0.14, 2093.0)];
+
+fn countdown_tick(rate: u32) -> Vec<f32> {
+    const LOUDNESS: f32 = 1.8;
+    let mut tone = bells(rate, &[(0.0, 988.0)], 0.08);
+    let length = tone.len() as f32;
+    for (index, sample) in tone.iter_mut().enumerate() {
+        *sample *= LOUDNESS * (1.0 - index as f32 / length).powi(3);
+    }
+    tone
+}
 
 /// Soft bell notes, each (start in seconds, frequency in Hz), over `len` seconds.
 fn bells(rate: u32, notes: &[(f32, f32)], len: f32) -> Vec<f32> {
