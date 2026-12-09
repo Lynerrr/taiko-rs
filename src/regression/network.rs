@@ -6166,6 +6166,73 @@ fn the_last_man_waiting_card_has_falling_notes_behind_it_and_a_moving_disc_in_si
 }
 
 #[test]
+fn last_man_waiting_chat_shares_the_room_and_stays_beside_the_card() {
+    let songs = Songs::new("last-man-wait-chat", &[maps::basics()]);
+    let mut s = state_with(harness::config(), songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    let mut standings = last_man_snapshot(false);
+    standings.load_left_ms = Some(32_000);
+    room.send(&ServerMsg::LastManState(standings));
+    room.send(&ServerMsg::Chat {
+        from: "Maeko".into(),
+        text: "still downloading".into(),
+    });
+    assert!(wait_for(&mut s, &mut now, |s| s
+        .mp
+        .as_ref()
+        .unwrap()
+        .chat_unread
+        == 1));
+    let closed = frame(&mut s, now);
+    assert!(shows(&closed, "CHAT  1") && !shows(&closed, "still downloading"));
+
+    press(&mut s, KeyCode::KeyT, now);
+    for width in crate::layout_tests::WIDTHS.into_iter().chain([360.0]) {
+        let c = frame_on(&mut s, now, width);
+        assert!(
+            shows(&c, "still") && shows(&c, "downloading") && shows(&c, "left to load the map"),
+            "{width}: {}",
+            screen(&c, &[])
+        );
+        let panel = s
+            .hits
+            .iter()
+            .find(|h| h.hit == hit::Hit::EventChatPanel)
+            .unwrap()
+            .rect;
+        let intro = c
+            .shapes
+            .iter()
+            .find(|shape| {
+                shape.fill == rgba(style::PANEL, 0.95)
+                    && shape.center[1] > 230.0
+                    && shape.half[1] > 80.0
+            })
+            .unwrap();
+        assert!(panel[0] > intro.center[0] + intro.half[0] && panel[0] + panel[2] < width);
+    }
+    assert_eq!(s.mp.as_ref().unwrap().chat_unread, 0);
+    type_text(&mut s, "take your time", now);
+    press(&mut s, KeyCode::Tab, now);
+    press(&mut s, KeyCode::Enter, now);
+    assert!(pump(&mut s, &mut now, &room, |msg| matches!(
+        msg, ClientMsg::Chat(text) if text == "take your time"
+    )));
+    assert_eq!(scene_name(&s), "MpWait");
+
+    press(&mut s, KeyCode::Escape, now);
+    assert!(!shows(&frame(&mut s, now), "still downloading"));
+    assert_eq!(scene_name(&s), "MpWait");
+    click_drawn(&mut s, hit::Hit::EventChatToggle);
+    type_text(&mut s, "draft", now);
+    start_prepared_last_man(&mut s, &mut now, &room);
+    assert!(s.mp.as_ref().unwrap().chat_input.is_none());
+}
+
+#[test]
 fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
     for lead in [5_u32, 3] {
         let songs = Songs::new("last-man-countdown", &[maps::basics()]);

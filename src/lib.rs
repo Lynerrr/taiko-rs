@@ -1223,6 +1223,10 @@ impl State {
         self.scene
             .screen_as::<Spectate>()
             .is_some_and(|watch| watch.chat.open)
+            || self
+                .scene
+                .screen_as::<MpWait>()
+                .is_some_and(|wait| wait.chat.open)
     }
 
     /// Scenes that use the gameplay present mode; everything else is a menu.
@@ -16967,10 +16971,18 @@ impl State {
             Hit::LobbyChat => self.focus_lobby_chat(),
             Hit::EventChatPanel => {}
             Hit::EventChatToggle => {
-                if let (Some(watch), Some(room)) =
-                    (self.scene.screen_mut::<Spectate>(), &mut self.mp)
-                {
-                    watch.chat.toggle(room);
+                let chat = if self.scene.screen_is::<Spectate>() {
+                    self.scene
+                        .screen_mut::<Spectate>()
+                        .map(|watch| &mut watch.chat)
+                } else {
+                    self.scene
+                        .screen_mut::<MpWait>()
+                        .filter(|wait| wait.event_round().is_some())
+                        .map(|wait| &mut wait.chat)
+                };
+                if let (Some(chat), Some(room)) = (chat, &mut self.mp) {
+                    chat.toggle(room);
                 }
             }
             Hit::SkipIntro => {

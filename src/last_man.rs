@@ -1287,7 +1287,9 @@ impl State {
     pub(crate) fn last_man_stop(&mut self, round: u8) {
         use crate::screens::{last_man_results::Finale, spectate::Spectate};
 
-        let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) else {
+        let chat_open = self.event_chat_open();
+        let Some(room) = &mut self.mp else { return };
+        let Some(event) = &mut room.last_man else {
             return;
         };
         let playing = event.playing == Some(round);
@@ -1301,6 +1303,9 @@ impl State {
             .screen_mut::<Spectate>()
             .filter(|_| event.snapshot.round <= round);
         let watching = spectate.is_some();
+        if chat_open && (watching || playing) {
+            room.chat_input = None;
+        }
         let frozen = if playing && in_play {
             self.play.take()
         } else {

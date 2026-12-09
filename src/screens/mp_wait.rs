@@ -1,6 +1,7 @@
 //! Waiting for a multiplayer match to start: the room's map loads, the server is told it
 //! did, and at the start time the server set the match begins (`screens::mp_play`).
 
+use super::event_chat::EventChat;
 use super::screen::{Frame, Key, Screen};
 use crate::*;
 
@@ -20,6 +21,7 @@ pub(crate) struct MpWait {
     defense: bool,
     event: Option<(u8, taiko_proto::last_man::RoundRules)>,
     waiting_visuals: Option<last_man::WaitingVisuals>,
+    pub(crate) chat: EventChat,
 }
 
 impl MpWait {
@@ -41,6 +43,7 @@ impl MpWait {
             defense,
             event,
             waiting_visuals: event.map(|_| last_man::WaitingVisuals::default()),
+            chat: EventChat::default(),
         }))
     }
 
@@ -97,6 +100,9 @@ impl Screen for MpWait {
     }
 
     fn key(&mut self, state: &mut State, key: Key) {
+        if self.event.is_some() && self.chat.key(state, key) {
+            return;
+        }
         let Key {
             code,
             repeat,
@@ -252,8 +258,14 @@ impl Screen for MpWait {
                 defense_match,
             ));
         }
-        let width = (canvas.width - 48.0).clamp(280.0, 420.0);
-        let map_area = [(canvas.width - width) / 2.0, 50.0, width];
+        let chat_width = (canvas.width * 0.35).clamp(106.0, 260.0);
+        let mut width = (canvas.width - 48.0).clamp(280.0, 420.0);
+        let mut left = (canvas.width - width) / 2.0;
+        if self.chat.open {
+            width = width.min(canvas.width - chat_width - 34.0);
+            left = ((canvas.width - width) / 2.0).min(canvas.width - width - chat_width - 22.0);
+        }
+        let map_area = [left, 50.0, width];
         if let Some(visuals) = &mut self.waiting_visuals {
             visuals.update(state, frame.now, canvas.dt_ms);
         }
@@ -279,6 +291,21 @@ impl Screen for MpWait {
 
         if self.event.is_some() {
             state.draw_last_man_map(canvas, map_area, Some(self));
+            if let Some(room) = &mut state.mp {
+                if next.is_some() {
+                    if self.chat.open {
+                        self.chat.toggle(room);
+                    }
+                } else {
+                    let chat_left = if self.chat.open {
+                        left + width + 10.0
+                    } else {
+                        left + width - 72.0
+                    };
+                    self.chat
+                        .draw(canvas, room, [chat_left, 28.0, chat_width, 144.0]);
+                }
+            }
         }
         next
     }
