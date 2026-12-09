@@ -7128,9 +7128,19 @@ fn a_late_last_man_spectator_finds_the_players_past_a_skipped_intro() {
     let time = s.scene.screen_as::<Spectate>().unwrap().view.games[0]
         .1
         .time();
-    let players_at = 28_000.0 + 15_000.0 - screens::spectate::SPECTATE_DELAY.as_secs_f64() * 1000.0;
+    // The harness clock runs ahead of the wall clock: measure the time since the skip on it. A
+    // game without audio still keeps some wall-clock time, hence the loose bound; ignoring the
+    // skip is off by the whole intro (15 s here).
+    let skipped =
+        s.mp.as_ref()
+            .unwrap()
+            .client
+            .local_instant(clock - 15_000.0);
+    let since_skip = now.duration_since(skipped).as_secs_f64() * 1000.0;
+    let delay = screens::spectate::SPECTATE_DELAY.as_secs_f64() * 1000.0;
+    let players_at = 28_000.0 + since_skip - delay;
     assert!(
-        (time - players_at).abs() < 500.0,
+        (time - players_at).abs() < 1000.0,
         "watching at {time} ms, the players were at {players_at} ms"
     );
 }
