@@ -6108,6 +6108,64 @@ fn the_last_man_previews_round_one_then_shows_the_next_chart_and_its_download() 
 }
 
 #[test]
+fn the_last_man_waiting_card_has_falling_notes_behind_it_and_a_moving_disc_in_silence() {
+    let songs = Songs::new("last-man-waiting-visuals", &[maps::basics()]);
+    let mut config = harness::config();
+    config.animations = true;
+    let mut s = state_with(config, songs.entries());
+    let mut now = Instant::now();
+    ready(&mut s, &mut now);
+    let room = FakeRoom::new();
+    prepare_last_man(&mut s, &mut now, &room, last_man_rules(10_000), None);
+    now += Duration::from_secs(1);
+    let canvas = frame(&mut s, now);
+    let notes = |c: &Canvas| {
+        c.shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| {
+                [rgba(crate::game::DON, 0.13), rgba(crate::game::KAT, 0.13)].contains(&shape.fill)
+            })
+            .map(|(i, shape)| (i, shape.center))
+            .collect::<Vec<_>>()
+    };
+    let falling = notes(&canvas);
+    let card = canvas
+        .shapes
+        .iter()
+        .position(|shape| shape.fill == rgba(style::PANEL, 0.95) && shape.half == [210.0, 100.0])
+        .unwrap();
+    assert!(!falling.is_empty() && falling.iter().all(|(index, _)| *index < card));
+    assert_eq!(falling, notes(&frame(&mut s, now)));
+    let later = frame(&mut s, now + Duration::from_millis(350));
+    let moved = notes(&later);
+    assert_eq!(falling.len(), moved.len());
+    assert!(
+        falling
+            .iter()
+            .zip(moved)
+            .all(|((_, [x, y]), (_, [x2, y2]))| {
+                (*x - x2).abs() < 0.01 && (y2 > *y || *y > 480.0)
+            })
+    );
+    let disc = |c: &Canvas| {
+        c.shapes
+            .iter()
+            .filter(|shape| shape.fill == rgba(0x34344a, 0.86))
+            .map(|shape| shape.center)
+            .collect::<Vec<_>>()
+    };
+    let silent = disc(&canvas);
+    assert!(!silent.is_empty());
+    assert!(
+        silent
+            .iter()
+            .all(|[x, y]| (*x - canvas.width / 2.0).abs() < 22.0 && (234.0..276.0).contains(y))
+    );
+    assert_ne!(silent, disc(&later));
+}
+
+#[test]
 fn the_last_man_cues_the_server_countdown_once_for_both_start_leads() {
     for lead in [5_u32, 3] {
         let songs = Songs::new("last-man-countdown", &[maps::basics()]);

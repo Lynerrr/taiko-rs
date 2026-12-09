@@ -2168,27 +2168,94 @@ fn draw_minimap_strip<'a>(
 
 /// Round intro / waiting screen before a Last Man round begins.
 /// `rules`: the local player's rules for the round, from the room's prepare.
+#[derive(Default)]
+pub(crate) struct WaitingVisuals {
+    spectrum: crate::player::Spectrum,
+    since: Option<Instant>,
+    elapsed: f32,
+}
+
+impl WaitingVisuals {
+    pub(crate) fn update(&mut self, state: &State, now: Instant, dt_ms: f32) {
+        let since = *self.since.get_or_insert(now);
+        let animate = render::animations();
+        self.elapsed = if animate {
+            now.saturating_duration_since(since).as_secs_f32()
+        } else {
+            0.0
+        };
+        let engine = state.audio.as_ref();
+        let sounding = animate
+            && !state.music_paused
+            && state
+                .preview
+                .sounding(engine, now, &mut self.spectrum.samples);
+        self.spectrum
+            .update(dt_ms, sounding, engine.map_or(48_000, |a| a.rate));
+    }
+
+    fn draw_notes(&self, c: &mut Canvas) {
+        const NOTES: u32 = 13;
+        let start = c.shapes.len();
+        let span = render::VIRTUAL_HEIGHT + 64.0;
+        for i in 0..NOTES {
+            let x = c.width * (i as f32 + 0.5) / NOTES as f32;
+            let r = 9.0 + (i * 11 % 8) as f32 * 1.9;
+            let speed = 11.0 + (i * 7 % 13) as f32;
+            let offset = (i * 7 % NOTES) as f32 * span / NOTES as f32;
+            let y = (offset + self.elapsed * speed).rem_euclid(span) - 32.0;
+            crate::menu::draw_drum_note(c, i % 2 == 0, [x, y], r, 0.13);
+        }
+        c.clip_since(start, 0.0, 0.0, c.width, render::VIRTUAL_HEIGHT);
+    }
+
+    fn draw_spectrum(&self, c: &mut Canvas, [x, y]: [f32; 2]) {
+        let bass = self.spectrum.bands()[..3].iter().sum::<f32>() / 3.0;
+        let radius = 19.0 + 2.6 * bass + 0.8 * (self.elapsed * 1.8).sin();
+        let start = c.shapes.len();
+        let scale = 0.31;
+        self.spectrum.draw_rays(c, x, y, radius / scale, 0.82);
+        c.transform_since(start, [x, y], scale, 0.0, 0.0);
+        crate::player::draw_disc_sized(c, x, y, radius, self.elapsed * 0.72, false, 0.86);
+    }
+}
+
+pub(crate) struct WaitingCard<'a> {
+    pub(crate) map_area: [f32; 3],
+    pub(crate) rules: Option<&'a RoundRules>,
+    pub(crate) start: Option<Instant>,
+    pub(crate) loaded: bool,
+    pub(crate) now: Instant,
+}
+
 pub(crate) fn draw_waiting(
     c: &mut Canvas,
     room: &multiplayer::Session,
     event: &Session,
-    rules: Option<&RoundRules>,
-    start: Option<Instant>,
-    loaded: bool,
-    now: Instant,
+    visual: Option<&WaitingVisuals>,
+    card: WaitingCard<'_>,
 ) {
+    let WaitingCard {
+        map_area: [card_x, map_y, card_w],
+        rules,
+        start,
+        loaded,
+        now,
+    } = card;
     let snapshot = &event.snapshot;
     let (alive, total) = alive_count(snapshot);
-    let card_w = (c.width - 48.0).clamp(280.0, 420.0);
     let grace_ms = rules.map_or(0, |rules| rules.grace_ms);
     let cut = (snapshot.cut && !snapshot.duel)
         .then(|| tr!("Cut: the table's bottom loses a life · play clean to climb").to_string());
     let extra_lines = usize::from(grace_ms > 0) + usize::from(cut.is_some());
     let card_h = 200.0 + 14.0 * extra_lines as f32;
-    let card_x = (c.width - card_w) / 2.0;
-    let card_y = 50.0 + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
+    let card_y = map_y + multiplayer::EVENT_MAP_CARD_HEIGHT + 10.0;
     let tip_y = card_y + card_h - 13.0 - 11.0 * extra_lines.max(1) as f32;
+    let center = card_x + card_w / 2.0;
 
+    if let Some(visual) = visual {
+        visual.draw_notes(c);
+    }
     style::panel(c, card_x, card_y, card_w, card_h);
 
     // Top badges row: round, rate, twist, alive count.
@@ -2233,6 +2300,11 @@ pub(crate) fn draw_waiting(
 
     style::rule(c, card_x + 14.0, card_y + 38.0, card_w - 28.0);
 
+    let disc_y = card_y + 83.0;
+    if let Some(visual) = visual {
+        visual.draw_spectrum(c, [center, disc_y]);
+    }
+
     // Countdown or loading status.
     let start = start.filter(|&at| at > now);
     let (big, size, col, split) = match start {
@@ -2245,7 +2317,7 @@ pub(crate) fn draw_waiting(
             } else {
                 0.0
             };
-            (format!("{secs}"), 46.0 + pop * 2.0, OPEN_COLOUR, pop * 1.2)
+            (format!("{secs}"), 32.0 + pop * 2.0, OPEN_COLOUR, pop * 1.2)
         }
         None if loaded => (
             tr!("waiting for players...").into(),
@@ -2263,8 +2335,12 @@ pub(crate) fn draw_waiting(
     let text_w = Canvas::text_width(size, &big);
     style::glitch_text(
         c,
-        c.width / 2.0 - text_w / 2.0,
-        card_y + if start.is_some() { 94.0 } else { 112.0 },
+        center - text_w / 2.0,
+        if start.is_some() {
+            disc_y - size / 2.0
+        } else {
+            card_y + 127.0
+        },
         size,
         col,
         &big,
@@ -2274,8 +2350,8 @@ pub(crate) fn draw_waiting(
         && let Some(left) = event.load_left(now)
     {
         c.text_centered(
-            c.width / 2.0,
-            card_y + 134.0,
+            center,
+            card_y + 144.0,
             7.5,
             rgba(style::ink::CAPTION, 1.0),
             &load_time_text(left),
@@ -2285,7 +2361,7 @@ pub(crate) fn draw_waiting(
     // What this round does to the local player's own misses.
     if let Some((note, ink)) = round_note(snapshot, room.client.id, event.playing) {
         c.text_centered(
-            c.width / 2.0,
+            center,
             tip_y - 16.0,
             7.0,
             rgba(ink, 0.95),
@@ -2297,7 +2373,7 @@ pub(crate) fn draw_waiting(
     let step = rules.map_or(100, |rules| rules.combo_step);
     if snapshot.duel {
         c.text_centered(
-            c.width / 2.0,
+            center,
             tip_y,
             7.0,
             rgba(RED, 0.95),
@@ -2312,7 +2388,7 @@ pub(crate) fn draw_waiting(
         let name = twist_name(twist);
         let note = tr!("Twist active: {name} ({hint})"; name, hint);
         c.text_centered(
-            c.width / 2.0,
+            center,
             tip_y,
             7.5,
             rgba(tcol, 0.92),
@@ -2320,7 +2396,7 @@ pub(crate) fn draw_waiting(
         );
     } else {
         c.text_centered(
-            c.width / 2.0,
+            center,
             tip_y,
             7.0,
             rgba(style::ink::CAPTION, 1.0),
@@ -2342,7 +2418,7 @@ pub(crate) fn draw_waiting(
         };
         let text = tr!("After you lose a life: {seconds}s without damage"; seconds);
         c.text_centered(
-            c.width / 2.0,
+            center,
             line_y,
             7.0,
             rgba(0x78daff, 1.0),
@@ -2352,7 +2428,7 @@ pub(crate) fn draw_waiting(
     }
     if let Some(cut) = cut {
         c.text_centered(
-            c.width / 2.0,
+            center,
             line_y,
             7.0,
             rgba(RED, 0.95),
@@ -2363,7 +2439,7 @@ pub(crate) fn draw_waiting(
     // Compact lobby HP strip below the intro card.
     if !snapshot.players.is_empty() {
         let strip_w = card_w.min(340.0);
-        let strip_x = (c.width - strip_w) / 2.0;
+        let strip_x = center - strip_w / 2.0;
         let strip_y = card_y + card_h + 14.0;
         c.round_rect(
             [strip_x, strip_y],

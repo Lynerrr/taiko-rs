@@ -19,6 +19,7 @@ pub(crate) struct MpWait {
     /// Defense co-op match (never ranked or saved).
     defense: bool,
     event: Option<(u8, taiko_proto::last_man::RoundRules)>,
+    waiting_visuals: Option<last_man::WaitingVisuals>,
 }
 
 impl MpWait {
@@ -39,6 +40,7 @@ impl MpWait {
             from,
             defense,
             event,
+            waiting_visuals: event.map(|_| last_man::WaitingVisuals::default()),
         }))
     }
 
@@ -250,16 +252,25 @@ impl Screen for MpWait {
                 defense_match,
             ));
         }
+        let width = (canvas.width - 48.0).clamp(280.0, 420.0);
+        let map_area = [(canvas.width - width) / 2.0, 50.0, width];
+        if let Some(visuals) = &mut self.waiting_visuals {
+            visuals.update(state, frame.now, canvas.dt_ms);
+        }
         if let Some(s) = &state.mp {
             if let Some(event) = &s.last_man {
                 last_man::draw_waiting(
                     canvas,
                     s,
                     event,
-                    self.event.as_ref().map(|(_, rules)| rules),
-                    self.start,
-                    self.loaded.is_some(),
-                    frame.now,
+                    self.waiting_visuals.as_ref(),
+                    last_man::WaitingCard {
+                        map_area,
+                        rules: self.event.as_ref().map(|(_, rules)| rules),
+                        start: self.start,
+                        loaded: self.loaded.is_some(),
+                        now: frame.now,
+                    },
                 );
             } else {
                 multiplayer::draw_waiting(canvas, s, self.start, self.loaded.is_some(), frame.now);
@@ -267,12 +278,7 @@ impl Screen for MpWait {
         }
 
         if self.event.is_some() {
-            let width = (canvas.width - 48.0).clamp(280.0, 420.0);
-            state.draw_last_man_map(
-                canvas,
-                [(canvas.width - width) / 2.0, 50.0, width],
-                Some(self),
-            );
+            state.draw_last_man_map(canvas, map_area, Some(self));
         }
         next
     }
