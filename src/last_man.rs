@@ -670,7 +670,8 @@ pub(crate) struct Session {
     loading_hits: Vec<u16>,
     hit: Option<HitCue>,
     row_hits: HashMap<u32, RowHit>,
-    play_rows: HashMap<u32, PlayRowPosition>,
+    play_rows: HashMap<u32, f32>,
+    knockouts: HashMap<u32, Knockout>,
     pub(crate) stopped_round: Option<u8>,
     last_cheer_sent: Option<Instant>,
     last_cheer_name: Option<Instant>,
@@ -709,10 +710,17 @@ struct Cheer {
     sender: Option<String>,
 }
 
-#[derive(Default)]
-struct PlayRowPosition {
-    slot: f32,
-    exit: f32,
+const KNOCKOUT_DURATION: Duration = Duration::from_millis(900);
+
+struct Knockout {
+    at: Instant,
+    lost: u32,
+}
+
+fn knockout_progress(at: Instant, now: Instant, animate: bool) -> Option<f32> {
+    let elapsed = now.saturating_duration_since(at);
+    (animate && elapsed < KNOCKOUT_DURATION)
+        .then(|| elapsed.as_secs_f32() / KNOCKOUT_DURATION.as_secs_f32())
 }
 
 pub(crate) fn fraction(hp: u16) -> f64 {
@@ -747,6 +755,7 @@ impl Session {
         self.hit = None;
         self.row_hits.clear();
         self.play_rows.clear();
+        self.knockouts.clear();
         self.cheers.clear();
         self.lives_seen = Some(lives);
         self.life_lost = None;
@@ -893,10 +902,10 @@ impl Session {
     }
 
     fn move_play_rows(
-        positions: &mut HashMap<u32, PlayRowPosition>,
+        positions: &mut HashMap<u32, f32>,
         dt_ms: f32,
-        alive: &[&Standing],
         visible: &[u32],
+        knocked_out: &[u32],
     ) {
         let animate = render::animations();
         let follow = if animate {
@@ -904,21 +913,55 @@ impl Session {
         } else {
             1.0
         };
-        positions.retain(|id, row| {
-            if visible.contains(id) {
-                row.exit = 0.0;
-                return true;
-            }
-            row.exit += dt_ms / 250.0;
-            animate && row.exit < 1.0 && !alive.iter().any(|p| p.id == *id)
-        });
-        for (slot, id) in visible.iter().enumerate() {
+        positions.retain(|id, _| visible.contains(id) || knocked_out.contains(id));
+        let reserved: Vec<_> = knocked_out
+            .iter()
+            .filter_map(|id| positions.get(id).map(|slot| slot.round() as usize))
+            .collect();
+        let slots = (0..).filter(|slot| !reserved.contains(slot));
+        for (id, slot) in visible.iter().zip(slots) {
             let slot = slot as f32;
-            let row = positions
-                .entry(*id)
-                .or_insert(PlayRowPosition { slot, exit: 0.0 });
-            row.slot += (slot - row.slot) * follow;
+            let current = positions.entry(*id).or_insert(slot);
+            *current += (slot - *current) * follow;
         }
+    }
+
+    fn observe_knockouts(&mut self, next: &Snapshot, now: Instant) {
+        if next.round != self.snapshot.round || next.finished {
+            self.knockouts.clear();
+            return;
+        }
+        self.knockouts.retain(|id, knockout| {
+            now.saturating_duration_since(knockout.at) < KNOCKOUT_DURATION
+                && !next.players.iter().any(|p| p.id == *id && is_alive(p))
+        });
+        if self.snapshot.started && render::animations() {
+            for player in self.snapshot.players.iter().filter(|p| is_alive(p)) {
+                if next
+                    .players
+                    .iter()
+                    .any(|p| p.id == player.id && !is_alive(p))
+                {
+                    self.knockouts.insert(
+                        player.id,
+                        Knockout {
+                            at: now,
+                            lost: player.lost,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn knockouts(&self, now: Instant) -> impl Iterator<Item = (u32, u32, f32)> + '_ {
+        self.knockouts.iter().filter_map(move |(&id, knockout)| {
+            Some((
+                id,
+                knockout.lost,
+                knockout_progress(knockout.at, now, render::animations())?,
+            ))
+        })
     }
 
     fn smoothed_hp(&self, id: u32, raw_hp: u16) -> (f32, f32) {
@@ -1310,6 +1353,7 @@ impl State {
                 || snapshot.round > round
                 || me.is_some_and(|p| p.eliminated.is_some())
         });
+        event.observe_knockouts(&snapshot, render::frame_now());
         event.snapshot = snapshot;
         if !was_ghost && event.ghost(room.client.id) {
             event.ghost_since = Some(Instant::now());
@@ -1661,6 +1705,51 @@ pub(crate) fn alive_in_table(players: &[Standing]) -> Vec<&Standing> {
     alive
 }
 
+pub(crate) fn draw_knockout(c: &mut Canvas, [x, y, w, h]: [f32; 4], id: u32, t: f32) {
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let fade = (1.0 - t).min(0.2) / 0.2;
+    let flash = (1.0 - t / 0.25).max(0.0);
+    let height = 1.5 + (h - 1.5) * (1.0 - (t / 0.34).min(1.0)).powi(3);
+    let width = 2.0 + (w - 2.0) * (1.0 - ((t - 0.34) / 0.48).clamp(0.0, 1.0)).powi(2);
+    c.round_rect(
+        [cx - width / 2.0, cy - height / 2.0],
+        [width, height],
+        height.min(4.0) / 2.0,
+        rgba(0xffe4ef, fade * (0.72 + 0.28 * flash)),
+        rgba(RED, fade),
+        0.8,
+    );
+    if flash > 0.0 {
+        let frame = (t * 55.0) as u32;
+        for line in 0..6 {
+            let noise = id
+                .wrapping_add(frame * 17 + line)
+                .wrapping_mul(2_654_435_761);
+            let x_offset = (noise >> 24) as f32 / 255.0;
+            let y_offset = ((noise >> 16) & 255) as f32 / 255.0;
+            c.rect(
+                x + w * 0.75 * x_offset,
+                y + (h - 1.0) * y_offset,
+                w * 0.25,
+                1.0,
+                rgba(if line % 2 == 0 { RED } else { 0x88efff }, flash * 0.7),
+            );
+        }
+    }
+    let label = tr!("OUT");
+    let size = (h * 0.55).clamp(7.0, 20.0);
+    let label_w = Canvas::text_width(size, label) + 10.0;
+    c.round_rect(
+        [cx - label_w / 2.0, cy - (size + 4.0) / 2.0],
+        [label_w, size + 4.0],
+        2.0,
+        rgba(0x231019, 0.94 * fade),
+        rgba(RED, fade),
+        1.0,
+    );
+    c.text_centered(cx, cy - size / 2.0, size, rgba(RED, fade), label);
+}
+
 /// At the top of the standings, the server falls back to striking down.
 fn strike_target(players: &[&Standing], from: u32) -> Option<u32> {
     let index = players.iter().position(|p| p.id == from)?;
@@ -1754,11 +1843,14 @@ pub(crate) fn draw_play(
         local_id,
         [target, attacker, event.cue(now).map(|hit| hit.other)],
     );
-    Session::move_play_rows(&mut event.play_rows, c.dt_ms, &ranked, &visible);
+    let mut knockouts: Vec<_> = event.knockouts(now).collect();
+    knockouts.sort_unstable_by_key(|&(id, _, _)| id);
+    let knocked_out: Vec<_> = knockouts.iter().map(|&(id, _, _)| id).collect();
+    Session::move_play_rows(&mut event.play_rows, c.dt_ms, &visible, &knocked_out);
     let row_count = event
         .play_rows
         .values()
-        .map(|row| row.slot + 1.0)
+        .map(|slot| slot + 1.0)
         .fold(visible.len() as f32, f32::max);
     let out = total - alive;
     let row_h = 17.0;
@@ -1813,17 +1905,34 @@ pub(crate) fn draw_play(
         rgba(style::tone::EDGE, 0.35),
     );
 
-    for row in snapshot
-        .players
-        .iter()
-        .filter(|p| !is_alive(p))
-        .chain(ranked.iter().copied())
-    {
-        let Some(pos) = event.play_rows.get(&row.id) else {
+    for (id, _, progress) in knockouts {
+        if let Some(slot) = event.play_rows.get(&id) {
+            let ry = y + header_h + 2.0 + slot * row_h;
+            let exit = (progress * KNOCKOUT_DURATION.as_millis() as f32 + c.dt_ms.max(1.0)) / 250.0;
+            if exit < 1.0
+                && let Some(row) = snapshot.players.iter().find(|row| row.id == id)
+            {
+                let start = c.shapes.len();
+                draw_play_row(
+                    c,
+                    event,
+                    row,
+                    [x + 5.0 + exit * width, ry, width - 10.0, row_h - 2.0],
+                    false,
+                    ("", OPEN_COLOUR),
+                    None,
+                    None,
+                );
+                c.clip_since(start, x + 5.0, ry, width - 10.0, row_h - 2.0);
+            }
+            draw_knockout(c, [x + 5.0, ry, width - 10.0, row_h - 2.0], id, progress);
+        }
+    }
+    for row in ranked.iter().copied() {
+        let Some(slot) = event.play_rows.get(&row.id) else {
             continue;
         };
-        let start = c.shapes.len();
-        let ry = y + header_h + 2.0 + pos.slot * row_h;
+        let ry = y + header_h + 2.0 + slot * row_h;
         let own = Some(row.id) == local_id;
         let marker = match (target == Some(row.id), attacker == Some(row.id)) {
             (true, true) => (tr!("Trade strikes"), OPEN_COLOUR),
@@ -1836,25 +1945,16 @@ pub(crate) fn draw_play(
             c,
             event,
             row,
-            [x + 5.0 + pos.exit * width, ry, width - 10.0, row_h - 2.0],
+            [x + 5.0, ry, width - 10.0, row_h - 2.0],
             own,
             marker,
             local_health.filter(|_| own),
             event.row_hit(row.id, now),
         );
-        if !own && is_alive(row) {
+        if !own {
             let start = c.shapes.len();
             event.draw_cheers(c, row.id, [x + width - 4.0, ry + 9.0], 42.0, now);
             c.clip_since(start, x, y + header_h, width, rows_bottom - y - header_h);
-        }
-        if pos.exit > 0.0 {
-            c.clip_since(
-                start,
-                x + 5.0,
-                y + header_h,
-                width - 10.0,
-                rows_bottom - y - header_h,
-            );
         }
     }
 
@@ -3609,6 +3709,18 @@ fn draw_row_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knockout_timing_ends_at_nine_tenths_and_obeys_animations() {
+        let at = Instant::now();
+        assert_eq!(knockout_progress(at, at, true), Some(0.0));
+        assert_eq!(
+            knockout_progress(at, at + KNOCKOUT_DURATION / 2, true),
+            Some(0.5)
+        );
+        assert_eq!(knockout_progress(at, at + KNOCKOUT_DURATION, true), None);
+        assert_eq!(knockout_progress(at, at, false), None);
+    }
 
     /// Saturday 2026-12-12 15:00:00 UTC.
     const START: u64 = 1_797_087_600;

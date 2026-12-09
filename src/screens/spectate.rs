@@ -14,6 +14,11 @@ use taiko_proto::last_man::Standing;
 /// How far behind the live match spectators watch, so players' presses arrive in time.
 pub(crate) const SPECTATE_DELAY: Duration = Duration::from_millis(1500);
 
+enum WatchTile<'a> {
+    Alive(&'a Standing),
+    Knockout(f32),
+}
+
 pub(crate) struct SpectateView {
     pub(crate) rx: Job<Loaded>,
     pub(crate) loaded: Option<(Beatmap, Arc<Track>)>,
@@ -97,11 +102,24 @@ impl SpectateView {
         cheer: bool,
     ) {
         let event = room.last_man.as_ref().unwrap();
+        let mut tiles: Vec<_> = alive
+            .iter()
+            .map(|&p| ((p.lost, p.id), WatchTile::Alive(p)))
+            .chain(
+                event
+                    .knockouts(now)
+                    .map(|(id, lost, progress)| ((lost, id), WatchTile::Knockout(progress))),
+            )
+            .collect();
+        if tiles.is_empty() {
+            return;
+        }
+        tiles.sort_unstable_by_key(|(rank, _)| *rank);
         let width = c.width - 20.0;
         let height = 394.0;
-        let columns = ((alive.len() as f32 * width / (3.0 * height)).sqrt().ceil() as usize)
-            .clamp(1, alive.len().min((width / 92.0).max(1.0) as usize));
-        let rows = alive.len().div_ceil(columns);
+        let columns = ((tiles.len() as f32 * width / (3.0 * height)).sqrt().ceil() as usize)
+            .clamp(1, tiles.len().min((width / 92.0).max(1.0) as usize));
+        let rows = tiles.len().div_ceil(columns);
         let tile_width = width / columns as f32;
         let tile_height = (height / rows as f32).min(154.0);
         let header = tr!("Watch all · Click a player or use ←/→ to focus");
@@ -125,11 +143,18 @@ impl SpectateView {
         }
         let dt = self.watch_dt(now);
         self.zones.resize(self.games.len(), [f32::NAN; 4]);
-        for (i, player) in alive.iter().enumerate() {
+        for (i, ((_, id), tile)) in tiles.into_iter().enumerate() {
             let x = 10.0 + (i % columns) as f32 * tile_width;
             let y = 34.0 + (i / columns) as f32 * tile_height;
             let width = tile_width - 4.0;
             let height = tile_height - 4.0;
+            let player = match tile {
+                WatchTile::Alive(player) => player,
+                WatchTile::Knockout(progress) => {
+                    last_man::draw_knockout(c, [x, y, width, height], id, progress);
+                    continue;
+                }
+            };
             let heading = (height * 0.34).clamp(12.0, 18.0);
             let hover = c.hovered(x, y, width, height);
             style::panel(c, x, y, width, height);
@@ -548,9 +573,7 @@ impl Screen for Spectate {
                         false,
                     );
                 }
-            } else if let Some(alive) = &alive
-                && !alive.is_empty()
-            {
+            } else if let Some(alive) = &alive {
                 v.draw_last_man_grid(canvas, room, alive, scroll, frame.now, cheer);
             }
             last_man::draw_spectate_bar(

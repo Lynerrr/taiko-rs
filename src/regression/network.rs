@@ -7006,6 +7006,87 @@ fn last_man_watch_all_shares_room_chat_and_keeps_spectate_keys_out_of_it() {
 }
 
 #[test]
+fn last_man_eliminations_collapse_in_watch_all_then_release_their_tile() {
+    for animations in [true, false] {
+        let songs = Songs::new("last-man-watch-knockout", &[maps::basics()]);
+        let (mut s, mut now, room) = ghost_lobby_with_library(true, songs.entries());
+        s.cfg.animations = animations;
+        let mut standings = ghost_snapshot(false);
+        room.send(&ServerMsg::LastManState(standings.clone()));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.round == 6));
+        start_last_man_spectate(&mut s, &mut now, &room, vec![(1, "Maeko".into())]);
+        frame(&mut s, now);
+        let tile = |s: &State, id| {
+            s.hits
+                .iter()
+                .find(|h| h.hit == hit::Hit::LastManWatch(id))
+                .unwrap()
+                .rect
+        };
+        let before = tile(&s, 3);
+        let [x, y, w, h] = tile(&s, 1);
+        let out = standings.players.iter_mut().find(|p| p.id == 1).unwrap();
+        out.eliminated = Some(6);
+        out.lives = 0;
+        room.send(&ServerMsg::LastManState(standings.clone()));
+        assert!(wait_for(&mut s, &mut now, |s| watch_tiles(s) == [3, 4, 5]));
+        let flash = frame(&mut s, now);
+        assert_eq!(shows(&flash, "OUT"), animations);
+        if animations {
+            assert_eq!(tile(&s, 3), before);
+            let crt = |c: &Canvas| {
+                c.shapes
+                    .iter()
+                    .find(|shape| {
+                        shape.center == [x + w / 2.0, y + h / 2.0]
+                            && shape.fill[..3] == rgba(0xffe4ef, 1.0)[..3]
+                    })
+                    .map(|shape| shape.half)
+                    .unwrap()
+            };
+            let open = crt(&flash);
+            let line = crt(&frame(&mut s, now + Duration::from_millis(330)));
+            let dot = crt(&frame(&mut s, now + Duration::from_millis(770)));
+            assert!(open[1] > line[1] * 5.0 && line[0] > dot[0] * 10.0);
+            room.send(&ServerMsg::LastManState(standings));
+        }
+        let settled = frame(&mut s, now + Duration::from_secs(1));
+        assert!(!shows(&settled, "OUT"));
+        assert_ne!(tile(&s, 3), before);
+    }
+}
+
+#[test]
+fn last_man_eliminations_flash_in_a_contestants_table() {
+    for animations in [true, false] {
+        let songs = Songs::new("last-man-play-knockout", &[maps::basics()]);
+        let mut config = harness::config();
+        config.animations = animations;
+        let mut s = state_with(config, songs.entries());
+        let mut now = Instant::now();
+        ready(&mut s, &mut now);
+        let room = FakeRoom::new();
+        start_last_man(&mut s, &mut now, &room, last_man_rules(10_000));
+        assert!(shows(&frame(&mut s, now), "Maeko"));
+        let mut standings = last_man_snapshot(false);
+        standings.players[0].eliminated = Some(6);
+        standings.players[0].lives = 0;
+        room.send(&ServerMsg::LastManState(standings));
+        assert!(wait_for(&mut s, &mut now, |s| event_of(s).snapshot.players
+            [0]
+        .eliminated
+        .is_some()));
+        let effect = frame(&mut s, now);
+        assert_eq!(shows(&effect, "OUT"), animations);
+        assert_eq!(shows(&effect, "Maeko"), animations);
+        let still = frame(&mut s, now + Duration::from_millis(320));
+        assert_eq!(shows(&still, "OUT"), animations);
+        assert!(!shows(&still, "Maeko"));
+        assert!(!shows(&frame(&mut s, now + Duration::from_secs(1)), "OUT"));
+    }
+}
+
+#[test]
 fn last_man_spectators_and_ghosts_cheer_from_tiles_and_focus_with_a_cooldown() {
     for ghost in [false, true] {
         let songs = Songs::new("last-man-cheer-watch", &[maps::basics()]);
