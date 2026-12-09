@@ -209,9 +209,9 @@ use screens::play::{FAIL_RESTART_LINGER, PlayScreen, draw_spectate_all, pause_la
 use screens::preview::Preview;
 use screens::results::{ResultsScreen, results_job, results_title};
 use screens::select::leaderboard::{
-    BOARD_HEAD, BOARD_ROW, BoardLine, BoardShown, COLUMN_TAB_H, ColumnTab, draw_board_section,
-    draw_column_tabs, draw_divider, draw_leaderboard, draw_online_leaderboard, fetch_board,
-    misses_and_age, section_rows,
+    BOARD_HEAD, BOARD_ROW, BoardLine, BoardScope, BoardShown, COLUMN_TAB_H, ColumnTab, ScopeView,
+    draw_board_section, draw_column_tabs, draw_divider, draw_leaderboard, draw_online_leaderboard,
+    draw_scope_menu, fetch_board, misses_and_age, section_rows,
 };
 use screens::select::presets::{draw_preset_deleting, draw_preset_naming, preset_key};
 use screens::select::preview_chrome::{draw_analysis, draw_preview_chrome};
@@ -647,6 +647,7 @@ struct State {
     play_marks: bool,
     /// The server lists `last_man::GHOSTS_FEATURE`: ghost strikes and twist votes work.
     last_man_ghosts: bool,
+    last_man_cheers: bool,
     /// The Last Man lobby the server said was open, and when (unix seconds).
     last_man_open: Option<(u32, u64)>,
     /// The Last Man lobby to join again after its connection dropped mid-event.
@@ -674,8 +675,8 @@ struct State {
     total_follow: Option<(String, bool, Instant)>,
     /// The song select leaderboard shows the server's scores, not the local ones.
     board_online: bool,
-    /// When on, the map leaderboard shows only scores matching the currently selected mods.
-    board_mod_filter: bool,
+    board_scope: BoardScope,
+    board_scope_open: bool,
     /// The right column's body in the main menu's look shows the preview (its Preview tab), not
     /// the leaderboard. Kept from map to map; on again each time song select is come to.
     column_preview: bool,
@@ -724,7 +725,7 @@ struct State {
     /// The leaderboard's rows scrolled past, for which map and tab (a new one starts at the
     /// top), how far it goes, and where its rows were drawn (for the wheel).
     board_scroll: usize,
-    board_for: (u64, bool, bool, Option<mods::Mods>),
+    board_for: (u64, bool, bool, BoardScope, Option<mods::Mods>),
     board_max: usize,
     board_rect: Option<[f32; 4]>,
     /// Screen units to one of song select's own (it lays itself out in a space of its own
@@ -1218,6 +1219,16 @@ impl State {
         self.scene.screen().is_some_and(|s| s.room_lobby())
     }
 
+    fn event_chat_open(&self) -> bool {
+        self.scene
+            .screen_as::<Spectate>()
+            .is_some_and(|watch| watch.chat.open)
+            || self
+                .scene
+                .screen_as::<MpWait>()
+                .is_some_and(|wait| wait.chat.open)
+    }
+
     /// Scenes that use the gameplay present mode; everything else is a menu.
     fn in_song(&self) -> bool {
         self.scene.screen().is_some_and(|s| s.in_song())
@@ -1402,6 +1413,9 @@ impl State {
             return self.journey_play_speed(0);
         }
         let (rate, keep_pitch) = self.play_speed();
+        if lobby && let Some((map, _)) = self.last_man_preview_map() {
+            return (map.rate, keep_pitch);
+        }
         (lobby_rate.filter(|_| lobby).unwrap_or(rate), keep_pitch)
     }
 
@@ -2406,6 +2420,9 @@ impl State {
                 .is_some_and(|back| back.screen().is_some_and(|s| s.room_lobby())),
             Scene::Other(s) => s.over_lobby() || s.in_room() || s.spectating(),
         };
+        if lobby && self.mp.as_ref().is_some_and(|room| room.last_man.is_some()) {
+            return self.last_man_preview_map().and_then(|(_, entry)| entry);
+        }
         let lobby_map = self
             .mp
             .as_ref()
@@ -2578,6 +2595,7 @@ impl State {
         self.stop_audio();
         self.report_smoothness();
         self.column_preview = true;
+        self.board_scope_open = false;
         self.scene = SongSelect::scene();
     }
 
@@ -3004,7 +3022,21 @@ impl State {
     }
 
     /// Medals to celebrate; past the few that get the full show, a line says how many more.
-    fn medals_earned(&mut self, new: Vec<online::MedalNote>) {
+    fn medals_earned(&mut self, mut new: Vec<online::MedalNote>) {
+        if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) {
+            new.retain(|medal| {
+                if !medal.id.starts_with("v_last_man_") {
+                    return true;
+                }
+                if !event.medals.iter().any(|earned| earned.id == medal.id) {
+                    event.medals.push(medal.clone());
+                    event
+                        .medals
+                        .sort_by_key(|earned| std::cmp::Reverse(earned.tier));
+                }
+                false
+            });
+        }
         let more = self.unlock.add(new);
         if more > 0 {
             self.toast(
@@ -3135,6 +3167,7 @@ impl State {
         let left = self.main_menu.take();
         // Song select opens on its preview.
         self.column_preview = true;
+        self.board_scope_open = false;
         if !shifts {
             self.menu_shift = None;
             return;
@@ -8926,8 +8959,7 @@ impl State {
     /// T or a click on the chat line: the keys go to a message until Enter or Esc.
     fn focus_lobby_chat(&mut self) {
         if let Some(s) = self.mp.as_mut().filter(|s| !s.mapguessr) {
-            s.chat_input.get_or_insert_with(String::new);
-            s.chat_caret = s.chat_input.as_ref().map_or(0, |t| t.chars().count());
+            s.focus_chat();
         }
     }
 
@@ -9371,6 +9403,13 @@ impl State {
                         self.mp_connecting =
                             Some(multiplayer::start_online(server, request, account, None));
                     }
+                    Row::LastMan => match self.featured_last_man() {
+                        Some(last_man::Featured::Watching(room)) => {
+                            self.join_last_man_with_watch(room, true)
+                        }
+                        Some(last_man::Featured::Open { room, .. }) => self.join_last_man(room),
+                        _ => {}
+                    },
                     Row::Lobby(k) => {
                         let Some(room) = menu.rooms.get(k).cloned() else {
                             return;
@@ -9390,13 +9429,9 @@ impl State {
                             self.mp_status.clear();
                         } else {
                             self.mp_status = format!("joining {}...", room.title);
-                            let request = if room.last_man {
-                                last_man::join_request(token, room.id)
-                            } else {
-                                online::Request::JoinRoom {
-                                    token,
-                                    room: room.id,
-                                }
+                            let request = online::Request::JoinRoom {
+                                token,
+                                room: room.id,
                             };
                             self.mp_connecting =
                                 Some(multiplayer::start_online(server, request, account, None));
@@ -10780,6 +10815,9 @@ impl State {
     }
 
     fn find_lobby_map_with(&mut self, prev_diff: Option<PathBuf>) {
+        if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut()) {
+            event.find_next_map(&self.library);
+        }
         if let Some(s) = &mut self.mp
             && let Some(m) = &s.map
         {
@@ -11571,7 +11609,7 @@ impl State {
             .mp
             .as_ref()
             .and_then(|s| s.chat_input.as_ref())
-            .filter(|_| self.in_lobby())
+            .filter(|_| self.in_lobby() || self.event_chat_open())
         {
             return Some(("Chat".into(), typed.clone()));
         }
@@ -12610,6 +12648,18 @@ impl State {
     }
 
     /// Joins online lobby `room` (from a friend's row, or an admin's list).
+    /// A lobby known to run The Last Man: the server turns away a plain join there.
+    fn is_last_man_room(&self, room: u32) -> bool {
+        let listed = |rooms: &[online::RoomInfo]| rooms.iter().any(|r| r.id == room && r.last_man);
+        listed(&self.mp_menu.rooms)
+            || self
+                .social
+                .overview
+                .as_ref()
+                .is_some_and(|o| listed(&o.rooms))
+            || self.last_man_open.is_some_and(|(open, _)| open == room)
+    }
+
     fn join_room(&mut self, room: u32, title: String) {
         if self.has_open_editor() {
             self.toast(
@@ -12627,6 +12677,10 @@ impl State {
             return;
         }
         self.social.close();
+        if self.is_last_man_room(room) {
+            self.join_last_man(room);
+            return;
+        }
         self.mp_status = format!("joining {title}...");
         self.scene = MpMenu::scene();
         let request = online::Request::JoinRoom {
@@ -12981,6 +13035,12 @@ impl State {
                         .any(|f| f == taiko_proto::last_man::GHOSTS_FEATURE);
                     if self.last_man_ghosts {
                         declared.push(taiko_proto::last_man::GHOSTS_FEATURE.into());
+                    }
+                    self.last_man_cheers = features
+                        .iter()
+                        .any(|f| f == taiko_proto::last_man::CHEERS_FEATURE);
+                    if self.last_man_cheers {
+                        declared.push(taiko_proto::last_man::CHEERS_FEATURE.into());
                     }
                     if !declared.is_empty()
                         && let Some(c) = &self.social.conn
@@ -13498,7 +13558,9 @@ impl State {
                 Ok(Ok(session)) => {
                     self.mp = Some(session);
                     self.mp_connecting = None;
-                    self.last_man_rejoin = None;
+                    if let Some(rejoin) = &mut self.last_man_rejoin {
+                        rejoin.joined(now);
+                    }
                     self.mp_status.clear();
                     if self.scene.screen_is::<MpMenu>() {
                         self.scene = Lobby::scene();
@@ -13520,6 +13582,7 @@ impl State {
         for msg in s.client.poll() {
             self.handle_server_msg(msg);
         }
+        self.watch_last_man_when_ready();
         if let Some(s) = &mut self.mp {
             if let Some(event) = &mut s.last_man {
                 event.anchor_clock(now);
@@ -13564,7 +13627,9 @@ impl State {
                     })
                     .unwrap_or(host);
                 self.stop_audio();
-                self.call_player_back(audio::Sfx::MatchStart);
+                if event.is_none() {
+                    self.call_player_back(audio::Sfx::MatchStart);
+                }
                 self.picking_lobby_map = false;
                 self.preview.show_background_for(&self.library[i]);
                 // The host's speed mods, and our own others; in Defense, or when the
@@ -13579,7 +13644,14 @@ impl State {
                         .plus(self.cfg.mods.free())
                 };
                 let rx = self.load_with(i, map.rate, mods);
-                self.scene = MpWait::scene(rx, i, map.from, map.defense.is_some(), event);
+                let mut waiting = MpWait::scene(rx, i, map.from, map.defense.is_some(), event);
+                if let (Some(card), Some(old)) = (
+                    waiting.screen_mut::<MpWait>(),
+                    self.scene.screen_mut::<MpWait>(),
+                ) {
+                    card.carry_over(old);
+                }
+                self.scene = waiting;
             }
             None => screens::mp_wait::report_loaded(s, event.map(|(round, _)| round), false),
         }
@@ -13692,7 +13764,15 @@ impl State {
                 twist,
             } => self.last_man_prepare(round, map, rules, next_map, twist),
             ServerMsg::LastManStart { round, at } => self.last_man_start(round, at),
-            ServerMsg::LastManStop { round } => self.last_man_stop(round),
+            ServerMsg::LastManCheer { from, target } => self.last_man_received_cheer(from, target),
+            ServerMsg::LastManStop { round } => {
+                if let Some(event) = self.mp.as_mut().and_then(|room| room.last_man.as_mut())
+                    && round >= event.snapshot.round
+                {
+                    event.stopped_round = Some(round);
+                }
+                self.last_man_stop(round);
+            }
             ServerMsg::LastManState(snapshot) => self.last_man_state(snapshot),
             ServerMsg::LastManHit {
                 round,
@@ -13731,6 +13811,11 @@ impl State {
                 match find_map(&self.library, &map) {
                     Some(i) => {
                         let start = s.client.local_instant(at);
+                        let focus = if s.last_man.is_some() {
+                            None
+                        } else {
+                            players.first().map(|player| player.0)
+                        };
                         self.stop_audio();
                         self.preview.show_background_for(&self.library[i]);
                         let mods = Mods::from_list(&map.mods);
@@ -13745,13 +13830,15 @@ impl State {
                             map: map.clone(),
                             players,
                             games: Vec::new(),
-                            focus: Some(0),
+                            focus,
                             pending: std::collections::HashMap::new(),
                             skipped: std::collections::HashSet::new(),
                             skip_done: false,
+                            skipped_at: None,
                             zones: Vec::new(),
                             zones_at: None,
                             ended: None,
+                            finale: None,
                         }));
                     }
                     None => {
@@ -13760,14 +13847,16 @@ impl State {
                     }
                 }
             }
-            ServerMsg::Skipped { from } => {
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+            ServerMsg::Skipped { from, at } => {
+                let at = at.and_then(|at| Some(self.mp.as_ref()?.client.local_instant(at)));
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     v.skipped.insert(from);
-                    v.follow_skip(self.audio.as_ref(), self.play_offset);
+                    v.skipped_at = v.skipped_at.max(at);
+                    v.follow_skip(self.audio.as_ref(), self.play_offset, Instant::now());
                 }
             }
             ServerMsg::Inputs { from, inputs, .. } => {
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     match v.games.iter_mut().find(|(id, _)| *id == from) {
                         Some((_, g)) => {
                             if let Some((list, _)) = g.replay_mut() {
@@ -13799,7 +13888,7 @@ impl State {
                     if let Some(game) = self.play.as_deref_mut() {
                         game.defense_act(from, act);
                     }
-                } else if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                } else if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     for (_, g) in v.games.iter_mut() {
                         g.defense_act(from, act);
                     }
@@ -13819,8 +13908,9 @@ impl State {
                     .screen()
                     .is_some_and(|s| s.in_match() && s.holds_game())
                     && let Some(game) = self.play.as_deref_mut()
+                    && game.skip(sound(&self.audio), self.play_offset)
                 {
-                    game.skip(sound(&self.audio), self.play_offset);
+                    self.sfx(audio::Sfx::MatchStart);
                 }
             }
             ServerMsg::MapFile(part) => self.receive_map_part(part),
@@ -13828,7 +13918,7 @@ impl State {
                 if let Some(s) = &mut self.mp {
                     s.results = Some(r);
                 }
-                if let Some(Spectate { view: v }) = self.scene.screen_mut::<Spectate>() {
+                if let Some(Spectate { view: v, .. }) = self.scene.screen_mut::<Spectate>() {
                     if v.games.is_empty() {
                         self.stop_audio();
                         self.scene = MpResults::scene();
@@ -13900,6 +13990,7 @@ impl State {
                     self.toast(text.clone());
                 }
                 let viewing = self.in_lobby()
+                    || self.event_chat_open()
                     || (self.social.open
                         && self.social.row(true) == social::Row::Lobby
                         && self.social.in_conversation(true));
@@ -14026,6 +14117,10 @@ impl State {
         }
         // A key that wakes the idle screen does nothing else.
         if self.idle.input(at) {
+            return;
+        }
+        if code == KeyCode::Escape && self.board_scope_open {
+            self.board_scope_open = false;
             return;
         }
         if self.top_layer_key(code, repeat, text, at, window) {
@@ -14642,7 +14737,12 @@ impl State {
                     .mp
                     .as_ref()
                     .is_some_and(|s| !s.mapguessr && s.map_entry.is_some());
-            let in_select = self.in_song_select() || in_journey || lobby_preview;
+            let event_preview = (self.scene.screen_is::<Lobby>()
+                || self.scene.screen_is::<MpWait>())
+                && self
+                    .last_man_preview_map()
+                    .is_some_and(|(_, entry)| entry.is_some());
+            let in_select = self.in_song_select() || in_journey || lobby_preview || event_preview;
             let in_menu = in_select
                 || self
                     .scene
@@ -14675,7 +14775,12 @@ impl State {
             self.preview.from_top &= self.preview.menu;
             // The splash (and startup update / restart screens) own audio: preview waits for them.
             let in_menu = in_menu && !self.startup_blocking();
-            self.preview.mods = self.shown_mods();
+            self.preview.mods = if event_preview {
+                self.last_man_preview_map()
+                    .map_or(Mods::NONE, |(map, _)| Mods::from_list(&map.mods))
+            } else {
+                self.shown_mods()
+            };
             // Song select's main look shows the autoplay on its Preview tab only.
             self.preview.autoplay_hidden = self.scene.is_select()
                 && !self.on_menu()
@@ -15825,9 +15930,12 @@ impl State {
     /// A lobby map we don't have comes by itself: from the host, who has it whatever it is, and
     /// from the mirrors if that fails.
     fn auto_fetch_lobby_map(&mut self) {
-        if let Some(s) = self.mp.as_ref().filter(|s| s.last_man.is_some()) {
+        if let Some(s) = self.mp.as_ref()
+            && let Some(event) = s.last_man.as_ref()
+        {
             if !s.have_map
-                && s.me().is_some_and(|p| !p.spectator)
+                && s.me()
+                    .is_some_and(|p| !p.spectator || event.watch_when_ready)
                 && let Some(map) = &s.map
                 && self.auto_fetched != Some(map.hash)
                 && self.lobby_download_status().is_none()
@@ -16237,10 +16345,13 @@ impl State {
             view.poll();
         }
         // The splash and startup screens cover everything, so wait for them as well as for a song.
-        if let Some((tier, secret)) = self
-            .unlock
-            .tick(!self.in_song() && !self.startup_blocking())
-        {
+        if let Some((tier, secret)) = self.unlock.tick(
+            !self.in_song()
+                && !self.startup_blocking()
+                && !self
+                    .scene
+                    .screen_is::<screens::last_man_results::Ceremony>(),
+        ) {
             self.sfx(audio::Sfx::medal(tier, secret));
         }
         self.tick_guide();
@@ -16746,7 +16857,7 @@ impl State {
         {
             s.map_entry = find_map(library, m);
             s.have_map = s.map_entry.is_some();
-            s.client.send(net::ClientMsg::HasMap(s.have_map));
+            s.report_map(Some(m.hash));
             if !s.have_map && m.set_id == Some(set.id) {
                 lobby_note = Some(
                     "downloaded, but the host has a different version of this map".to_string(),
@@ -16867,8 +16978,11 @@ impl State {
         if self.support_shown() && !matches!(hit, Hit::Key(KeyCode::Enter | KeyCode::Escape)) {
             return;
         }
+        if self.board_scope_open && !matches!(hit, Hit::BoardScopeMenu | Hit::BoardScope(_)) {
+            self.board_scope_open = false;
+        }
         // Any click but the chat line itself puts the chat line away.
-        if hit != Hit::LobbyChat
+        if !matches!(hit, Hit::LobbyChat | Hit::EventChatPanel)
             && let Some(s) = self.mp.as_mut()
         {
             s.chat_input = None;
@@ -16881,6 +16995,22 @@ impl State {
             | hit::Hit::HudColour(_)
             | hit::Hit::HudButton(_) => {}
             Hit::LobbyChat => self.focus_lobby_chat(),
+            Hit::EventChatPanel => {}
+            Hit::EventChatToggle => {
+                let chat = if self.scene.screen_is::<Spectate>() {
+                    self.scene
+                        .screen_mut::<Spectate>()
+                        .map(|watch| &mut watch.chat)
+                } else {
+                    self.scene
+                        .screen_mut::<MpWait>()
+                        .filter(|wait| wait.is_event())
+                        .map(|wait| &mut wait.chat)
+                };
+                if let (Some(chat), Some(room)) = (chat, &mut self.mp) {
+                    chat.toggle(room);
+                }
+            }
             Hit::SkipIntro => {
                 self.refresh_play_offset();
                 if let Some(game) = self.play.as_deref_mut().filter(|g| g.show_intro_skip()) {
@@ -17141,6 +17271,12 @@ impl State {
             }
             Hit::LastManStrike(target) => self.last_man_strike(target),
             Hit::LastManVote(choice) => self.last_man_vote(choice),
+            Hit::LastManCheer(target) => self.last_man_cheer(target, render::frame_now()),
+            Hit::LastManWatch(target) => {
+                if let Some(watch) = self.scene.screen_mut::<Spectate>() {
+                    watch.view.focus = Some(target);
+                }
+            }
             Hit::LastManBanner => {
                 let clock = self.event_clock.unwrap_or_else(discord::unix_now);
                 match self.open_last_man_lobby(clock) {
@@ -17172,10 +17308,16 @@ impl State {
                 self.board_online = online;
                 self.column_preview = false;
             }
-            Hit::BoardModFilter => {
-                self.board_mod_filter = !self.board_mod_filter;
-                self.board_scroll = 0;
+            Hit::BoardScopeMenu => self.board_scope_open = !self.board_scope_open,
+            Hit::BoardScope(k) => {
+                let offered = BoardScope::offered(self.board_online);
+                if let Some(&scope) = offered.get(usize::from(k)) {
+                    self.board_scope = scope;
+                    self.board_scroll = 0;
+                }
+                self.board_scope_open = false;
             }
+            Hit::BoardScopeClose => self.board_scope_open = false,
             Hit::PreviewTab => self.column_preview = true,
             Hit::BoardPage => self.mob.flip_board(),
             Hit::RateOpen

@@ -800,7 +800,6 @@ impl Play {
         if let Some(health) = self.game.event_health() {
             let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);
             let pip_y = height + 3.0;
-            // Thin golden attack-charge strip showing progress toward the next combo strike.
             let step = health.combo_step();
             if step > 0 {
                 let combo = self.game.stats().combo;
@@ -833,7 +832,6 @@ impl Play {
                     }
                 }
             }
-            // Three life pips beneath the left edge of the HP bar.
             let total_lives = (health.lives + health.losses).clamp(3, 5);
             for i in 0..total_lives {
                 let px = i as f32 * 8.5 + 1.0;
@@ -873,6 +871,21 @@ impl Play {
                 let label = format!("-{pct}%");
                 // Left of the bar: the bar ends at the screen's right edge.
                 c.text_right(-5.0, dy, 7.5, rgba(0xff5575, alpha), &label);
+            }
+            let grace_ms = self.game.event_grace_left_ms();
+            if grace_ms > 0.0 {
+                let shield = rgba(0x78daff, 1.0);
+                c.round_rect(
+                    [-1.0, -1.0],
+                    [width + 2.0, height + 2.0],
+                    3.0,
+                    rgba(0, 0.0),
+                    shield,
+                    1.25,
+                );
+                let seconds = (grace_ms / 100.0).ceil() / 10.0;
+                let label = tr!("Invulnerable {seconds:.1}s"; seconds);
+                c.text_right(width, pip_y + 8.0, 7.5, shield, &label);
             }
         } else if self.view.event_hp_flash > 0.0 {
             let [width, height] = skin_health(c).map_or([hw, 8.0], |[bg, _]| bg);

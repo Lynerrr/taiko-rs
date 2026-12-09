@@ -54,6 +54,237 @@ pub(crate) fn matches_mod_filter(row_mods: &str, filter: Option<mods::Mods>) -> 
     filter.is_none_or(|want| parse_row_mods(row_mods) == want)
 }
 
+/// Which scores the leaderboard lists, picked in its dropdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BoardScope {
+    #[default]
+    All,
+    /// Only plays with exactly the mods picked now (none picked: plays without mods).
+    Mods,
+    /// Only the friends' plays and the player's own; online only (every local play is theirs).
+    Friends,
+}
+
+impl BoardScope {
+    pub(crate) const ALL: [BoardScope; 3] =
+        [BoardScope::All, BoardScope::Mods, BoardScope::Friends];
+
+    /// The scope a board shows: Friends means nothing on the local board, which lists all.
+    pub(crate) fn on(self, online: bool) -> Self {
+        if self == BoardScope::Friends && !online {
+            BoardScope::All
+        } else {
+            self
+        }
+    }
+
+    /// The scopes a board offers: the local one has no friends.
+    pub(crate) fn offered(online: bool) -> &'static [BoardScope] {
+        if online { &Self::ALL } else { &Self::ALL[..2] }
+    }
+
+    fn name(self, mods: mods::Mods) -> String {
+        match self {
+            BoardScope::All => tr!("All scores", "すべて", "Все рекорды").to_string(),
+            BoardScope::Mods => {
+                format!("{}: {}", tr!("Mods", "Mod", "Моды"), mod_filter_label(mods))
+            }
+            BoardScope::Friends => tr!("Friends", "フレンド", "Друзья").to_string(),
+        }
+    }
+}
+
+/// The leaderboard's scope as its dropdown shows it: the scope (already `BoardScope::on` the
+/// board), the mods picked now, whether its list is open.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScopeView {
+    pub(crate) scope: BoardScope,
+    pub(crate) mods: mods::Mods,
+    pub(crate) open: bool,
+}
+
+impl ScopeView {
+    pub(crate) fn mod_filter(&self) -> Option<mods::Mods> {
+        (self.scope == BoardScope::Mods).then_some(self.mods)
+    }
+
+    /// Whether a play by `player` with `row_mods` is listed; `friends`: lowercased names of
+    /// the friends and the player.
+    pub(crate) fn keeps(&self, player: &str, row_mods: &str, friends: &[String]) -> bool {
+        matches_mod_filter(row_mods, self.mod_filter())
+            && (self.scope != BoardScope::Friends
+                || friends.iter().any(|f| f.eq_ignore_ascii_case(player)))
+    }
+
+    /// What an empty board says when its scope left nothing (None for all scores).
+    pub(crate) fn empty_note(
+        &self,
+        online: bool,
+        logged_in: bool,
+        friends: usize,
+    ) -> Option<String> {
+        match self.scope {
+            BoardScope::All => None,
+            BoardScope::Mods => {
+                let m = mod_filter_label(self.mods);
+                Some(if online {
+                    tr!(
+                        "No online scores with {m} yet",
+                        "{m} のオンラインスコアはまだありません",
+                        "Онлайн-рекордов с {m} пока нет"; [] [m]
+                    )
+                } else {
+                    tr!(
+                        "No plays with {m} yet",
+                        "{m} のプレイはまだありません",
+                        "Игр с {m} пока нет"; [] [m]
+                    )
+                })
+            }
+            BoardScope::Friends if !logged_in => Some(
+                tr!(
+                    "Log in (F9) to see your friends' scores",
+                    "ログイン (F9) するとフレンドのスコアが見られます",
+                    "Войдите (F9), чтобы видеть рекорды друзей"
+                )
+                .to_string(),
+            ),
+            BoardScope::Friends if friends == 0 => Some(
+                tr!(
+                    "Add friends (F9) to see their scores here",
+                    "フレンドを追加 (F9) するとここにスコアが出ます",
+                    "Добавьте друзей (F9), чтобы видеть здесь их рекорды"
+                )
+                .to_string(),
+            ),
+            BoardScope::Friends => Some(
+                tr!(
+                    "No friends in this map's top 50 yet",
+                    "このマップのトップ50にフレンドはまだいません",
+                    "В топ-50 этой карты друзей пока нет"
+                )
+                .to_string(),
+            ),
+        }
+    }
+}
+
+/// The scope's dropdown button in `[x, y]`, `h` tall and at most `max_w` wide (text `size`);
+/// None where there's no room for it. Returns where it is, for its list.
+fn scope_button(
+    c: &mut Canvas,
+    [x, y, max_w, h]: [f32; 4],
+    size: f32,
+    view: &ScopeView,
+) -> Option<[f32; 4]> {
+    use crate::style::{ink, tone};
+    let label = view.scope.name(view.mods);
+    let w = (Canvas::text_width(size, &label) + 22.0).min(max_w);
+    if w < 30.0 {
+        return None;
+    }
+    let hover = c.hovered(x, y, w, h);
+    let fill = if view.open || hover {
+        tone::CONTROL_HOVER
+    } else {
+        tone::CONTROL
+    };
+    let edge = if view.open || hover {
+        tone::EDGE_HOVER
+    } else {
+        tone::EDGE
+    };
+    c.round_rect(
+        [x, y],
+        [w, h],
+        4.0,
+        rgba(fill, 0.95),
+        rgba(edge, 1.0),
+        tone::LINE,
+    );
+    let ink = if view.scope == BoardScope::All && !view.open && !hover {
+        ink::SECONDARY
+    } else {
+        ink::PRIMARY
+    };
+    c.text(
+        x + 7.0,
+        Canvas::text_y_mid(y + h / 2.0, size),
+        size,
+        rgba(ink, 1.0),
+        &Canvas::fit(size, w - 22.0, &label),
+    );
+    crate::browse::chevron(c, x + w - 8.0, y + h / 2.0, 2.5, !view.open, rgba(ink, 1.0));
+    c.hit(x, y, w, h, hit::Hit::BoardScopeMenu);
+    Some([x, y, w, h])
+}
+
+/// The scope dropdown's open list under its button `at`: the scopes the board offers, the one
+/// shown ticked. A click anywhere else closes it.
+pub(crate) fn draw_scope_menu(c: &mut Canvas, at: [f32; 4], online: bool, view: &ScopeView) {
+    use crate::style::{ink, radius, tone};
+    const ROW: f32 = 18.0;
+    const PAD: f32 = 3.0;
+    const SIZE: f32 = 6.5;
+    let [bx, by, bw, bh] = at;
+    let scopes = BoardScope::offered(online);
+    let w = scopes
+        .iter()
+        .map(|s| Canvas::text_width(SIZE, &s.name(view.mods)) + 30.0)
+        .fold(bw, f32::max);
+    let h = scopes.len() as f32 * ROW + 2.0 * PAD;
+    let (x, y) = (bx, by + bh + 3.0);
+    c.hit(0.0, 0.0, c.width, c.height, hit::Hit::BoardScopeClose);
+    c.round_rect(
+        [x, y],
+        [w, h],
+        radius::PANEL,
+        rgba(tone::PANEL, 0.98),
+        rgba(tone::EDGE, 1.0),
+        tone::LINE,
+    );
+    c.hit(x, y, w, h, hit::Hit::Overlay);
+    for (k, &scope) in scopes.iter().enumerate() {
+        let ry = y + PAD + k as f32 * ROW;
+        let (rx, rw) = (x + PAD, w - 2.0 * PAD);
+        let hover = c.hovered(rx, ry, rw, ROW);
+        let picked = scope == view.scope;
+        if hover {
+            c.round_rect(
+                [rx, ry],
+                [rw, ROW],
+                3.0,
+                rgba(tone::CONTROL_HOVER, 1.0),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+        if picked {
+            c.round_rect(
+                [rx + 5.0, ry + ROW / 2.0 - 2.5],
+                [5.0, 5.0],
+                2.5,
+                rgba(accent(), 1.0),
+                rgba(0, 0.0),
+                0.0,
+            );
+        }
+        let ink = if picked || hover {
+            ink::PRIMARY
+        } else {
+            ink::SECONDARY
+        };
+        c.text(
+            rx + 15.0,
+            Canvas::text_y_mid(ry + ROW / 2.0, SIZE),
+            SIZE,
+            rgba(ink, 1.0),
+            &scope.name(view.mods),
+        );
+        c.hit(rx, ry, rw, ROW, hit::Hit::BoardScope(k as u8));
+    }
+}
+
 /// The leaderboard's Local / Online buttons from `x`, and the way back to the preview and the
 /// map's website ending at `right`;
 /// returns the free span between them, for a hint.
@@ -63,9 +294,9 @@ fn board_tabs(
     y: f32,
     online: bool,
     relax: bool,
-    mod_filter: Option<mods::Mods>,
+    scope: &ScopeView,
     right: f32,
-) -> [f32; 2] {
+) -> ([f32; 2], Option<[f32; 4]>) {
     let mut tx = x;
     for (label, on) in [
         (tr!("Local", "ローカル", "Локально"), false),
@@ -125,22 +356,16 @@ fn board_tabs(
         hit::Hit::BoardWebsite,
         false,
     );
-    let mod_label = mod_filter.map_or_else(|| "Mods".to_string(), mod_filter_label);
-    let mw = (Canvas::text_width(7.0, &mod_label) + 16.0).min((right - tw - tx - 14.0).max(0.0));
-    if mw >= 36.0 {
-        c.button(
-            tx,
-            y,
-            mw,
-            20.0,
-            &Canvas::fit(7.0, mw - 10.0, &mod_label),
-            7.0,
-            hit::Hit::BoardModFilter,
-            mod_filter.is_some(),
-        );
-        tx += mw + 6.0;
+    let button = scope_button(
+        c,
+        [tx, y, (right - tw - tx - 14.0).max(0.0), 20.0],
+        7.0,
+        scope,
+    );
+    if let Some([_, _, bw, _]) = button {
+        tx += bw + 6.0;
     }
-    [tx + 4.0, right - tw - 10.0]
+    ([tx + 4.0, right - tw - 10.0], button)
 }
 
 /// A leaderboard's message in place of its rows, centred under its buttons.
@@ -162,29 +387,32 @@ pub(crate) fn draw_online_leaderboard(
     fits: usize,
     first: usize,
     relax: bool,
-    mod_filter: Option<mods::Mods>,
-) {
-    let [free, free_end] = board_tabs(c, x, y, true, relax, mod_filter, x + w);
+    scope: &ScopeView,
+    empty_note: Option<String>,
+) -> Option<[f32; 4]> {
+    let ([free, free_end], button) = board_tabs(c, x, y, true, relax, scope, x + w);
     let note = match board {
         None => Some(tr!("loading...", "読み込み中...", "загрузка...").to_string()),
         Some(Err(e)) => Some(
             tr!("can't reach the server: {e}", "サーバーに届きません: {e}", "сервер недоступен: {e}"; [] [e]),
         ),
-        Some(Ok(rows)) if rows.is_empty() => Some(
+        Some(Ok(rows)) if rows.is_empty() => Some(empty_note.unwrap_or_else(|| {
             tr!(
                 "no online scores yet - log in (F9) and finish a play",
                 "オンラインのスコアはまだありません - ログイン (F9) してプレイを終えましょう",
                 "онлайн-рекордов пока нет - войдите (F9) и доиграйте карту"
             )
-            .to_string(),
-        ),
+            .to_string()
+        })),
         Some(Ok(_)) => None,
     };
     if let Some(note) = note {
         board_note(c, x, y, w, &note);
-        return;
+        return button;
     }
-    let Some(Ok(rows)) = board else { return };
+    let Some(Ok(rows)) = board else {
+        return button;
+    };
     let hint = tr!(
         "click: results and replay",
         "クリック: リザルトとリプレイ",
@@ -223,6 +451,7 @@ pub(crate) fn draw_online_leaderboard(
         let ry = y + BOARD_HEAD + k as f32 * BOARD_ROW;
         board_row(c, x, ry, w, &line, hit::Hit::OnlineScoreRow(k), None);
     }
+    button
 }
 
 /// A leaderboard row's height, the gap under it included.
@@ -343,8 +572,8 @@ pub(crate) fn draw_column_tabs(
     [x, y, w, h]: [f32; 4],
     tab: ColumnTab,
     relax: bool,
-    mod_filter: Option<mods::Mods>,
-) {
+    scope: &ScopeView,
+) -> Option<[f32; 4]> {
     use crate::style::ink;
     let (ty, th) = (y + (h - 18.0) / 2.0, 18.0);
     let tabs = [
@@ -384,37 +613,16 @@ pub(crate) fn draw_column_tabs(
     let label = tr!("Website", "ウェブ", "Сайт");
     let ww = Canvas::text_width(6.5, label) + 12.0;
     let web_x = x + w - SECTION_INSET - ww;
-    // Mod filter chip on Local / Online tabs: toggles filtering to the currently selected mods.
-    if tab != ColumnTab::Preview {
-        let m_label = mod_filter.map_or_else(|| "Mods".to_string(), mod_filter_label);
-        let max_mw = (web_x - tx - 10.0).max(0.0);
-        let mw = (Canvas::text_width(6.0, &m_label) + 12.0).min(max_mw);
-        if mw >= 28.0 {
-            let mx = tx + 4.0;
-            let on = mod_filter.is_some();
-            let hover = c.hovered(mx, ty + 2.0, mw, th - 4.0);
-            let col = if on {
-                accent()
-            } else if hover {
-                0x8a8aa0
-            } else {
-                0x5a5a70
-            };
-            crate::style::badge(c, [mx, ty + 2.0, mw, th - 4.0], col);
-            c.text_centered(
-                mx + mw / 2.0,
-                Canvas::text_y_mid(ty + th / 2.0, 6.0),
+    let button = (tab != ColumnTab::Preview)
+        .then(|| {
+            scope_button(
+                c,
+                [tx + 4.0, ty + 2.0, (web_x - tx - 10.0).max(0.0), th - 4.0],
                 6.0,
-                if on {
-                    rgba(0xffffff, 1.0)
-                } else {
-                    rgba(0xffffff, if hover { 0.9 } else { 0.65 })
-                },
-                &Canvas::fit(6.0, mw - 6.0, &m_label),
-            );
-            c.hit(mx, ty, mw, th, hit::Hit::BoardModFilter);
-        }
-    }
+                scope,
+            )
+        })
+        .flatten();
     let ww = Canvas::text_width(6.0, label) + 16.0;
     let wx = x + w - SECTION_INSET - ww;
     let hover = c.hovered(wx, ty, ww, th);
@@ -427,6 +635,7 @@ pub(crate) fn draw_column_tabs(
         label,
     );
     c.hit(wx, ty, ww, th, hit::Hit::BoardWebsite);
+    button
 }
 
 /// Song select's leaderboard as the right column's body in `rect` (the main menu's look, its
@@ -839,22 +1048,20 @@ pub(crate) fn draw_leaderboard(
     first: usize,
     total: usize,
     relax: bool,
-    mod_filter: Option<mods::Mods>,
-) {
-    let [free, free_end] = board_tabs(c, x, y, false, relax, mod_filter, x + w);
+    scope: &ScopeView,
+) -> Option<[f32; 4]> {
+    let ([free, free_end], button) = board_tabs(c, x, y, false, relax, scope, x + w);
     if rows.is_empty() {
-        let none = if let Some(m) = mod_filter {
-            format!("No plays with {} yet.", mod_filter_label(m))
-        } else {
+        let none = scope.empty_note(false, false, 0).unwrap_or_else(|| {
             tr!(
                 "No plays yet: finish one to set a score.",
                 "まだありません - プレイを終えると記録されます",
                 "пока нет - доиграйте карту"
             )
             .to_string()
-        };
+        });
         board_note(c, x, y, w, &none);
-        return;
+        return button;
     }
     let room = free_end - free;
     let hint = tr!(
@@ -895,6 +1102,7 @@ pub(crate) fn draw_leaderboard(
         first,
         total.max(rows.len()),
     );
+    button
 }
 
 /// A song select divider in `rect` (`upright`: between left and right, else between top and

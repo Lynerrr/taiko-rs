@@ -233,8 +233,11 @@ pub enum Hit {
     Confirm(bool),
     /// The leaderboard's tabs: local (false) or online (true).
     BoardTab(bool),
-    /// Toggle filtering the map leaderboard to the currently selected mods.
-    BoardModFilter,
+    /// The leaderboard's scope dropdown, one of its scopes (`BoardScope::offered` index), and
+    /// a click outside its open list.
+    BoardScopeMenu,
+    BoardScope(u8),
+    BoardScopeClose,
     /// Song select's right column: the tab with the preview.
     PreviewTab,
     /// Opens the selected map's page in the browser.
@@ -275,6 +278,8 @@ pub enum Hit {
     /// twist (index into the snapshot's `twists`), and the main menu's countdown.
     LastManStrike(u32),
     LastManVote(usize),
+    LastManWatch(u32),
+    LastManCheer(u32),
     LastManBanner,
     /// The menus' bar of the mapping session left: back into it, or forget it.
     BackToSession,
@@ -284,4 +289,6 @@ pub enum Hit {
     TextField,
     /// The line to write on under the lobby's chat.
     LobbyChat,
+    EventChatToggle,
+    EventChatPanel,
 }

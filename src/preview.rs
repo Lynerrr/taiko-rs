@@ -1432,6 +1432,11 @@ impl Preview {
         })
     }
 
+    pub(crate) fn loaded_stats_for(&self, entry: usize) -> Option<LoadedStats> {
+        self.map.as_ref().filter(|(index, ..)| *index == entry)?;
+        self.loaded_stats()
+    }
+
     /// Draws an embedded live autoplay lane inside `lane_rect` and its density timeline inside
     /// `graph_rect` (used by the Journey screen). Returns `true` when the autoplay is active.
     pub(crate) fn draw_embedded_preview(
