@@ -10470,8 +10470,7 @@ impl State {
     }
 
     fn ensure_library_indices(&mut self) {
-        // Tests edit `library` entries directly, without invalidating: always rebuilt there.
-        if cfg!(test) || !self.library_indices_current() {
+        if !self.library_indices_current() {
             self.rebuild_library_indices();
         }
     }
@@ -10576,7 +10575,9 @@ impl State {
         }
         drop(index);
         for path in &gone {
-            self.select.gone.insert(path.clone());
+            if self.select.gone.insert(path.clone()) {
+                self.installed_sets = None;
+            }
         }
         let mut changed = Vec::with_capacity(rewrites.len());
         let mut set_changed = false;
@@ -16839,9 +16840,10 @@ impl State {
                     self.custom_asked = None;
                     self.select.refilter(&self.library);
                 }
-                None => {
+                None if set.id != 0 => {
                     self.installed_sets().insert(set.id);
                 }
+                None => {}
             },
         }
         eprintln!(

@@ -232,8 +232,11 @@ fn shift_delete_takes_the_whole_set_folder() {
 #[test]
 fn a_sets_last_difficulty_takes_its_folder_with_it() {
     let set = set("delete-last");
-    let (mut s, now) = client(&set);
     let only = set.songs.paths[0].clone();
+    let chart = std::fs::read_to_string(&only).unwrap();
+    std::fs::write(&only, chart.replace("BeatmapSetID:-1", "BeatmapSetID:7102")).unwrap();
+    let (mut s, now) = client(&set);
+    assert!(s.installed_sets().contains(&7102));
     select(&mut s, now, &only);
     press(&mut s, KeyCode::Delete, now);
     let ask = s.select.deleting.clone().expect("asked");
@@ -242,6 +245,7 @@ fn a_sets_last_difficulty_takes_its_folder_with_it() {
     press(&mut s, KeyCode::Enter, now);
     assert!(!only.parent().unwrap().exists());
     assert!(in_bin(&s, only.parent().unwrap()).is_some());
+    super::library_indices::assert_indices(&mut s);
 }
 
 #[test]
@@ -339,6 +343,7 @@ fn a_map_restored_from_the_bin_is_listed_after_rescanning() {
     frame(&mut s, now);
     assert!(listed(&s, path));
     assert!(!s.select.gone.contains(path));
+    super::library_indices::assert_indices(&mut s);
 }
 
 #[test]
@@ -393,5 +398,6 @@ fn a_deleted_map_dropped_in_again_comes_back_at_once() {
         back.as_ref().is_some_and(|p| p.is_file()),
         "listed again without leaving song select"
     );
+    super::library_indices::assert_indices(&mut s);
     let _ = std::fs::remove_dir_all(&dir);
 }
