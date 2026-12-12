@@ -1682,7 +1682,7 @@ fn a_map_rewritten_in_place_into_another_set_takes_that_sets_status() {
     s.library[0].meta.set_id = Some(9010);
     s.library[0].size = 0;
     s.rebuild_library_indices();
-    assert!(s.library_indices_current());
+    assert!(s.library_indices.is_current(&s.library));
 
     // The folder watch reads the edited file again in place: same index, another set.
     s.folder_changed(folder_watch::Changes {
@@ -1691,9 +1691,9 @@ fn a_map_rewritten_in_place_into_another_set_takes_that_sets_status() {
     });
     assert_eq!(s.library[0].path, path);
     assert_eq!(s.library[0].set_id(), Some(9020));
-    let in_set = |s: &State, set: u32| s.library_by_set.get(&set).is_some_and(|v| v.contains(&0));
+    let in_set = |s: &State, set: u32| s.library_indices.set_entries(set).contains(&0);
     assert!(
-        !s.library_indices_current() || (in_set(&s, 9020) && !in_set(&s, 9010)),
+        !s.library_indices.is_current(&s.library) || (in_set(&s, 9020) && !in_set(&s, 9010)),
         "an entry replaced in place leaves no stale set index behind"
     );
 
@@ -1704,7 +1704,7 @@ fn a_map_rewritten_in_place_into_another_set_takes_that_sets_status() {
         .unwrap();
     s.set_status_tx.send((9020, Some("loved".into()))).unwrap();
     s.poll_set_status(Instant::now());
-    assert!(s.library_indices_current());
+    assert!(s.library_indices.is_current(&s.library));
     assert_eq!(s.select.status.get(&path), Some(&search::LOVED));
     let _ = std::fs::remove_dir_all(&dir);
 }

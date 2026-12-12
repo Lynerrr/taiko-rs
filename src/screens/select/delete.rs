@@ -301,7 +301,7 @@ impl State {
             }
         }
         // The download tab may offer the set again.
-        self.installed_sets = None;
+        self.library_indices.invalidate_installed();
         let gone = gone.to_vec();
         let folder = (!folder.exists()).then(|| folder.to_path_buf());
         if cfg!(test) {

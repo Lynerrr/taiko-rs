@@ -172,7 +172,7 @@ impl State {
                 self.select.custom_folder.remove(from);
             }
             self.custom_asked = None;
-            self.installed_sets = None;
+            self.library_indices.invalidate_installed();
             let scanning = self.scan.is_some();
             self.refresh_library(false);
             if !scanning {

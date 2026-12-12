@@ -2382,7 +2382,8 @@ fn the_download_tab_can_hide_the_installed_maps() {
     };
     s.browse.results = vec![set(1), set(2), set(3)];
     s.browse.cursor = 2;
-    s.installed_sets = Some([2].into());
+    s.library_indices
+        .record_install(&s.library, &s.select.gone, 2);
     now += Duration::from_millis(16);
     frame(&mut s, now);
     assert_eq!(
@@ -2410,7 +2411,8 @@ fn the_download_tab_can_hide_the_installed_maps() {
     assert_eq!(ids(&s), [1, 3], "the installed set is left out");
     assert_eq!(s.browse.cursor, 1, "the selection stays on set 3");
     // Set 3 downloaded from the list: it briefly shows "installed", slides out, and collapses away.
-    s.installed_sets = Some([2, 3].into());
+    s.library_indices
+        .record_install(&s.library, &s.select.gone, 3);
     now += Duration::from_millis(16);
     frame(&mut s, now);
     assert_eq!(ids(&s), [1, 3], "set 3 stays briefly while animating out");

@@ -1775,7 +1775,6 @@ impl State {
     pub(crate) fn draw_mobile_download(
         &mut self,
         c: &mut Canvas,
-        installed: &std::collections::HashSet<u32>,
         custom: &std::collections::HashSet<u32>,
     ) {
         use crate::browse::Source;
@@ -1877,6 +1876,9 @@ impl State {
             }
         }
         let start = c.shapes.len();
+        let installed = self
+            .library_indices
+            .installed(&self.library, &self.select.gone);
         for (i, set) in self.browse.results.iter().enumerate() {
             let y = TOP + i as f32 * ROW_H - scroll;
             if y > TOP + h || y + ROW_H < TOP {
