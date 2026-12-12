@@ -968,15 +968,7 @@ struct State {
     presence: Option<discord::Activity>,
     presence_at: Option<Instant>,
     empty_slots: EmptySlots,
-    /// Background library scan: result channel and files-read counter.
-    scan: Option<(Receiver<Scanned>, Arc<library::ScanProgress>)>,
-    /// The list is up from the cache, and the scan is checking it against the disk.
-    scan_checking: bool,
-    /// The scan running is a look again (`library_refresh`): Some(true) when the player asked for
-    /// it, and is told what came of it.
-    refreshing: Option<bool>,
-    /// When the songs folders were last looked at again (`library_refresh`).
-    refreshed_at: Option<Instant>,
+    scan: library_refresh::LibraryScan,
     /// The Songs folder dialog while it is open: the folder picked (None = cancelled), or why
     /// there is no dialog.
     folder_pick: Job<Result<Option<PathBuf>, String>>,
@@ -1921,7 +1913,7 @@ impl State {
                 .screen()
                 .is_some_and(|s| s.song_select() || s.opens_score_links()))
             && self.mp.is_none();
-        if self.scan.is_some() || !free {
+        if self.scan.is_running() || !free {
             return;
         }
         let Some(score) = self.score_link.as_ref().and_then(|l| l.score.clone()) else {
@@ -2019,7 +2011,7 @@ impl State {
                 .screen()
                 .is_some_and(|s| s.song_select() || s.opens_score_links()))
             && self.mp.is_none();
-        if self.scan.is_some() || !free {
+        if self.scan.is_running() || !free {
             return;
         }
         let Some(mut pending) = self.set_link.take() else {
@@ -3666,7 +3658,7 @@ impl State {
                 Some(dir) => short_path(dir),
                 None => tr!("the usual places", "いつもの場所", "обычные места").into(),
             },
-            Item::SongsFolder if self.scan.is_some() => {
+            Item::SongsFolder if self.scan.is_running() => {
                 tr!("scanning...", "スキャン中...", "сканирование...").into()
             }
             Item::SongsFolder => match (&c.songs_folder, self.song_dirs.first()) {
@@ -5311,13 +5303,11 @@ impl State {
             self.refresh_library(false);
             return Ok(());
         }
-        self.scan = Some(start_scan(library::with_custom(
+        self.scan.restart(library::with_custom(
             inputs,
             &self.custom_dir,
             self.tja_dir.as_deref(),
-        )));
-        self.scan_checking = false;
-        self.refreshing = None;
+        ));
         self.select.scanning = Some(library::ScanShown::default());
         Ok(())
     }
@@ -10099,7 +10089,7 @@ impl State {
             &self.cfg.online_server,
             &self.cfg.online_token,
             &self.library,
-            self.scan.is_some(),
+            self.scan.is_running(),
         );
         self.poll_custom(Instant::now());
         self.poll_custom_move();
@@ -10339,44 +10329,6 @@ impl State {
         self.mp_menu.refresh(&self.cfg.online_server);
     }
 
-    /// Installs the library once the background scan finishes.
-    fn poll_scan(&mut self) {
-        let Some((rx, found)) = &self.scan else {
-            return;
-        };
-        if !self.scan_checking {
-            self.select.scanning = Some(found.shown());
-        }
-        let scanned = match rx.try_recv() {
-            Ok(scanned) => scanned,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) if self.scan_checking => {
-                self.scan = None;
-                self.scan_checking = false;
-                self.refreshing = None;
-                return;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => Scanned::Done(Vec::new()),
-        };
-        match scanned {
-            // A look again (`refresh_library`): the list is up already.
-            Scanned::Cached(_) if self.scan_checking => {}
-            Scanned::Cached(library) => {
-                self.use_library(library, None);
-                self.scan_checking = true;
-            }
-            Scanned::Done(library) if self.scan_checking => {
-                self.scan = None;
-                self.scan_checking = false;
-                self.check_library(library);
-            }
-            Scanned::Done(library) => {
-                self.scan = None;
-                self.use_library(library, None);
-            }
-        }
-    }
-
     fn rebuild_library_indices(&mut self) {
         self.library_indices.rebuild(&self.library);
         self.journey.invalidate_library_index();
@@ -10391,333 +10343,6 @@ impl State {
         if !self.library_indices.is_current(&self.library) {
             self.rebuild_library_indices();
         }
-    }
-
-    /// The scan's list against the one up: what's new joins the end and what's changed takes its
-    /// place, so the indices handed out stay good. What's gone takes the list being rebuilt, which
-    /// waits for a next launch if anything could be holding on to one. A map the scan doesn't
-    /// cover (one opened by itself) stays while its file is there.
-    fn check_library(&mut self, mut checked: Vec<Entry>) {
-        let refreshing = self.refreshing.take();
-        // Nothing where there were maps: the folder can't be reached just now (a drive
-        // unplugged), not every map deleted.
-        if refreshing.is_some() && checked.is_empty() && !self.library.is_empty() {
-            if refreshing == Some(true) {
-                self.toast(
-                    tr!(
-                        "the songs folder can't be read just now",
-                        "曲フォルダを今は読めません",
-                        "папку с песнями сейчас не прочитать"
-                    )
-                    .to_string(),
-                );
-            }
-            return;
-        }
-        let mut restored = false;
-        for entry in &checked {
-            if self.select.gone.contains(&entry.path) && entry.path.is_file() {
-                restored |= self.select.gone.remove(&entry.path);
-            }
-        }
-        let mut index: std::collections::HashMap<&std::ffi::OsStr, usize> =
-            std::collections::HashMap::with_capacity(self.library.len());
-        for (i, e) in self.library.iter().enumerate() {
-            index.insert(e.path.as_os_str(), i);
-        }
-        let mut seen = vec![false; self.library.len()];
-        // The scan's cache keeps a set while its folder's time holds, and a file rewritten in
-        // place doesn't move it: a map that differs from the list is read again from the disk.
-        for e in &mut checked {
-            let Some(&i) = index.get(e.path.as_os_str()) else {
-                continue;
-            };
-            seen[i] = true;
-            let old = &self.library[i];
-            if (old.size, old.modified) != (e.size, e.modified)
-                && library::file_stats(&e.path) != (e.size, e.modified)
-                && let Some(meta) = beatmap::read_meta_file(&e.path)
-            {
-                *e = Entry::new(e.path.clone(), meta);
-            }
-        }
-        let gone: Vec<PathBuf> = self
-            .library
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| !seen[*i] && !e.path.is_file())
-            .map(|(_, e)| e.path.clone())
-            .collect();
-        if !gone.is_empty() && self.scene.is_select() && self.mp.is_none() {
-            let selected = self
-                .select
-                .selected()
-                .and_then(|i| self.library.get(i))
-                .map(|e| e.path.clone());
-            let player_path = self.active_player_path();
-            let (mut added, mut changed) = (0, 0);
-            for e in &checked {
-                match index.get(e.path.as_os_str()).map(|&i| &self.library[i]) {
-                    None => added += 1,
-                    Some(old) if (old.size, old.modified) != (e.size, e.modified) => changed += 1,
-                    Some(_) => {}
-                }
-            }
-            drop(index);
-            let old = std::mem::take(&mut self.library);
-            checked.extend(
-                old.into_iter()
-                    .enumerate()
-                    .filter(|(i, e)| !seen[*i] && e.path.is_file())
-                    .map(|(_, e)| e),
-            );
-            self.use_library_with_player(checked, selected, player_path);
-            self.report_refresh(refreshing, added, changed, gone.len());
-            return;
-        }
-        let mut fresh = Vec::new();
-        let mut rewrites = Vec::new();
-        let mut discarded = Vec::new();
-        for entry in checked {
-            match index.get(entry.path.as_os_str()).copied() {
-                Some(i) => {
-                    let old = &self.library[i];
-                    if (old.size, old.modified) != (entry.size, entry.modified) {
-                        rewrites.push((i, entry));
-                    } else {
-                        discarded.push(entry);
-                    }
-                }
-                None => fresh.push(entry),
-            }
-        }
-        drop(index);
-        for path in &gone {
-            if self.select.gone.insert(path.clone()) {
-                self.library_indices.invalidate_installed();
-            }
-        }
-        let mut changed = Vec::with_capacity(rewrites.len());
-        let mut set_changed = false;
-        for (i, entry) in rewrites {
-            changed.push((i, entry.path.clone(), entry.modified, entry.size));
-            if self.library[i].set_id() != entry.set_id() {
-                set_changed = true;
-            }
-            let prev = std::mem::replace(&mut self.library[i], entry);
-            discarded.push(prev);
-        }
-        if !discarded.is_empty() {
-            services::workers::run(move || drop(discarded));
-        }
-        if set_changed || restored {
-            self.invalidate_library_indices();
-        }
-        let (added, edited) = (fresh.len(), changed.len());
-        self.maps_rewritten(changed);
-        if !fresh.is_empty() {
-            self.append_maps(fresh);
-        } else if edited > 0 || restored || !gone.is_empty() {
-            self.select.refilter(&self.library);
-        }
-        self.find_lobby_map();
-        self.report_refresh(refreshing, added, edited, gone.len());
-    }
-
-    /// The library path of the music player's active track, if the player is open.
-    fn active_player_path(&self) -> Option<PathBuf> {
-        self.player
-            .as_ref()
-            .and_then(|p| p.list.entry())
-            .and_then(|i| self.library.get(i))
-            .map(|e| e.path.clone())
-    }
-
-    /// `library` in place of the list, on `selected` if that's still there, else a random song.
-    fn use_library(&mut self, library: Vec<Entry>, selected: Option<PathBuf>) {
-        let player_path = self.active_player_path();
-        self.use_library_with_player(library, selected, player_path);
-    }
-
-    fn use_library_with_player(
-        &mut self,
-        library: Vec<Entry>,
-        selected: Option<PathBuf>,
-        player_path: Option<PathBuf>,
-    ) {
-        let results_path = self
-            .scene
-            .screen_as::<ResultsScreen>()
-            .or_else(|| {
-                self.behind
-                    .as_deref()
-                    .and_then(|s| s.screen_as::<ResultsScreen>())
-            })
-            .filter(|r| !r.gone)
-            .and_then(|r| self.library.get(r.entry))
-            .map(|e| e.path.clone());
-        let mp_wait_path = self
-            .scene
-            .screen_as::<MpWait>()
-            .filter(|w| !w.gone)
-            .and_then(|w| self.library.get(w.entry))
-            .map(|e| e.path.clone());
-        let mp_play_path = self
-            .scene
-            .screen_as::<MpPlay>()
-            .filter(|p| !p.gone)
-            .and_then(|p| self.library.get(p.entry))
-            .map(|e| e.path.clone());
-        let mp_diff_path = self
-            .mp
-            .as_ref()
-            .and_then(|s| s.difficulty)
-            .and_then(|i| self.library.get(i))
-            .map(|e| e.path.clone());
-        self.stars.clear();
-        self.preview.forget();
-        eprintln!("found {} playable difficulties", library.len());
-        self.library = library;
-        if let Some(p) = &mut self.player {
-            let entry = player_path
-                .as_deref()
-                .and_then(|path| self.library.iter().position(|e| e.path == path));
-            p.rebuild(&self.library, entry, fresh_seed());
-        }
-        if let Some(r) = self.scene.screen_mut::<ResultsScreen>().or_else(|| {
-            self.behind
-                .as_deref_mut()
-                .and_then(|s| s.screen_mut::<ResultsScreen>())
-        }) {
-            match results_path
-                .as_deref()
-                .and_then(|path| self.library.iter().position(|e| e.path == path))
-            {
-                Some(i) => {
-                    r.entry = i;
-                    r.gone = false;
-                }
-                None => {
-                    r.gone = true;
-                }
-            }
-        }
-        if let Some(w) = self.scene.screen_mut::<MpWait>() {
-            match mp_wait_path
-                .as_deref()
-                .and_then(|path| self.library.iter().position(|e| e.path == path))
-            {
-                Some(i) => {
-                    w.entry = i;
-                    w.gone = false;
-                }
-                None => {
-                    w.gone = true;
-                }
-            }
-        }
-        if let Some(p) = self.scene.screen_mut::<MpPlay>() {
-            match mp_play_path
-                .as_deref()
-                .and_then(|path| self.library.iter().position(|e| e.path == path))
-            {
-                Some(i) => {
-                    p.entry = i;
-                    p.gone = false;
-                }
-                None => {
-                    p.gone = true;
-                }
-            }
-        }
-        self.rebuild_library_indices();
-        // Song select's cards show every set's background: small copies made ahead read fast.
-        // 1.0's look has no cards.
-        if self.cfg.main_menu && !self.cfg.legacy_menu {
-            let mut seen: std::collections::HashSet<(&std::ffi::OsStr, &str)> =
-                std::collections::HashSet::new();
-            let mut paths = Vec::new();
-            for e in &self.library {
-                let Some(bg) = e.meta.background.as_deref().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let Some(dir) = e.path.parent() else {
-                    continue;
-                };
-                if seen.insert((dir.as_os_str(), bg)) {
-                    paths.push(dir.join(bg));
-                }
-            }
-            self.card_pictures.prewarm(paths.clone());
-            self.pictures.prewarm(paths);
-        }
-        // Keep whatever was typed into the search box while scanning, and the sort.
-        let filter = std::mem::take(&mut self.select.filter);
-        let played = std::mem::take(&mut self.select.played);
-        let status = std::mem::take(&mut self.select.status);
-        let server_loved = std::mem::take(&mut self.select.server_loved);
-        let server_epic = std::mem::take(&mut self.select.server_epic);
-        let custom_folder = std::mem::take(&mut self.select.custom_folder);
-        let custom_approved = std::mem::take(&mut self.select.custom_approved);
-        self.custom_asked = None;
-        let nominator = self.select.nominator;
-        let admin = self.select.admin;
-        let sort = self.select.sort;
-        let headings = self.select.headings;
-        let tabs = std::mem::take(&mut self.select.tabs);
-        self.select = Select::new_unfiltered(&self.library);
-        if self.cfg.show_converts {
-            self.select.show_converts = true;
-        }
-        self.select.filter = filter;
-        self.select.played = played;
-        self.select.status = status;
-        self.select.server_loved = server_loved;
-        self.select.server_epic = server_epic;
-        self.select.custom_folder = custom_folder;
-        self.select.custom_approved = custom_approved;
-        self.select.nominator = nominator;
-        self.select.admin = admin;
-        self.select.sort = sort;
-        self.select.headings = headings;
-        self.select.tabs = tabs;
-        self.select.mods_label = self.cfg.mods.label();
-        let maps = self
-            .library
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (i, e.path.clone(), e.modified, e.size))
-            .collect();
-        let info = mapinfo::MapInfo::spawn(maps, self.library.len(), self.in_song());
-        self.select.info = Some(info.results.clone());
-        self.mapinfo = Some(info);
-        self.mapinfo_sorted = false;
-        let dirs = self.song_dirs.clone();
-        self.osudb_rx = Job::spawn(move || dirs.iter().find_map(|d| osudb::load(d)));
-        // The ones kept from before, until osu!'s are read again.
-        self.show_collections(None);
-        self.apply_cached_statuses();
-        self.select.refilter(&self.library);
-        // Start on a random song rather than the first one every time (not before a map given on
-        // the command line, nor in scripted runs, whose screenshots expect the first song).
-        if let Some(path) = &selected {
-            self.select.select_path(&self.library, path);
-        } else if !self.play_when_scanned && self.input_script.is_none() && self.shots.is_none() {
-            self.select.random(&self.library);
-        }
-        // Tests: TAIKO_OPEN_VIDEO=<replay file> opens the video editor for it.
-        if let Some(file) = std::env::var_os("TAIKO_OPEN_VIDEO") {
-            self.open_video_editor(std::path::Path::new(&file));
-        }
-        // Tests: TAIKO_WATCH=<replay file> plays it back.
-        if let Some(file) = std::env::var_os("TAIKO_WATCH") {
-            self.watch_replay(std::path::Path::new(&file));
-        }
-        if self.play_when_scanned && !self.library.is_empty() {
-            self.play_when_scanned = false;
-            self.start_loading(0);
-        }
-        self.find_lobby_map_with(mp_diff_path);
     }
 
     /// A lobby map may have been announced before our library was ready, or the library may have
@@ -15451,8 +15076,8 @@ impl State {
 
     /// What the splash's boot log shows: what is actually starting up.
     fn boot_log(&self) -> Vec<String> {
-        let songs = match &self.scan {
-            Some((_, found)) => {
+        let songs = match self.scan.progress() {
+            Some(found) => {
                 format!("songs  scanning... {} files", found.read())
             }
             None => format!("songs  {} difficulties", self.library.len()),
@@ -15927,7 +15552,7 @@ impl State {
         let live_pp =
             self.scene.plays_song() && self.game().is_some_and(|game| game.live_pp_busy());
         [
-            ("the library scan", self.scan.is_some()),
+            ("the library scan", self.scan.is_running()),
             ("the maps' analysis", info_pending),
             ("the song preview", !self.preview.is_idle()),
             ("a map loading", map_loading),

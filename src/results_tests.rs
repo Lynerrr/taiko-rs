@@ -303,7 +303,7 @@ fn a_score_link_opens_its_results_on_its_map() {
     s.cfg.online_server = server;
     let (tx, rx) = mpsc::channel();
     tx.send(Scanned::Done(library)).unwrap();
-    s.scan = Some((rx, Arc::default()));
+    s.scan = library_refresh::LibraryScan::new(Some((rx, Arc::default())));
     // Song select, not straight into the first map (the test state's command-line map).
     s.play_when_scanned = false;
     s.poll_scan();
@@ -390,7 +390,7 @@ fn a_sudden_death_fail_starts_the_map_over_when_asked() {
         let (tx, rx) = mpsc::channel();
         tx.send(Scanned::Done(vec![library::Entry::new(path.clone(), meta)]))
             .unwrap();
-        s.scan = Some((rx, Arc::default()));
+        s.scan = library_refresh::LibraryScan::new(Some((rx, Arc::default())));
         s.play_when_scanned = false;
         s.poll_scan();
         s.start_loading_from(0, None);
@@ -450,7 +450,7 @@ fn failed_results(name: &str, logged_in: bool) -> State {
     let (tx, rx) = mpsc::channel();
     tx.send(Scanned::Done(vec![library::Entry::new(path, meta)]))
         .unwrap();
-    s.scan = Some((rx, Arc::default()));
+    s.scan = library_refresh::LibraryScan::new(Some((rx, Arc::default())));
     s.play_when_scanned = false;
     s.poll_scan();
     s.start_loading_from(0, None);
@@ -591,7 +591,7 @@ fn check_library_deletion_keeps_music_player_track_and_playback_settings() {
         crate::layout_tests::entry(1, 0, false),
         crate::layout_tests::entry(2, 0, false),
     ];
-    s.check_library(remaining);
+    s.check_library(remaining, None);
     assert_eq!(s.library.len(), 2, "check_library replaced the library");
 
     let p = s.player.as_ref().expect("player stays open");

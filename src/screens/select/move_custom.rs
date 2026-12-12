@@ -25,7 +25,7 @@ impl State {
         if !self.cfg.custom_move_asked
             && !self.custom_move_looked
             && self.scene.is_select()
-            && self.scan.is_none()
+            && !self.scan.is_running()
             && !self.library.is_empty()
             && self.custom_move.is_idle()
         {
@@ -173,11 +173,11 @@ impl State {
             }
             self.custom_asked = None;
             self.library_indices.invalidate_installed();
-            let scanning = self.scan.is_some();
+            let scanning = self.scan.is_running();
             self.refresh_library(false);
             if !scanning {
                 // Its "N new, N gone" would only say the move again, less clearly.
-                self.refreshing = None;
+                self.scan.check_silently();
             }
         }
         let n = moved.len();

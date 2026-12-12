@@ -84,7 +84,7 @@ fn client(f: &Folders) -> (State, Instant) {
     ready(&mut s, &mut now);
     s.refresh_library(false);
     assert!(
-        wait_for(&mut s, &mut now, |s| s.scan.is_none()),
+        wait_for(&mut s, &mut now, |s| !s.scan.is_running()),
         "the scan ends in time"
     );
     settle(&mut s, &mut now);
@@ -112,7 +112,7 @@ fn offered(s: &mut State, now: &mut Instant) {
 /// Waits for a move to end and the list to be read again.
 fn moved(s: &mut State, now: &mut Instant) {
     assert!(
-        wait_for(s, now, |s| s.custom_move.is_idle() && s.scan.is_none()),
+        wait_for(s, now, |s| s.custom_move.is_idle() && !s.scan.is_running()),
         "the move ends in time"
     );
     settle(s, now);

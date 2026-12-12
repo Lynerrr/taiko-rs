@@ -337,8 +337,8 @@ fn a_map_restored_from_the_bin_is_listed_after_rescanning() {
     );
     let (tx, rx) = mpsc::channel();
     tx.send(Scanned::Done(scanned)).unwrap();
-    s.scan = Some((rx, Arc::default()));
-    s.scan_checking = true;
+    s.scan = library_refresh::LibraryScan::new(Some((rx, Arc::default())));
+    s.scan.check_silently();
     now += Duration::from_millis(16);
     frame(&mut s, now);
     assert!(listed(&s, path));
