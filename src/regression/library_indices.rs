@@ -1,0 +1,95 @@
+use super::harness::{config, state_with};
+use crate::{Entry, State, layout_tests::entry};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+pub(super) fn assert_indices(state: &mut State) {
+    let mut sets = HashMap::new();
+    let mut folders = HashMap::new();
+    let mut ordered = Vec::new();
+    let mut own = Vec::new();
+    let mut installed = HashSet::new();
+    for (i, map) in state.library.iter().enumerate() {
+        if let Some(id) = map.set_id() {
+            sets.entry(id).or_insert_with(Vec::new).push(i);
+            if !state.select.gone.contains(&map.path) {
+                installed.insert(id);
+            }
+        }
+        if let Some(dir) = map.path.parent() {
+            folders
+                .entry(dir.as_os_str().to_owned())
+                .or_insert_with(Vec::new)
+                .push(i);
+            if !ordered.iter().any(|path| path == dir) {
+                ordered.push(dir.to_path_buf());
+            }
+            if map.is_own() && !own.iter().any(|path| path == dir) {
+                own.push(dir.to_path_buf());
+            }
+        }
+    }
+    assert_eq!(state.installed_sets(), &installed);
+    state.ensure_library_indices();
+    assert_eq!(state.library_by_set, sets);
+    assert_eq!(state.library_by_folder, folders);
+    assert_eq!(*state.library_folders, ordered);
+    assert_eq!(*state.library_own_folders, own);
+}
+
+#[test]
+fn unchanged_lookups_reuse_folder_lists_and_installed_sets() {
+    let mut state = state_with(config(), vec![entry(123, 0, false)]);
+    state.poll_scan();
+    assert_indices(&mut state);
+    let folders = Arc::clone(&state.library_folders);
+    state.ensure_library_indices();
+    assert!(Arc::ptr_eq(&folders, &state.library_folders));
+    assert!(state.installed_sets.is_some());
+}
+
+#[test]
+fn renaming_then_appending_keeps_the_original_slot_and_indexes_both_difficulties() {
+    let first = entry(123, 0, false);
+    let old = first.path.clone();
+    let new = entry(456, 0, false).path;
+    let mut state = state_with(config(), vec![first]);
+    state.poll_scan();
+    assert_indices(&mut state);
+    assert!(state.installed_sets().contains(&123));
+    state.map_renamed(&old, new.clone());
+    state.append_maps(vec![entry(456, 1, false)]);
+    assert_eq!(state.library[0].path, new);
+    assert_indices(&mut state);
+    assert_eq!(state.library_by_set[&456], [0, 1]);
+}
+
+#[test]
+fn appending_custom_difficulties_keeps_one_folder_and_no_osu_set() {
+    let mut state = state_with(config(), vec![entry(123, 0, false)]);
+    state.poll_scan();
+    assert_indices(&mut state);
+    let folder = state.custom_dir.join("456 Song");
+    for diff in 0..2 {
+        let map = Entry::new(
+            folder.join(format!("{diff}.osu")),
+            entry(456, diff, false).meta,
+        );
+        state.append_maps(vec![map]);
+        assert_indices(&mut state);
+    }
+    assert_eq!(*state.library_own_folders, [folder]);
+    assert!(!state.installed_sets().contains(&456));
+}
+
+#[test]
+fn a_rescan_outside_song_select_keeps_slots_but_forgets_missing_sets() {
+    let mut state = state_with(config(), vec![entry(123, 0, false), entry(456, 0, false)]);
+    state.poll_scan();
+    state.open_settings();
+    assert_indices(&mut state);
+    state.check_library(vec![entry(456, 0, false)]);
+    assert_eq!(state.library.len(), 2);
+    assert!(state.select.gone.contains(&state.library[0].path));
+    assert_indices(&mut state);
+}

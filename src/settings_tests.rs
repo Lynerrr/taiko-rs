@@ -1638,7 +1638,11 @@ fn an_old_map_without_ids_in_its_file_goes_by_its_folders_set() {
     s.library[0].meta.set_id = None;
     s.library[0].meta.beatmap_id = None;
     assert_eq!(s.map_status(0).map(|x| x.0), Some("NOT SUBMITTED"));
-    s.library[0].path = "/songs/210 Taiko no Tatsujin - Saitama2000/map [Oni].osu".into();
+    let old_path = s.library[0].path.clone();
+    s.map_renamed(
+        &old_path,
+        "/songs/210 Taiko no Tatsujin - Saitama2000/map [Oni].osu".into(),
+    );
     assert_eq!(s.map_status(0), None, "nothing known yet");
 
     s.set_status_tx.send((210, Some("ranked".into()))).unwrap();
@@ -1687,7 +1691,6 @@ fn a_map_rewritten_in_place_into_another_set_takes_that_sets_status() {
     });
     assert_eq!(s.library[0].path, path);
     assert_eq!(s.library[0].set_id(), Some(9020));
-    // Read as they are, not through `ensure_library_indices` (which tests always rebuild).
     let in_set = |s: &State, set: u32| s.library_by_set.get(&set).is_some_and(|v| v.contains(&0));
     assert!(
         !s.library_indices_current() || (in_set(&s, 9020) && !in_set(&s, 9010)),
