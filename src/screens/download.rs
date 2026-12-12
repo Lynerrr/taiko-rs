@@ -172,7 +172,7 @@ impl Screen for Download {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, _frame: &Frame) -> Option<Scene> {
-        let installed = state.installed_sets.take().unwrap_or_default();
+        let installed = std::mem::take(state.installed_sets());
         state
             .browse
             .set_hide_installed(state.cfg.download_hide_installed);

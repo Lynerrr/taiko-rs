@@ -93,3 +93,14 @@ fn a_rescan_outside_song_select_keeps_slots_but_forgets_missing_sets() {
     assert!(state.select.gone.contains(&state.library[0].path));
     assert_indices(&mut state);
 }
+
+#[test]
+fn download_draw_after_append_keeps_visible_sets_installed() {
+    let mut state = state_with(config(), vec![entry(123, 0, false)]);
+    state.poll_scan();
+    state.open_download();
+    assert!(state.installed_sets().contains(&123));
+    state.append_maps(vec![entry(456, 0, false)]);
+    super::harness::frame(&mut state, std::time::Instant::now());
+    assert_indices(&mut state);
+}
