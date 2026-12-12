@@ -144,7 +144,7 @@ fn a_website_set_is_downloaded_into_the_custom_folder_and_updated_whole() {
     s.select.toggle_like(&s.library[i]);
     std::fs::write(folder.join("Regression - Swap [Mine].osu"), chart("Mine")).unwrap();
     s.refresh_library(false);
-    assert!(wait_for(&mut s, &mut now, |s| s.scan.is_none()));
+    assert!(wait_for(&mut s, &mut now, |s| !s.scan.is_running()));
     assert_eq!(listed(&s, &folder), ["Mine", "Oni"]);
 
     // The website's next version renamed [Oni] to [Inner Oni].

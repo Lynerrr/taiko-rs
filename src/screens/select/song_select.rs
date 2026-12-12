@@ -243,7 +243,7 @@ impl Screen for SongSelect {
                 state.step_rate(code == KeyCode::BracketRight);
             }
             () if state.library.is_empty()
-                && state.scan.is_none()
+                && !state.scan.is_running()
                 && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
                 && !cfg!(target_os = "android") =>
             {

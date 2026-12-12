@@ -91,7 +91,7 @@ fn a_rescan_outside_song_select_keeps_slots_but_forgets_missing_sets() {
     state.poll_scan();
     state.open_settings();
     assert_indices(&mut state);
-    state.check_library(vec![entry(456, 0, false)]);
+    state.check_library(vec![entry(456, 0, false)], None);
     assert_eq!(state.library.len(), 2);
     assert!(state.select.gone.contains(&state.library[0].path));
     assert_indices(&mut state);
@@ -127,4 +127,81 @@ fn appending_preserves_outstanding_folder_snapshots_and_existing_members() {
     );
     assert!(own.is_empty());
     assert_eq!(*state.library_indices.own_folders(), [folder]);
+}
+
+fn startup() -> (State, std::sync::mpsc::Sender<crate::Scanned>) {
+    let mut state = state_with(config(), Vec::new());
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.scan = crate::library_refresh::LibraryScan::new(Some((rx, Arc::default())));
+    (state, tx)
+}
+
+#[test]
+fn startup_cache_and_disk_are_applied_on_separate_frames_without_reordering_slots() {
+    use super::harness::frame;
+    use crate::Scanned;
+    use std::time::{Duration, Instant};
+
+    let (mut state, tx) = startup();
+    let maps = || vec![entry(123, 0, false), entry(456, 0, false)];
+    tx.send(Scanned::Cached(maps())).unwrap();
+    let mut disk = maps();
+    disk.reverse();
+    disk.push(entry(789, 0, false));
+    tx.send(Scanned::Done(disk)).unwrap();
+
+    let now = Instant::now();
+    frame(&mut state, now);
+    assert!(state.scan.is_running());
+    assert_eq!(state.library.len(), 2);
+    assert_indices(&mut state);
+    state
+        .select
+        .select_path(&state.library, &state.library[1].path);
+    assert_eq!(state.select.selected(), Some(1));
+    frame(&mut state, now + Duration::from_millis(16));
+    assert!(!state.scan.is_running());
+    assert_eq!(
+        state
+            .library
+            .iter()
+            .filter_map(Entry::set_id)
+            .collect::<Vec<_>>(),
+        [123, 456, 789]
+    );
+    assert_eq!(state.select.selected(), Some(1));
+    assert_indices(&mut state);
+}
+
+#[test]
+fn disconnected_scan_keeps_the_first_cache_and_ignores_later_cache_messages() {
+    let (mut state, tx) = startup();
+    for id in [123, 456] {
+        tx.send(crate::Scanned::Cached(vec![entry(id, 0, false)]))
+            .unwrap();
+    }
+    drop(tx);
+    state.poll_scan();
+    assert_indices(&mut state);
+    let folders = state.library_indices.folders();
+    state.poll_scan();
+    assert!(state.scan.is_running());
+    state.poll_scan();
+    assert!(!state.scan.is_running());
+    assert_eq!(state.library[0].set_id(), Some(123));
+    assert_indices(&mut state);
+    assert!(Arc::ptr_eq(&folders, &state.library_indices.folders()));
+}
+
+#[test]
+fn disconnect_before_any_result_finishes_startup_with_an_empty_list() {
+    let (mut state, tx) = startup();
+    state.use_library(vec![entry(123, 0, false)], None);
+    assert_indices(&mut state);
+    drop(tx);
+    state.poll_scan();
+    assert!(!state.scan.is_running());
+    assert!(state.library.is_empty());
+    assert!(state.select.scanning.is_none());
+    assert_indices(&mut state);
 }

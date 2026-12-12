@@ -71,7 +71,7 @@ fn client(f: &Folders, cfg: Config) -> (State, Instant) {
 fn refresh(s: &mut State, now: &mut Instant) {
     s.refresh_library(true);
     assert!(
-        wait_for(s, now, |s| s.scan.is_none()),
+        wait_for(s, now, |s| !s.scan.is_running()),
         "the scan ends in time"
     );
 }
@@ -217,7 +217,7 @@ fn a_dropped_tja_is_copied_into_the_tja_folder_and_listed() {
     s.file_drag(crate::app::run_loop::FileDrag::Drop(vec![file.clone()]));
     // Copied on a thread of its own, then the folders are looked through again.
     assert!(wait_for(&mut s, &mut now, |s| s.tja_imports.is_empty()
-        && s.scan.is_none()));
+        && !s.scan.is_running()));
     assert!(f.tja.join("Song/Song.tja").is_file() && f.tja.join("Song/song.ogg").is_file());
     assert!(file.is_file(), "the dropped file stays where it was");
     assert_eq!(tja_entries(&s).len(), 2, "listed with its two courses");

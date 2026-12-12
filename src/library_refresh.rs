@@ -3,7 +3,14 @@
 //! background; a set folder whose time hasn't changed comes from the scan's cache, so only new
 //! and rewritten sets are read (the editor saves through a rename, which touches its folder).
 
-use crate::*;
+mod install;
+mod scan;
+
+use crate::{Entry, State, folder_watch, library, services};
+pub(crate) use scan::LibraryScan;
+use scan::{Completion, Reconciliation};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Coming back to the window looks again at most this often.
 const FOCUS_EVERY: Duration = Duration::from_secs(5);
@@ -12,20 +19,17 @@ impl State {
     /// Looks at the songs folders again in the background. `asked`: the player asked for it, and
     /// is told what came of it.
     pub(crate) fn refresh_library(&mut self, asked: bool) {
-        if self.scan.is_some() {
+        if self.scan.is_running() {
             // One is running already: what it finds is what this would.
-            if asked {
-                match &mut self.refreshing {
-                    Some(told) => *told = true,
-                    None => self.toast(
-                        tr!(
-                            "the songs folders are still being scanned",
-                            "曲フォルダをまだスキャン中です",
-                            "папки с песнями ещё сканируются"
-                        )
-                        .to_string(),
-                    ),
-                }
+            if asked && !self.scan.request_report() {
+                self.toast(
+                    tr!(
+                        "the songs folders are still being scanned",
+                        "曲フォルダをまだスキャン中です",
+                        "папки с песнями ещё сканируются"
+                    )
+                    .to_string(),
+                );
             }
             return;
         }
@@ -68,10 +72,109 @@ impl State {
                 .to_string(),
             );
         }
-        self.scan = Some(library::start_scan(roots));
-        self.scan_checking = true;
-        self.refreshing = Some(asked);
-        self.refreshed_at = Some(Instant::now());
+        self.scan.refresh(roots, asked);
+    }
+
+    pub(crate) fn poll_scan(&mut self) {
+        match self.scan.poll(&mut self.select.scanning) {
+            Some(Completion::Install(entries)) => self.use_library(entries, None),
+            Some(Completion::Check(entries, refreshing)) => self.check_library(entries, refreshing),
+            None => {}
+        }
+    }
+
+    /// The scan's list against the one up: what's new joins the end and what's changed takes its
+    /// place, so the indices handed out stay good. What's gone takes the list being rebuilt, which
+    /// waits for a next launch if anything could be holding on to one. A map the scan doesn't
+    /// cover (one opened by itself) stays while its file is there.
+    pub(crate) fn check_library(&mut self, checked: Vec<Entry>, refreshing: Option<bool>) {
+        // Nothing where there were maps: the folder can't be reached just now (a drive
+        // unplugged), not every map deleted.
+        if refreshing.is_some() && checked.is_empty() && !self.library.is_empty() {
+            if refreshing == Some(true) {
+                self.toast(
+                    tr!(
+                        "the songs folder can't be read just now",
+                        "曲フォルダを今は読めません",
+                        "папку с песнями сейчас не прочитать"
+                    )
+                    .to_string(),
+                );
+            }
+            return;
+        }
+        let mut restored = false;
+        for entry in &checked {
+            if self.select.gone.contains(&entry.path) && entry.path.is_file() {
+                restored |= self.select.gone.remove(&entry.path);
+            }
+        }
+        match scan::reconcile(
+            &self.library,
+            checked,
+            self.scene.is_select() && self.mp.is_none(),
+        ) {
+            Reconciliation::Rebuild {
+                mut checked,
+                seen,
+                added,
+                changed,
+                gone,
+            } => {
+                let selected = self
+                    .select
+                    .selected()
+                    .and_then(|i| self.library.get(i))
+                    .map(|e| e.path.clone());
+                let player_path = self.active_player_path();
+                let old = std::mem::take(&mut self.library);
+                checked.extend(
+                    old.into_iter()
+                        .enumerate()
+                        .filter(|(i, e)| !seen[*i] && e.path.is_file())
+                        .map(|(_, e)| e),
+                );
+                self.use_library_with_player(checked, selected, player_path);
+                self.report_refresh(refreshing, added, changed, gone);
+            }
+            Reconciliation::KeepSlots {
+                fresh,
+                rewrites,
+                mut discarded,
+                gone,
+            } => {
+                for path in &gone {
+                    if self.select.gone.insert(path.clone()) {
+                        self.library_indices.invalidate_installed();
+                    }
+                }
+                let mut changed = Vec::with_capacity(rewrites.len());
+                let mut set_changed = false;
+                for (i, entry) in rewrites {
+                    changed.push((i, entry.path.clone(), entry.modified, entry.size));
+                    if self.library[i].set_id() != entry.set_id() {
+                        set_changed = true;
+                    }
+                    let prev = std::mem::replace(&mut self.library[i], entry);
+                    discarded.push(prev);
+                }
+                if !discarded.is_empty() {
+                    services::workers::run(move || drop(discarded));
+                }
+                if set_changed || restored {
+                    self.invalidate_library_indices();
+                }
+                let (added, edited) = (fresh.len(), changed.len());
+                self.maps_rewritten(changed);
+                if !fresh.is_empty() {
+                    self.append_maps(fresh);
+                } else if edited > 0 || restored || !gone.is_empty() {
+                    self.select.refilter(&self.library);
+                }
+                self.find_lobby_map();
+                self.report_refresh(refreshing, added, edited, gone.len());
+            }
+        }
     }
 
     /// Uses `dir` as taiko.rs's own custom maps folder from now on (scanned at the next look).
@@ -91,11 +194,7 @@ impl State {
 
     /// The window is in front again: sets may have been put into a songs folder meanwhile.
     pub(crate) fn focus_back(&mut self, now: Instant) {
-        if !self.scene.is_select()
-            || self
-                .refreshed_at
-                .is_some_and(|t| now.saturating_duration_since(t) < FOCUS_EVERY)
-        {
+        if !self.scene.is_select() || self.scan.recently_refreshed(now) {
             return;
         }
         self.refresh_library(false);
@@ -135,7 +234,7 @@ impl State {
     }
 
     /// What a look again found, said when it matters: new maps always, the rest when asked.
-    pub(crate) fn report_refresh(
+    fn report_refresh(
         &mut self,
         refreshing: Option<bool>,
         added: usize,
@@ -183,6 +282,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{KeyCode, SongSelect};
 
     fn osu(title: &str, od: u32) -> String {
         format!(
@@ -216,11 +316,11 @@ mod tests {
 
     fn settle(s: &mut State) {
         let until = Instant::now() + Duration::from_secs(20);
-        while s.scan.is_some() && Instant::now() < until {
+        while s.scan.is_running() && Instant::now() < until {
             s.poll_scan();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(s.scan.is_none(), "the scan ends");
+        assert!(!s.scan.is_running(), "the scan ends");
     }
 
     fn titles(s: &State) -> Vec<String> {
@@ -229,6 +329,23 @@ mod tests {
 
     fn toast(s: &State) -> String {
         s.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn asking_during_a_background_refresh_reports_the_running_scans_result() {
+        let (mut s, songs) = menus("ask-during-refresh");
+        put(&songs, "1 A", 5);
+        s.refresh_library(false);
+        settle(&mut s);
+        s.refresh_library(false);
+        let progress = s.scan.progress().unwrap().clone();
+        s.refresh_library(true);
+        assert!(std::sync::Arc::ptr_eq(
+            &progress,
+            s.scan.progress().unwrap()
+        ));
+        settle(&mut s);
+        assert_eq!(toast(&s), "the song list is up to date");
     }
 
     #[test]
@@ -243,7 +360,7 @@ mod tests {
         // Put in by hand while the game was behind another window.
         put(&songs, "2 B", 5);
         s.focus_back(now + Duration::from_secs(1));
-        assert!(s.scan.is_none(), "not looked at again straight away");
+        assert!(!s.scan.is_running(), "not looked at again straight away");
         s.focus_back(now + FOCUS_EVERY * 2);
         settle(&mut s);
         assert_eq!(titles(&s), ["1 A", "2 B"], "the new one joins the end");
@@ -251,7 +368,7 @@ mod tests {
         put(&songs, "3 C", 5);
         s.scene = crate::screens::settings::SettingsScreen::scene();
         s.focus_back(now + FOCUS_EVERY * 4);
-        assert!(s.scan.is_none());
+        assert!(!s.scan.is_running());
     }
 
     #[test]
@@ -308,13 +425,13 @@ mod tests {
         s.modifiers_ctrl = true;
         s.key(KeyCode::KeyR, false, None, Instant::now(), None);
         s.modifiers_ctrl = false;
-        assert!(s.scan.is_none());
+        assert!(!s.scan.is_running());
         assert!(!s.cfg.hotkeys.config_lines().contains("refresh_songs"));
         s.cfg
             .hotkeys
             .set(Hotkey::RefreshSongs, Some(Chord::plain(KeyCode::F4)));
         s.key(KeyCode::F4, false, None, Instant::now(), None);
-        assert!(s.scan.is_some(), "the key the player gave it looks");
+        assert!(s.scan.is_running(), "the key the player gave it looks");
         settle(&mut s);
         assert_eq!(titles(&s), ["1 A"]);
         assert!(

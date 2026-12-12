@@ -3353,7 +3353,10 @@ impl TjaPlayer {
         s.tja_dir = Some(self.tja());
         ready(&mut s, now);
         s.refresh_library(true);
-        assert!(wait_for(&mut s, now, |s| s.scan.is_none()), "the scan ends");
+        assert!(
+            wait_for(&mut s, now, |s| !s.scan.is_running()),
+            "the scan ends"
+        );
         s
     }
 }

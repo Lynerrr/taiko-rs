@@ -242,7 +242,7 @@ fn a_checked_list_adds_and_updates_without_moving_what_was_there() {
     checked[1] = changed;
     checked.push(entry_at(std::path::Path::new("/new/map.osu"), 1));
     let titles: Vec<String> = s.library.iter().map(|e| e.meta.title.clone()).collect();
-    s.check_library(checked);
+    s.check_library(checked, None);
     assert_eq!(
         s.library.len(),
         paths.len() + 1,
@@ -280,13 +280,13 @@ fn a_map_gone_from_disk_leaves_the_list_only_where_nothing_holds_an_index() {
     // Somewhere that may hold an index: it waits for the next launch.
     s.scene = crate::screens::mp_menu::MpMenu::scene();
     let checked = rest(&s);
-    s.check_library(checked);
+    s.check_library(checked, None);
     assert_eq!(s.library.len(), paths.len());
     assert_eq!(s.select.selected(), selected);
     // On song select: it goes, and the selection stays on its map.
     s.scene = SongSelect::scene();
     let checked = rest(&s);
-    s.check_library(checked);
+    s.check_library(checked, None);
     assert_eq!(s.library.len(), paths.len() - 1);
     let now = s.select.selected().map(|i| s.library[i].path.clone());
     assert_eq!(now, Some(keep));
@@ -1260,7 +1260,7 @@ fn songs_folder_is_saved_scanned_and_found_inside_an_install() {
     s.set_songs_folder(Some(install.clone())).unwrap();
     assert_eq!(s.cfg.songs_folder, Some(install.join("Songs")));
     assert_eq!(s.songs_dir, install.join("Songs"));
-    assert!(s.scan.is_some());
+    assert!(s.scan.is_running());
     assert_eq!(library::song_dirs(), vec![install.join("Songs")]);
     assert!(s.set_songs_folder(Some(install.join("missing"))).is_err());
     assert!(
@@ -1286,20 +1286,16 @@ fn picking_the_same_songs_folder_again_keeps_the_list_and_the_running_scan() {
     s.poll_scan();
     assert!(!s.library.is_empty());
     s.set_songs_folder(Some(songs.clone())).unwrap();
-    let running = s
-        .scan
-        .as_ref()
-        .map(|(_, progress)| progress.clone())
-        .unwrap();
+    let running = s.scan.progress().unwrap().clone();
     s.set_songs_folder(Some(songs.clone())).unwrap();
-    let still = &s.scan.as_ref().unwrap().1;
+    let still = s.scan.progress().unwrap();
     assert!(Arc::ptr_eq(&running, still), "the running scan goes on");
 
-    s.scan = None;
+    s.scan = Default::default();
     s.set_songs_folder(Some(songs.clone())).unwrap();
-    assert!(s.scan.is_some());
+    assert!(s.scan.is_running());
     assert!(
-        s.scan_checking,
+        s.scan.is_checking(),
         "the list stays up while it's looked at again"
     );
     assert!(!s.library.is_empty());

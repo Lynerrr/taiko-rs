@@ -62,7 +62,7 @@ fn client(f: &Folders) -> (State, Instant) {
 fn refresh(s: &mut State, now: &mut Instant) {
     s.refresh_library(true);
     assert!(
-        wait_for(s, now, |s| s.scan.is_none()),
+        wait_for(s, now, |s| !s.scan.is_running()),
         "the scan ends in time"
     );
 }
@@ -138,7 +138,7 @@ fn an_unplugged_songs_folder_keeps_its_maps_listed_beside_the_custom_folder() {
     let away = f.songs.with_file_name("Songs away");
     rename_when_free(&f.songs, &away);
     s.refresh_library(true);
-    assert!(s.scan.is_none(), "nothing to look at while it's away");
+    assert!(!s.scan.is_running(), "nothing to look at while it's away");
     assert_eq!(
         s.toast.as_ref().map(|t| t.text.as_str()),
         Some("the songs folder can't be read just now")
@@ -259,4 +259,31 @@ fn the_same_set_in_osus_songs_folder_is_still_checked_against_osu() {
     assert_eq!(s.library[i].set_id(), Some(622_136));
     s.poll_set_check(now);
     assert_eq!(s.set_check_due.map(|d| d.0), Some(622_136));
+}
+
+#[test]
+fn refresh_defers_removing_slots_until_song_select_and_keeps_the_selected_path() {
+    let f = Folders::new("deferred");
+    let removed = put(&f.songs, "123 Removed", 0);
+    let keep = put(&f.songs, "456 Kept", 1);
+    let (mut s, mut now) = client(&f);
+    refresh(&mut s, &mut now);
+    s.select.select_path(&s.library, &keep);
+    let selected = s.select.selected().unwrap();
+    let slot = s.library.iter().position(|e| e.path == removed).unwrap();
+    assert!(s.installed_sets().contains(&123));
+    s.open_settings();
+    std::fs::remove_dir_all(removed.parent().unwrap()).unwrap();
+    refresh(&mut s, &mut now);
+    assert_eq!(s.library[slot].path, removed);
+    assert!(s.select.gone.contains(&removed));
+    assert_eq!(s.select.selected(), Some(selected));
+    assert!(!s.installed_sets().contains(&123));
+    super::library_indices::assert_indices(&mut s);
+
+    s.close_settings();
+    refresh(&mut s, &mut now);
+    assert_eq!(listed(&s), std::slice::from_ref(&keep));
+    assert_eq!(s.library[s.select.selected().unwrap()].path, keep);
+    super::library_indices::assert_indices(&mut s);
 }
