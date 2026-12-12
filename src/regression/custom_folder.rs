@@ -273,7 +273,7 @@ fn refresh_defers_removing_slots_until_song_select_and_keeps_the_selected_path()
     let slot = s.library.iter().position(|e| e.path == removed).unwrap();
     assert!(s.installed_sets().contains(&123));
     s.open_settings();
-    std::fs::remove_dir_all(removed.parent().unwrap()).unwrap();
+    rename_when_free(removed.parent().unwrap(), &f.root.join("away"));
     refresh(&mut s, &mut now);
     assert_eq!(s.library[slot].path, removed);
     assert!(s.select.gone.contains(&removed));

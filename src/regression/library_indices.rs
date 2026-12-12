@@ -155,6 +155,13 @@ fn startup_cache_and_disk_are_applied_on_separate_frames_without_reordering_slot
     assert!(state.scan.is_running());
     assert_eq!(state.library.len(), 2);
     assert_indices(&mut state);
+    let progress = state.scan.progress().unwrap().clone();
+    state.refresh_library(true);
+    assert!(Arc::ptr_eq(&progress, state.scan.progress().unwrap()));
+    assert_eq!(
+        state.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("the songs folders are still being scanned")
+    );
     state
         .select
         .select_path(&state.library, &state.library[1].path);
