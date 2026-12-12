@@ -31,10 +31,9 @@ pub(super) fn assert_indices(state: &mut State) {
     }
     assert_eq!(state.installed_sets(), &installed);
     state.ensure_library_indices();
-    assert_eq!(state.library_by_set, sets);
-    assert_eq!(state.library_by_folder, folders);
-    assert_eq!(*state.library_folders, ordered);
-    assert_eq!(*state.library_own_folders, own);
+    state.library_indices.assert_membership(&sets, &folders);
+    assert_eq!(*state.library_indices.folders(), ordered);
+    assert_eq!(*state.library_indices.own_folders(), own);
 }
 
 #[test]
@@ -42,10 +41,10 @@ fn unchanged_lookups_reuse_folder_lists_and_installed_sets() {
     let mut state = state_with(config(), vec![entry(123, 0, false)]);
     state.poll_scan();
     assert_indices(&mut state);
-    let folders = Arc::clone(&state.library_folders);
+    let folders = state.library_indices.folders();
     state.ensure_library_indices();
-    assert!(Arc::ptr_eq(&folders, &state.library_folders));
-    assert!(state.installed_sets.is_some());
+    assert!(Arc::ptr_eq(&folders, &state.library_indices.folders()));
+    assert!(state.library_indices.installed_cached());
 }
 
 #[test]
@@ -61,7 +60,11 @@ fn renaming_then_appending_keeps_the_original_slot_and_indexes_both_difficulties
     state.append_maps(vec![entry(456, 1, false)]);
     assert_eq!(state.library[0].path, new);
     assert_indices(&mut state);
-    assert_eq!(state.library_by_set[&456], [0, 1]);
+    assert_eq!(state.library_indices.set_entries(456), [0, 1]);
+
+    state.map_renamed(&new, old);
+    assert_indices(&mut state);
+    assert_eq!(state.library_indices.set_entries(456), [1]);
 }
 
 #[test]
@@ -78,7 +81,7 @@ fn appending_custom_difficulties_keeps_one_folder_and_no_osu_set() {
         state.append_maps(vec![map]);
         assert_indices(&mut state);
     }
-    assert_eq!(*state.library_own_folders, [folder]);
+    assert_eq!(*state.library_indices.own_folders(), [folder]);
     assert!(!state.installed_sets().contains(&456));
 }
 
@@ -103,4 +106,25 @@ fn download_draw_after_append_keeps_visible_sets_installed() {
     state.append_maps(vec![entry(456, 0, false)]);
     super::harness::frame(&mut state, std::time::Instant::now());
     assert_indices(&mut state);
+}
+
+#[test]
+fn appending_preserves_outstanding_folder_snapshots_and_existing_members() {
+    let mut state = state_with(config(), vec![entry(123, 0, false)]);
+    state.poll_scan();
+    assert_indices(&mut state);
+    let first = state.library_indices.folders();
+    let own = state.library_indices.own_folders();
+    let original = state.library_indices.set_entries(123).as_ptr();
+    let folder = state.custom_dir.join("789 Song");
+    let custom = Entry::new(folder.join("map.osu"), entry(789, 0, false).meta);
+    state.append_maps(vec![entry(456, 0, false), custom]);
+    assert_indices(&mut state);
+    assert_eq!(state.library_indices.set_entries(123).as_ptr(), original);
+    assert_eq!(
+        *first,
+        [state.library[0].path.parent().unwrap().to_path_buf()]
+    );
+    assert!(own.is_empty());
+    assert_eq!(*state.library_indices.own_folders(), [folder]);
 }

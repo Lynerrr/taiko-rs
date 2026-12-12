@@ -172,7 +172,9 @@ impl Screen for Download {
     }
 
     fn draw(&mut self, state: &mut State, canvas: &mut Canvas, _frame: &Frame) -> Option<Scene> {
-        let installed = std::mem::take(state.installed_sets());
+        let installed = state
+            .library_indices
+            .installed(&state.library, &state.select.gone);
         state
             .browse
             .set_hide_installed(state.cfg.download_hide_installed);
@@ -189,7 +191,7 @@ impl Screen for Download {
                     Some(_) => custom.contains(&set.id),
                     None => installed.contains(&set.id),
                 });
-            state.draw_mobile_download(canvas, &installed, &custom);
+            state.draw_mobile_download(canvas, &custom);
         } else {
             let custom = &state.select.custom_folder;
             let is_installed = |set: &download::SetInfo| match set.custom {
@@ -200,7 +202,6 @@ impl Screen for Download {
                 .browse
                 .draw(canvas, &state.downloads, &is_installed, &dir, lw);
         }
-        state.installed_sets = Some(installed);
         // The selected set's preview, like song select's.
         let x = 24.0 + lw + 12.0;
         let pw = if phone { 0.0 } else { canvas.width - x - 24.0 };

@@ -71,6 +71,7 @@ mod layout;
 #[cfg(test)]
 mod layout_tests;
 mod library;
+mod library_indices;
 mod library_refresh;
 mod link;
 mod logo;
@@ -495,12 +496,7 @@ struct EmptySlots {
 struct State {
     cfg: Config,
     library: Vec<Entry>,
-    library_by_set: std::collections::HashMap<u32, Vec<usize>>,
-    library_by_folder: std::collections::HashMap<std::ffi::OsString, Vec<usize>>,
-    library_folders: Arc<Vec<PathBuf>>,
-    library_own_folders: Arc<Vec<PathBuf>>,
-    library_indexed_len: usize,
-    library_indexed_ptr: usize,
+    library_indices: library_indices::LibraryIndices,
     select: Select,
     scene: Scene,
     /// The game of the song, match or calibration up (`PlayScreen`, `MpPlay`, `Calibration`),
@@ -611,8 +607,6 @@ struct State {
     tja_dir: Option<PathBuf>,
     /// TJA charts being copied into the TJA folder (`import_tja`), each with its name.
     tja_imports: Vec<Job<(String, Result<PathBuf, String>)>>,
-    /// Beatmap set IDs in the library (built when first needed).
-    installed_sets: Option<std::collections::HashSet<u32>>,
     /// Whether the preview currently shows Download tab entries.
     preview_remote: bool,
     /// Receiving the lobby map from the host: where its parts go, and its download's progress
@@ -5970,7 +5964,8 @@ impl State {
     fn append_maps(&mut self, fresh: Vec<Entry>) {
         let start = self.library.len();
         self.library.extend(fresh);
-        self.extend_library_indices(start);
+        self.library_indices.extend(&self.library, start);
+        self.journey.invalidate_library_index();
         // What's known of their sets' statuses, and the rest asked about soon.
         self.apply_cached_statuses();
         self.status_sweep_due = Some(Instant::now() + Duration::from_secs(10));
@@ -9901,9 +9896,9 @@ impl State {
             self.custom_asked = Some(now);
             self.ensure_library_indices();
             let folders = if official {
-                Arc::clone(&self.library_folders)
+                self.library_indices.folders()
             } else {
-                Arc::clone(&self.library_own_folders)
+                self.library_indices.own_folders()
             };
             self.custom_call = Job::spawn(move || {
                 let known: std::collections::HashMap<PathBuf, u32> = folders
@@ -10382,95 +10377,18 @@ impl State {
         }
     }
 
-    /// Indexes the library by set and by folder, and lists its folders (all and taiko.rs's own),
-    /// so per-message and periodic lookups don't walk 40k entries.
     fn rebuild_library_indices(&mut self) {
-        self.installed_sets = None;
-        self.library_by_set.clear();
-        self.library_by_folder.clear();
-        let mut folders = Vec::new();
-        let mut own_folders = Vec::new();
-        let mut seen_folders: std::collections::HashSet<&std::ffi::OsStr> =
-            std::collections::HashSet::new();
-        let mut seen_own: std::collections::HashSet<&std::ffi::OsStr> =
-            std::collections::HashSet::new();
-        for (i, e) in self.library.iter().enumerate() {
-            if let Some(set) = e.set_id() {
-                self.library_by_set.entry(set).or_default().push(i);
-            }
-            if let Some(parent) = e.path.parent() {
-                let key = parent.as_os_str();
-                self.library_by_folder
-                    .entry(key.to_os_string())
-                    .or_default()
-                    .push(i);
-                if seen_folders.insert(key) {
-                    folders.push(parent.to_path_buf());
-                }
-                if e.is_own() && seen_own.insert(key) {
-                    own_folders.push(parent.to_path_buf());
-                }
-            }
-        }
-        self.library_folders = Arc::new(folders);
-        self.library_own_folders = Arc::new(own_folders);
-        self.library_indexed_len = self.library.len();
-        self.library_indexed_ptr = self.library.as_ptr() as usize;
+        self.library_indices.rebuild(&self.library);
         self.journey.invalidate_library_index();
     }
 
-    fn extend_library_indices(&mut self, start: usize) {
-        self.installed_sets = None;
-        if self.library_indexed_len != start || start > self.library.len() {
-            self.rebuild_library_indices();
-            return;
-        }
-        let folders = Arc::make_mut(&mut self.library_folders);
-        let own_folders = Arc::make_mut(&mut self.library_own_folders);
-        for i in start..self.library.len() {
-            let e = &self.library[i];
-            if let Some(set) = e.set_id() {
-                self.library_by_set.entry(set).or_default().push(i);
-            }
-            if let Some(parent) = e.path.parent() {
-                let key = parent.as_os_str();
-                let new_folder = !self.library_by_folder.contains_key(key);
-                self.library_by_folder
-                    .entry(key.to_os_string())
-                    .or_default()
-                    .push(i);
-                if new_folder {
-                    folders.push(parent.to_path_buf());
-                    if e.is_own() {
-                        own_folders.push(parent.to_path_buf());
-                    }
-                } else if e.is_own() && !own_folders.iter().any(|p| p == parent) {
-                    own_folders.push(parent.to_path_buf());
-                }
-            }
-        }
-        self.library_indexed_len = self.library.len();
-        self.library_indexed_ptr = self.library.as_ptr() as usize;
-        self.journey.invalidate_library_index();
-    }
-
-    /// Marks the library indices out of date after an entry was replaced or moved in place
-    /// (its set or folder may differ): the next `ensure_library_indices` rebuilds them.
     fn invalidate_library_indices(&mut self) {
-        self.installed_sets = None;
-        self.library_indexed_len = usize::MAX;
+        self.library_indices.invalidate();
         self.journey.invalidate_library_index();
-    }
-
-    /// Whether the indices still describe the library: none of its entries replaced in place
-    /// (`invalidate_library_indices`), none added or dropped, the list not swapped for another.
-    fn library_indices_current(&self) -> bool {
-        self.library_indexed_len == self.library.len()
-            && self.library_indexed_ptr == self.library.as_ptr() as usize
     }
 
     fn ensure_library_indices(&mut self) {
-        if !self.library_indices_current() {
+        if !self.library_indices.is_current(&self.library) {
             self.rebuild_library_indices();
         }
     }
@@ -10576,7 +10494,7 @@ impl State {
         drop(index);
         for path in &gone {
             if self.select.gone.insert(path.clone()) {
-                self.installed_sets = None;
+                self.library_indices.invalidate_installed();
             }
         }
         let mut changed = Vec::with_capacity(rewrites.len());
@@ -12015,7 +11933,7 @@ impl State {
                     self.ensure_library_indices();
                     ensured = true;
                 }
-                for &i in self.library_by_set.get(&set).into_iter().flatten() {
+                for &i in self.library_indices.set_entries(set) {
                     self.select
                         .status
                         .insert(self.library[i].path.clone(), code);
@@ -14815,8 +14733,7 @@ impl State {
                 let folder_entries = playing
                     .and_then(|i| self.library.get(i))
                     .and_then(|e| e.path.parent())
-                    .and_then(|p| self.library_by_folder.get(p.as_os_str()))
-                    .map(Vec::as_slice);
+                    .and_then(|p| self.library_indices.folder_entries(p));
                 self.menu_notes.update_in(
                     playing,
                     &self.library,
@@ -15560,15 +15477,9 @@ impl State {
         ]
     }
 
-    fn installed_sets(&mut self) -> &mut std::collections::HashSet<u32> {
-        let (library, gone) = (&self.library, &self.select.gone);
-        self.installed_sets.get_or_insert_with(|| {
-            library
-                .iter()
-                .filter(|e| !gone.contains(&e.path))
-                .filter_map(Entry::set_id)
-                .collect()
-        })
+    fn installed_sets(&mut self) -> &std::collections::HashSet<u32> {
+        self.library_indices
+            .installed(&self.library, &self.select.gone)
     }
 
     /// Downloads a set unless it's already here or on its way.
@@ -16515,7 +16426,7 @@ impl State {
         let folder = self.library[entry].path.parent().map(|p| p.to_path_buf());
         let maps: Vec<(Option<u32>, String, PathBuf)> = folder
             .as_deref()
-            .and_then(|dir| self.library_by_folder.get(dir.as_os_str()))
+            .and_then(|dir| self.library_indices.folder_entries(dir))
             .into_iter()
             .flatten()
             .map(|&i| &self.library[i])
@@ -16840,10 +16751,10 @@ impl State {
                     self.custom_asked = None;
                     self.select.refilter(&self.library);
                 }
-                None if set.id != 0 => {
-                    self.installed_sets().insert(set.id);
+                None => {
+                    self.library_indices
+                        .record_install(&self.library, &self.select.gone, set.id)
                 }
-                None => {}
             },
         }
         eprintln!(

@@ -116,6 +116,7 @@ fn moved(s: &mut State, now: &mut Instant) {
         "the move ends in time"
     );
     settle(s, now);
+    super::library_indices::assert_indices(s);
 }
 
 #[test]
